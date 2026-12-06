@@ -1,0 +1,49 @@
+# Windows installer (NSIS) and auto-update feed. Docs: https://www.electron.build
+appId: io.github.adrien2431.poe2crafter
+productName: PoE2 Crafter
+copyright: Copyright © 2026 adrien2431
+
+directories:
+  output: release
+  buildResources: build
+
+# Everything is bundled by build.mjs into dist/; only the runtime modules esbuild leaves external are packaged.
+files:
+  - dist/**/*
+  - "!dist/**/*.map"
+  - package.json
+  # Windows x64 only: drop other platforms' native binaries and the native sources.
+  - "!**/node_modules/*/prebuilds/{darwin,linux}-*/**"
+  - "!**/node_modules/*/prebuilds/win32-arm64/**"
+  - "!**/node_modules/uiohook-napi/{libuiohook,src}/**"
+  - "!**/node_modules/electron-overlay-window/src/**"
+
+# Both native modules ship N-API prebuilds that work with any Electron: no compiler needed.
+npmRebuild: false
+asarUnpack:
+  - "**/*.node"
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.png
+  # File names without spaces: the update feed (latest.yml) points at them.
+  artifactName: poe2-crafter-setup-${version}.${ext}
+
+nsis:
+  # One click, per user: no admin prompt, and updates install silently.
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: PoE2 Crafter
+  runAfterFinish: true
+
+publish:
+  provider: github
+  owner: adrien2431
+  repo: poe2-crafter
+  releaseType: release
+  updaterCacheDirName: poe2-crafter-updater

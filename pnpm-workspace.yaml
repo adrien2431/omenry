@@ -1,0 +1,14 @@
+packages:
+  - packages/*
+  - apps/*
+
+# Only these packages may run install scripts (electron downloads its binary, esbuild its platform build).
+onlyBuiltDependencies:
+  - esbuild
+  - electron
+  - uiohook-napi
+  - electron-overlay-window
+
+# Squirrel installer tooling pulled in by electron-builder; the app ships an NSIS installer instead.
+ignoredBuiltDependencies:
+  - electron-winstaller

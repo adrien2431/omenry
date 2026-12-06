@@ -1,0 +1,30 @@
+name: Bug report
+description: Something in PoE2 Crafter does not work as it should.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Tray icon menu (first line) or Settings > Updates.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: item
+    attributes:
+      label: Item text
+      description: Hover the item in game, press Ctrl+Alt+C and paste here, if the bug is about an item.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Tray icon > Open settings folder > log.txt (last lines).
+      render: text

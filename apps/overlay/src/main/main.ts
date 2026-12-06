@@ -1,0 +1,399 @@
+// PoE2 Crafter Assistant - Electron main process.
+// In game: a transparent click-through overlay attached to the "Path of Exile 2" window (electron-overlay-window,
+// the same model as Exiled Exchange 2). It reacts when YOU copy an item with Ctrl+Alt+C: a passive key listener sees
+// the key press and we read the clipboard once for it (GGG: one read per manual key press). We never send keys or
+// clicks to the game, never read its memory, files or screen.
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, screen, shell, Tray } from 'electron';
+import { Worker } from 'node:worker_threads';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { OverlayController, OVERLAY_WINDOW_OPTS } from 'electron-overlay-window';
+import { fetchNinjaPrices, emptyPrices, isItemText, parseItemText, GOALS, type PriceTable, type TargetSpec } from '@poe2c/engine';
+import { uIOhook, UiohookKey } from 'uiohook-napi';
+import { TradeClient } from './trade.ts';
+import { startUpdater, type Updater } from './updater.ts';
+import type { PriceCheckFilters } from '../shared/trade-types.ts';
+import { DEFAULT_CONFIG, type Analysis, type Config, type AiContext, type UpdateStatus } from '../shared/types.ts';
+import { ask, cancelAll, GOAL_SYSTEM, goalPrompt, parseJsonAnswer, strategySystem, strategyPrompt, type LadderBrief } from './ai.ts';
+
+const STANDALONE = process.argv.includes('--no-overlay') || process.argv.includes('--standalone');
+const DIST = __dirname;
+// --profile=<dir> runs a separate copy (own settings, own single-instance lock), for testing next to the real one.
+const PROFILE = process.argv.find((a) => a.startsWith('--profile='))?.slice('--profile='.length);
+if (PROFILE) app.setPath('userData', PROFILE);
+const USER = app.getPath('userData');
+const CONFIG_FILE = join(USER, 'config.json');
+const PRICES_FILE = join(USER, 'prices.json');
+
+if (!app.requestSingleInstanceLock()) app.exit(0);
+// Starting the app again (Start menu, desktop shortcut) shows the running one.
+app.on('second-instance', () => { send('panel', { visible: true }); if (STANDALONE) win?.focus(); });
+if (process.platform === 'win32' && !STANDALONE) app.disableHardwareAcceleration(); // needed for a transparent overlay
+
+let config: Config = { ...DEFAULT_CONFIG };
+let prices: PriceTable = emptyPrices();
+let win: BrowserWindow | undefined;
+let tray: Tray | undefined;
+let updater: Updater | undefined;
+let worker: Worker;
+let gameActive = false;
+let interactive = false;
+let panelRect: { x: number; y: number; width: number; height: number } | null = null;
+let currentText = '';
+let lastAnalysis: Analysis | undefined;
+let analyzeSeq = 0;
+
+// Panel errors and crashes go to userData/log.txt (Tray > Open settings folder).
+function log(...parts: unknown[]) {
+  try { mkdirSync(USER, { recursive: true }); appendFileSync(join(USER, 'log.txt'), `${new Date().toISOString()} ${parts.map(String).join(' ')}
+`); } catch { /* ignore */ }
+}
+process.on('uncaughtException', (e) => log('main error', e.stack ?? e));
+
+// ---------------- config ----------------
+/** Builds before 0.1.0 kept settings in %APPDATA%/@poe2c/overlay: carry the config over once. */
+function migrateSettings() {
+  if (PROFILE) return;
+  const old = join(app.getPath('appData'), '@poe2c', 'overlay', 'config.json');
+  if (existsSync(CONFIG_FILE) || !existsSync(old)) return;
+  try { mkdirSync(USER, { recursive: true }); copyFileSync(old, CONFIG_FILE); } catch { /* start fresh */ }
+}
+function loadConfig() {
+  migrateSettings();
+  try { config = { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(CONFIG_FILE, 'utf8')) }; } catch { config = { ...DEFAULT_CONFIG }; }
+  // Older configs counted stacks (inventory); the currency picker replaced that.
+  delete (config as Partial<Config> & { inventory?: unknown; useInventory?: unknown }).inventory;
+  delete (config as Partial<Config> & { useInventory?: unknown }).useInventory;
+}
+function saveConfig() {
+  mkdirSync(USER, { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+}
+
+// ---------------- engine worker ----------------
+let rpcId = 0;
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+function rpc<T = any>(msg: Record<string, unknown>): Promise<T> {
+  const id = ++rpcId;
+  return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ ...msg, id }); });
+}
+function startWorker() {
+  worker = new Worker(join(DIST, 'worker.js'));
+  worker.on('message', (m: { id: number; result?: unknown; error?: string }) => {
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.error) p.reject(new Error(m.error)); else p.resolve(m.result);
+  });
+  worker.on('error', (e) => log('worker error', e.stack ?? e));
+}
+
+// ---------------- prices ----------------
+async function refreshPrices(force = false) {
+  try {
+    // Same league as the trade site (poe.ninja's "indexed" flag can still point at the previous league).
+    const league = config.league || (await trade().league().catch(() => undefined));
+    if (!force && existsSync(PRICES_FILE)) {
+      const cached = JSON.parse(readFileSync(PRICES_FILE, 'utf8')) as PriceTable;
+      prices = cached;
+      await rpc({ type: 'prices', table: prices });
+      if (Date.now() - Date.parse(cached.updated) < 30 * 60_000 && (!league || cached.league === league)) return;
+    }
+    const t = await fetchNinjaPrices(league);
+    if (Object.keys(t.ex).length > 5) {
+      prices = t;
+      writeFileSync(PRICES_FILE, JSON.stringify(t));
+      await rpc({ type: 'prices', table: prices });
+      send('prices', { league: prices.league, updated: prices.updated, divineInEx: prices.divineInEx, count: Object.keys(prices.ex).length });
+      if (currentText) void analyze(currentText);
+    }
+  } catch (e) {
+    send('toast', `Prices: ${(e as Error).message} (using cached or estimated prices)`);
+  }
+}
+
+// ---------------- price check (official trade site, read-only searches) ----------------
+let tradeClient: TradeClient | undefined;
+function trade() {
+  tradeClient ??= new TradeClient({ fetch: (url, init) => net.fetch(url, init as RequestInit) as never, cacheDir: USER, log });
+  return tradeClient;
+}
+async function priceFilters(): Promise<PriceCheckFilters | null> {
+  if (!currentText) return null;
+  return trade().defaultFilters(parseItemText(currentText));
+}
+async function priceCheck(filters: PriceCheckFilters, fresh = false) {
+  if (!currentText) throw new Error('Copy an item first.');
+  return trade().priceCheck(parseItemText(currentText), filters, { prices, league: config.league || undefined, fresh });
+}
+
+// ---------------- analysis ----------------
+function send(channel: string, payload: unknown) { win?.webContents.send(channel, payload); }
+
+async function analyze(text: string, show = false) {
+  const seq = ++analyzeSeq;
+  const quick = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: false });
+  if (seq !== analyzeSeq) return;
+  if (!quick.ok && quick.error === 'currency') return; // a currency stack, not an item to craft
+  currentText = text;
+  lastAnalysis = quick;
+  send('analysis', { ...quick, planPending: !!config.target });
+  if (show) showPanel();
+  if (config.target && quick.ok) {
+    const full = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: true });
+    if (seq !== analyzeSeq) return;
+    lastAnalysis = full;
+    send('analysis', full);
+  }
+}
+
+// The user's own Ctrl+Alt+C puts the item text on the clipboard. The hook only listens (it never blocks or sends a
+// key); when C is released after a Ctrl+C / Ctrl+Alt+C made in the game, we read the clipboard exactly once.
+function watchCopyKey() {
+  // Ctrl is tracked from its own key events: the hook's ctrlKey flag can miss it.
+  const CTRL = new Set<number>([UiohookKey.Ctrl, UiohookKey.CtrlRight]);
+  let ctrl = false, armed = false;
+  uIOhook.on('keydown', (e) => {
+    if (CTRL.has(e.keycode)) ctrl = true;
+    else if (e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) armed = STANDALONE || gameActive;
+  });
+  uIOhook.on('keyup', (e) => {
+    if (CTRL.has(e.keycode)) { ctrl = false; return; }
+    if (e.keycode !== UiohookKey.C || !armed) return;
+    armed = false;
+    setTimeout(() => {
+      const t = clipboard.readText();
+      if (isItemText(t)) void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
+    }, 60);
+  });
+  uIOhook.start();
+}
+
+// ---------------- overlay window ----------------
+function showPanel() {
+  send('panel', { visible: true });
+}
+
+function setInteractive(v: boolean) {
+  if (STANDALONE || v === interactive) return;
+  interactive = v;
+  if (v) OverlayController.activateOverlay(); else OverlayController.focusTarget();
+  send('interactive', v);
+}
+
+// Hover-to-activate (no input hook): when the cursor rests on the panel, the overlay takes the mouse.
+function trackHover() {
+  let inside = 0;
+  setInterval(() => {
+    if (STANDALONE || !win || !panelRect || interactive || !gameActive) { inside = 0; return; }
+    const c = screen.getCursorScreenPoint();
+    const b = win.getContentBounds();
+    const r = { x: b.x + panelRect.x, y: b.y + panelRect.y, w: panelRect.width, h: panelRect.height };
+    if (c.x >= r.x && c.x <= r.x + r.w && c.y >= r.y && c.y <= r.y + r.h) { if (++inside >= 3) setInteractive(true); }
+    else inside = 0;
+  }, 100);
+}
+
+function registerShortcuts() {
+  globalShortcut.unregisterAll();
+  if (STANDALONE) return;
+  const key = config.overlayKey.replace(/\s+/g, '');
+  const ok = globalShortcut.register(key, () => {
+    if (interactive) setInteractive(false);
+    else { send('panel', { visible: true }); setInteractive(true); }
+  });
+  if (!ok) send('toast', `The key ${config.overlayKey} is taken by another app. Change it in Settings.`);
+}
+
+function watchPanel(w: BrowserWindow) {
+  w.webContents.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') log('panel', e.level, e.message, `${e.sourceId}:${e.lineNumber}`); });
+  w.webContents.on('render-process-gone', (_e, d) => log('panel crashed', d.reason));
+}
+
+function createWindow() {
+  const webPreferences = { preload: join(DIST, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false };
+  if (STANDALONE) {
+    win = new BrowserWindow({ width: 470, height: 900, title: 'PoE2 Crafter', backgroundColor: '#14110d', autoHideMenuBar: true, webPreferences });
+    win.loadFile(join(DIST, 'renderer', 'index.html'), { query: { mode: 'standalone' } });
+    win.on('closed', () => app.quit());
+    watchPanel(win);
+    return;
+  }
+  win = new BrowserWindow({ ...OVERLAY_WINDOW_OPTS, width: 800, height: 600, webPreferences });
+  watchPanel(win);
+  win.setMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { role: 'reload' }, { role: 'toggleDevTools' }]));
+  win.loadFile(join(DIST, 'renderer', 'index.html'), { query: { mode: 'overlay' } });
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') { e.preventDefault(); setInteractive(false); }
+  });
+  OverlayController.events.on('attach', (ev: { hasAccess?: boolean }) => {
+    if (ev.hasAccess === false) {
+      dialog.showErrorBox('PoE2 window - no access', 'Path of Exile 2 runs with administrator rights.\nRestart PoE2 Crafter as administrator.');
+    }
+    // The library treats the game as focused on attach, but sends no 'focus' event for it.
+    gameActive = true;
+    registerShortcuts();
+    send('attached', true);
+  });
+  OverlayController.events.on('focus', () => { gameActive = true; if (interactive) { interactive = false; send('interactive', false); } registerShortcuts(); });
+  OverlayController.events.on('blur', () => { gameActive = false; if (!interactive) globalShortcut.unregisterAll(); });
+  OverlayController.events.on('detach', () => { gameActive = false; send('attached', false); });
+  OverlayController.attachByTitle(win, config.windowTitle, { hasTitleBarOnMac: true });
+}
+
+function trayIcon() {
+  const file = join(DIST, 'icon.png');
+  if (existsSync(file)) return nativeImage.createFromPath(file).resize({ width: 16, height: 16, quality: 'best' });
+  return nativeImage.createEmpty();
+}
+
+function createTray() {
+  tray = new Tray(trayIcon());
+  tray.setToolTip(`PoE2 Crafter ${app.getVersion()}`);
+  refreshTray();
+}
+
+function refreshTray() {
+  if (!tray) return;
+  const u = updater?.status();
+  const update: Electron.MenuItemConstructorOptions[] = !u || u.status === 'disabled' ? []
+    : u.status === 'ready' ? [{ label: `Restart to update to ${u.next}`, click: () => updater?.install() }]
+    : u.status === 'downloading' ? [{ label: `Downloading ${u.next}…`, enabled: false }]
+    : [{ label: 'Check for updates', click: () => void updater?.check().then(announce) }];
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `PoE2 Crafter ${app.getVersion()}`, enabled: false },
+    { type: 'separator' },
+    { label: 'Show panel', click: () => { send('panel', { visible: true }); setInteractive(true); } },
+    { label: 'Refresh prices', click: () => void refreshPrices(true) },
+    { label: 'Open settings folder', click: () => shell.openPath(USER) },
+    ...update,
+    { type: 'separator' },
+    { label: 'Quit', role: 'quit' },
+  ]));
+}
+
+// ---------------- updates ----------------
+function startUpdates() {
+  let lastStatus: UpdateStatus['status'] | undefined;
+  updater = startUpdater({
+    log,
+    onChange: (s) => {
+      send('update', s);
+      if (s.status !== lastStatus) refreshTray();
+      if (s.status === 'ready' && lastStatus !== 'ready') send('toast', `Version ${s.next} is ready. It installs when you quit, or restart now from the tray or Settings.`);
+      lastStatus = s.status;
+    },
+  });
+}
+
+/** Feedback for a check the user asked for. */
+function announce(s: UpdateStatus) {
+  if (s.status === 'latest') send('toast', `You have the latest version (${s.current}).`);
+  else if (s.status === 'error') send('toast', `Update check failed: ${s.error}`);
+}
+
+// ---------------- IPC ----------------
+function ipc() {
+  ipcMain.handle('get-state', () => ({
+    config, analysis: lastAnalysis, mode: STANDALONE ? 'standalone' : 'overlay', goals: GOALS.map((g) => ({ id: g.id, label: g.label, unit: g.unit, description: g.description })),
+    prices: { league: prices.league, updated: prices.updated, divineInEx: prices.divineInEx, count: Object.keys(prices.ex).length },
+    interactive, icons: loadIcons(), update: updater?.status(),
+  }));
+  ipcMain.handle('update-check', async () => { const s = await updater?.check(); if (s) announce(s); return s; });
+  ipcMain.on('update-install', () => updater?.install());
+  ipcMain.handle('catalog', () => rpc({ type: 'catalog' }));
+  ipcMain.handle('set-config', async (_e, patch: Partial<Config>) => {
+    const leagueChanged = patch.league !== undefined && patch.league !== config.league;
+    const keyChanged = patch.overlayKey !== undefined && patch.overlayKey !== config.overlayKey;
+    config = { ...config, ...patch };
+    saveConfig();
+    if (keyChanged && gameActive) registerShortcuts();
+    if (leagueChanged) void refreshPrices(true);
+    if (currentText) void analyze(currentText);
+    return config;
+  });
+  ipcMain.handle('analyze-text', (_e, text: string) => analyze(text, true));
+  ipcMain.handle('ladders', () => (currentText ? rpc({ type: 'ladders', text: currentText }) : []));
+  ipcMain.handle('spend', () => (currentText ? rpc({ type: 'spend', text: currentText, config }) : null));
+  ipcMain.handle('refresh-prices', () => refreshPrices(true));
+  ipcMain.handle('price-filters', () => priceFilters());
+  ipcMain.handle('price-check', (_e, filters: PriceCheckFilters, fresh?: boolean) => priceCheck(filters, fresh));
+  ipcMain.on('focus-game', () => setInteractive(false));
+  ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });
+  // Only known PoE sites: the panel can never make the app open an arbitrary URL.
+  ipcMain.on('open-external', (_e, url: string) => { if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/poe2-crafter)/.test(url)) void shell.openExternal(url); });
+  ipcMain.handle('ai-goal', async (_e, wish: string) => aiGoal(wish));
+  ipcMain.handle('ai-explain', async (_e, question: string) => aiExplain(question));
+  ipcMain.on('ai-cancel', () => cancelAll());
+}
+
+let icons: Record<string, string> | undefined;
+function loadIcons() {
+  if (!icons) { try { icons = JSON.parse(readFileSync(join(DIST, 'renderer', 'icons', 'icons.json'), 'utf8')); } catch { icons = {}; } }
+  return icons;
+}
+
+const aiOpts = () => ({ claudePath: config.claudePath || undefined, model: config.aiModel, workDir: join(USER, 'ai') });
+
+async function aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }> {
+  if (!currentText) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
+  const ladders = await rpc<LadderBrief[]>({ type: 'ladders', text: currentText });
+  const it = lastAnalysis?.item;
+  const item = it && { class: it.itemClass, base: it.base, itemLevel: it.ilvl, rarity: it.rarity, mods: it.mods.map((m) => `${m.side}: ${m.label}${m.tier ? ` (T${m.tier})` : ''}`) };
+  send('ai-status', 'Thinking…');
+  const text = await ask(goalPrompt(wish, item, ladders), GOAL_SYSTEM, aiOpts(), { onStatus: (s) => send('ai-status', s) });
+  const j = parseJsonAnswer(text);
+  if (j.mode === 'improve') {
+    if (j.preset && GOALS.some((g) => g.id === j.preset)) { config.goalId = j.preset; config.target = undefined; }
+    else {
+      const known = new Set(ladders.flatMap((l) => l.stats));
+      const weights = Object.fromEntries(Object.entries(j.goal?.weights ?? {}).filter(([k, v]) => known.has(k) && typeof v === 'number')) as Record<string, number>;
+      if (!Object.keys(weights).length) throw new Error('The AI goal used no known stat. Try rephrasing.');
+      config.customGoal = { id: 'custom', label: String(j.goal.label ?? 'My goal').slice(0, 40), kind: 'weights', unit: String(j.goal.unit ?? 'pts').slice(0, 8), weights, description: wish };
+      config.goalId = 'custom';
+      config.target = undefined;
+    }
+    saveConfig(); send('config', config); void analyze(currentText);
+    return { note: String(j.note ?? ''), kind: 'improve' };
+  }
+  if (j.mode === 'target') {
+    const spec: TargetSpec = { name: String(j.target?.name ?? wish).slice(0, 60), pool: lastAnalysis?.item?.pool, mods: (j.target?.mods ?? []).map((m: any) => ({ match: String(m.match), maxTier: Number(m.maxTier) || undefined })), need: j.target?.need };
+    const r = await rpc<{ target?: unknown; errors: string[] }>({ type: 'resolveTarget', spec });
+    if (!r.target) throw new Error(r.errors.join(' '));
+    config.target = spec;
+    saveConfig(); send('config', config); void analyze(currentText);
+    return { note: String(j.note ?? ''), kind: 'target', errors: r.errors };
+  }
+  throw new Error('Unexpected AI answer.');
+}
+
+let recipes = '';
+async function aiExplain(question: string): Promise<string> {
+  if (!lastAnalysis?.ok) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
+  if (!recipes) { try { recipes = readFileSync(join(DIST, 'recipes.md'), 'utf8'); } catch { recipes = '(none)'; } }
+  const a = lastAnalysis;
+  const ctx: AiContext = {
+    item: a.item, goal: a.goal, score: a.score,
+    advice: a.advice && { ...a.advice, options: a.advice.options.slice(0, 10) },
+    plan: a.plan, currencies: config.allowed,
+  };
+  return ask(strategyPrompt(question, ctx), strategySystem(recipes), aiOpts(), {
+    onDelta: (t) => send('ai-delta', t), onStatus: (s) => send('ai-status', s),
+  });
+}
+
+// ---------------- start ----------------
+app.whenReady().then(async () => {
+  loadConfig();
+  startWorker();
+  await rpc({ type: 'init', dataPath: join(DIST, 'game-data.json') });
+  ipc();
+  createWindow();
+  if (!STANDALONE) createTray();
+  startUpdates();
+  watchCopyKey();
+  trackHover();
+  void refreshPrices();
+  setInterval(() => void refreshPrices(), 30 * 60_000);
+});
+app.on('will-quit', () => { globalShortcut.unregisterAll(); uIOhook.stop(); cancelAll(); });

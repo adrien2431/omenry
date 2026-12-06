@@ -1,0 +1,16 @@
+{
+  "name": "@poe2c/data",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pull": "tsx src/fetch.ts",
+    "build": "tsx src/build.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "icons": "tsx src/icons.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "@types/node": "^22.10.0"
+  }
+}

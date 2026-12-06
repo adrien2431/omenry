@@ -1,0 +1,475 @@
+// Crafting actions and their exact outcome distributions (PoE2 0.5.x rules, see research/01).
+import type { Side, ModDef } from './data-types.ts';
+import { Game } from './game.ts';
+import { eligible, totalWeight, type PoolOptions } from './pool.ts';
+import { type ItemState, type ItemMod, type Bone, clone, count, caps, openSlots, stateKey, VEILED, isJewelPool } from './state.ts';
+
+export type Strength = 'normal' | 'greater' | 'perfect';
+
+export type OmenId =
+  | 'sinistral-exaltation' | 'dextral-exaltation' | 'greater-exaltation' | 'homogenising-exaltation' | 'catalysing-exaltation'
+  | 'sinistral-coronation' | 'dextral-coronation' | 'homogenising-coronation'
+  | 'whittling' | 'sinistral-erasure' | 'dextral-erasure'
+  | 'sinistral-annulment' | 'dextral-annulment' | 'greater-annulment' | 'light'
+  | 'sinistral-crystallisation' | 'dextral-crystallisation'
+  | 'sinistral-necromancy' | 'dextral-necromancy' | 'sovereign' | 'liege' | 'blackblooded' | 'abyssal-echoes'
+  | 'sinistral-alchemy' | 'dextral-alchemy';
+
+export const OMEN_NAMES: Record<OmenId, string> = {
+  'sinistral-exaltation': 'Omen of Sinistral Exaltation', 'dextral-exaltation': 'Omen of Dextral Exaltation',
+  'greater-exaltation': 'Omen of Greater Exaltation', 'homogenising-exaltation': 'Omen of Homogenising Exaltation',
+  'catalysing-exaltation': 'Omen of Catalysing Exaltation', 'sinistral-coronation': 'Omen of Sinistral Coronation',
+  'dextral-coronation': 'Omen of Dextral Coronation', 'homogenising-coronation': 'Omen of Homogenising Coronation',
+  whittling: 'Omen of Whittling', 'sinistral-erasure': 'Omen of Sinistral Erasure', 'dextral-erasure': 'Omen of Dextral Erasure',
+  'sinistral-annulment': 'Omen of Sinistral Annulment', 'dextral-annulment': 'Omen of Dextral Annulment',
+  'greater-annulment': 'Omen of Greater Annulment', light: 'Omen of Light',
+  'sinistral-crystallisation': 'Omen of Sinistral Crystallisation', 'dextral-crystallisation': 'Omen of Dextral Crystallisation',
+  'sinistral-necromancy': 'Omen of Sinistral Necromancy', 'dextral-necromancy': 'Omen of Dextral Necromancy',
+  sovereign: 'Omen of the Sovereign', liege: 'Omen of the Liege', blackblooded: 'Omen of the Blackblooded',
+  'abyssal-echoes': 'Omen of Abyssal Echoes', 'sinistral-alchemy': 'Omen of Sinistral Alchemy', 'dextral-alchemy': 'Omen of Dextral Alchemy',
+};
+
+/** Omens that no longer drop (0.3-0.5): only offered when legacy omens are allowed. */
+export const LEGACY_OMENS = new Set<OmenId>([
+  'homogenising-exaltation', 'sinistral-coronation', 'dextral-coronation', 'homogenising-coronation',
+  'greater-annulment', 'sinistral-alchemy', 'dextral-alchemy',
+]);
+
+export type Action =
+  | { kind: 'transmute' | 'augment' | 'regal' | 'exalt' | 'chaos'; strength: Strength; omens: OmenId[] }
+  | { kind: 'alchemy'; omens: OmenId[] }
+  | { kind: 'annul'; omens: OmenId[] }
+  | { kind: 'essence'; essence: string; omens: OmenId[] }
+  | { kind: 'desecrate'; bone: Bone; omens: OmenId[] }
+  | { kind: 'reveal'; omens: OmenId[] }
+  | { kind: 'fracture'; omens: OmenId[] };
+
+export const FLOORS: Record<string, Record<Strength, number>> = {
+  transmute: { normal: 0, greater: 44, perfect: 70 },
+  augment: { normal: 0, greater: 44, perfect: 70 },
+  regal: { normal: 0, greater: 35, perfect: 50 },
+  exalt: { normal: 0, greater: 35, perfect: 50 },
+  chaos: { normal: 0, greater: 35, perfect: 50 },
+};
+
+export const CURRENCY_NAMES: Record<string, [string, string, string]> = {
+  transmute: ['Orb of Transmutation', 'Greater Orb of Transmutation', 'Perfect Orb of Transmutation'],
+  augment: ['Orb of Augmentation', 'Greater Orb of Augmentation', 'Perfect Orb of Augmentation'],
+  regal: ['Regal Orb', 'Greater Regal Orb', 'Perfect Regal Orb'],
+  exalt: ['Exalted Orb', 'Greater Exalted Orb', 'Perfect Exalted Orb'],
+  chaos: ['Chaos Orb', 'Greater Chaos Orb', 'Perfect Chaos Orb'],
+};
+const BONE_CLASS = (pool: string): string | null => {
+  if (/^(Rings|Amulets|Belts)$/.test(pool)) return 'Collarbone';
+  if (isJewelPool(pool)) return 'Cranium';
+  if (/^(Body_Armours|Helmets|Gloves|Boots|Shields|Bucklers|Foci)/.test(pool)) return 'Rib';
+  if (/^(Charms|Life_Flasks|Mana_Flasks)$/.test(pool)) return null;
+  return 'Jawbone';
+};
+
+/** Items consumed by an action (names as traded), for pricing. */
+export function actionItems(a: Action, s: ItemState): string[] {
+  const out: string[] = [];
+  const idx = (st: Strength) => (st === 'normal' ? 0 : st === 'greater' ? 1 : 2);
+  switch (a.kind) {
+    case 'transmute': case 'augment': case 'regal': case 'exalt': case 'chaos':
+      out.push(CURRENCY_NAMES[a.kind][idx(a.strength)]); break;
+    case 'alchemy': out.push('Orb of Alchemy'); break;
+    case 'annul': out.push('Orb of Annulment'); break;
+    case 'essence': out.push(a.essence); break;
+    case 'fracture': out.push('Fracturing Orb'); break;
+    case 'desecrate': {
+      const cls = BONE_CLASS(s.pool);
+      out.push(a.bone === 'altered' ? 'Altered Collarbone' : `${cap(a.bone)} ${cls ?? 'Jawbone'}`); break;
+    }
+    case 'reveal': break;
+  }
+  for (const o of a.omens) out.push(OMEN_NAMES[o]);
+  return out;
+}
+
+export function describeAction(a: Action, s?: ItemState): string {
+  const om = a.omens.length ? ` + ${a.omens.map((o) => OMEN_NAMES[o].replace('Omen of ', '').replace(/^the /, '')).join(' + ')}` : '';
+  switch (a.kind) {
+    case 'transmute': case 'augment': case 'regal': case 'exalt': case 'chaos':
+      return `${CURRENCY_NAMES[a.kind][a.strength === 'normal' ? 0 : a.strength === 'greater' ? 1 : 2]}${om}`;
+    case 'alchemy': return `Orb of Alchemy${om}`;
+    case 'annul': return `Orb of Annulment${om}`;
+    case 'essence': return `${a.essence}${om}`;
+    case 'fracture': return 'Fracturing Orb';
+    case 'desecrate': return `${s ? actionItems(a, s)[0] : `${a.bone} bone`}${om}`;
+    case 'reveal': return `Reveal at the Well of Souls${om}`;
+  }
+}
+
+const cap = (x: string) => x[0].toUpperCase() + x.slice(1);
+
+export interface Outcome { state: ItemState; p: number; note?: string }
+export interface ApplyResult {
+  legal: boolean;
+  reason?: string;
+  outcomes: Outcome[];
+  /** Reveal is a choice: each entry is a set of options the player picks from. */
+  offers?: { options: ItemState[]; p: number }[];
+  sampled?: boolean;
+  approx?: string[];
+}
+
+const illegal = (reason: string): ApplyResult => ({ legal: false, reason, outcomes: [] });
+
+function merge(outs: Outcome[]): Outcome[] {
+  const m = new Map<string, Outcome>();
+  for (const o of outs) {
+    const k = stateKey(o.state);
+    const e = m.get(k);
+    if (e) e.p += o.p; else m.set(k, { ...o });
+  }
+  return [...m.values()];
+}
+
+function withMod(s: ItemState, mod: ModDef, extra: Partial<ItemMod> = {}): ItemState {
+  const n = clone(s);
+  n.mods.push({ id: mod.id, side: mod.side as Side, ...extra });
+  return n;
+}
+
+/** One random add from the pool; returns [] if nothing can roll.
+ *  With `group`, candidates with the same group key are merged into one outcome (the heaviest one represents it). */
+export function addOne(game: Game, s: ItemState, o: PoolOptions, p = 1, group?: (m: ModDef) => string): Outcome[] {
+  const c = eligible(game, s, o);
+  const W = totalWeight(c);
+  if (!W) return [];
+  if (!group) return c.map((x) => ({ state: withMod(s, x.mod), p: (p * x.w) / W }));
+  const g = new Map<string, { mod: ModDef; w: number; top: number }>();
+  for (const x of c) {
+    const k = group(x.mod);
+    const e = g.get(k);
+    if (!e) g.set(k, { mod: x.mod, w: x.w, top: x.w });
+    else { e.w += x.w; if (x.w > e.top) { e.top = x.w; e.mod = x.mod; } }
+  }
+  return [...g.values()].map((e) => ({ state: withMod(s, e.mod), p: (p * e.w) / W }));
+}
+
+function removable(s: ItemState, filter: (m: ItemMod) => boolean = () => true): number[] {
+  return s.mods.map((m, i) => (!m.fractured && filter(m) ? i : -1)).filter((i) => i >= 0);
+}
+function without(s: ItemState, i: number): ItemState {
+  const n = clone(s);
+  n.mods.splice(i, 1);
+  return n;
+}
+function modLevel(game: Game, m: ItemMod) { return m.id === VEILED ? Infinity : game.mod(m.id).level; }
+
+const sideOmen = (omens: OmenId[], left: OmenId, right: OmenId): Side[] | undefined =>
+  omens.includes(left) ? ['prefix'] : omens.includes(right) ? ['suffix'] : undefined;
+
+export interface ApplyOptions {
+  /** Number of samples for actions without an exact enumeration (alchemy, reveal). */
+  samples?: number;
+  rng?: () => number;
+  /** Merge add outcomes by this key (the planner groups by what a modifier means for the target). */
+  group?: (m: ModDef) => string;
+}
+
+export function apply(game: Game, s: ItemState, a: Action, opt: ApplyOptions = {}): ApplyResult {
+  if (s.corrupted) return illegal('Corrupted items cannot be modified.');
+  if (s.sanctified) return illegal('Sanctified items cannot be modified.');
+  const open = openSlots(s);
+  switch (a.kind) {
+    case 'transmute': {
+      if (s.rarity !== 'normal') return illegal('Needs a Normal item.');
+      const m = { ...clone(s), rarity: 'magic' as const };
+      const outs = addOne(game, m, { floor: FLOORS.transmute[a.strength] }, 1, opt.group);
+      return outs.length ? { legal: true, outcomes: merge(outs) } : illegal('No modifier can roll.');
+    }
+    case 'augment': {
+      if (s.rarity !== 'magic') return illegal('Needs a Magic item.');
+      if (open.prefix + open.suffix <= 0) return illegal('No free affix slot.');
+      const outs = addOne(game, s, { floor: FLOORS.augment[a.strength] }, 1, opt.group);
+      return outs.length ? { legal: true, outcomes: merge(outs) } : illegal('No modifier can roll.');
+    }
+    case 'regal': {
+      if (s.rarity !== 'magic') return illegal('Needs a Magic item.');
+      const r = { ...clone(s), rarity: 'rare' as const };
+      const outs = addOne(game, r, {
+        floor: FLOORS.regal[a.strength],
+        sides: sideOmen(a.omens, 'sinistral-coronation', 'dextral-coronation'),
+        homogenise: a.omens.includes('homogenising-coronation'),
+      }, 1, opt.group);
+      return outs.length ? { legal: true, outcomes: merge(outs) } : illegal('No modifier can roll.');
+    }
+    case 'exalt': {
+      if (s.rarity !== 'rare') return illegal('Needs a Rare item.');
+      const sides = sideOmen(a.omens, 'sinistral-exaltation', 'dextral-exaltation');
+      const free = (sides ?? ['prefix', 'suffix']).reduce((n, x) => n + Math.max(0, open[x]), 0);
+      const two = a.omens.includes('greater-exaltation');
+      if (free < (two ? 2 : 1)) return illegal(two ? 'Needs two free slots on the allowed side(s).' : 'No free slot on the allowed side(s).');
+      const po: PoolOptions = {
+        floor: FLOORS.exalt[a.strength], sides,
+        homogenise: a.omens.includes('homogenising-exaltation'),
+        catalystTags: a.omens.includes('catalysing-exaltation') ? s.catalyst : undefined,
+        catalystQuality: s.quality,
+      };
+      let outs = addOne(game, s, po, 1, opt.group);
+      if (two) outs = outs.flatMap((o) => addOne(game, o.state, { ...po, catalystTags: undefined }, o.p, opt.group));
+      return outs.length ? { legal: true, outcomes: merge(outs) } : illegal('No modifier can roll.');
+    }
+    case 'chaos': {
+      if (s.rarity !== 'rare') return illegal('Needs a Rare item.');
+      const sides = sideOmen(a.omens, 'sinistral-erasure', 'dextral-erasure');
+      let idx = removable(s, (m) => !sides || sides.includes(m.side));
+      if (a.omens.includes('whittling')) {
+        const lv = Math.min(...idx.map((i) => modLevel(game, s.mods[i])));
+        idx = idx.filter((i) => modLevel(game, s.mods[i]) === lv);
+      }
+      if (!idx.length) return illegal('No modifier can be removed.');
+      const outs: Outcome[] = [];
+      for (const i of idx) {
+        const r = without(s, i);
+        const adds = addOne(game, r, { floor: FLOORS.chaos[a.strength] }, 1 / idx.length, opt.group);
+        if (adds.length) outs.push(...adds); else outs.push({ state: r, p: 1 / idx.length });
+      }
+      return { legal: true, outcomes: merge(outs) };
+    }
+    case 'annul': {
+      if (s.rarity === 'normal' || !s.mods.length) return illegal('Nothing to remove.');
+      const sides = sideOmen(a.omens, 'sinistral-annulment', 'dextral-annulment');
+      const idx = removable(s, (m) => (!sides || sides.includes(m.side)) && (!a.omens.includes('light') || !!m.desecrated));
+      if (!idx.length) return illegal('No modifier can be removed.');
+      let outs = idx.map((i) => ({ state: without(s, i), p: 1 / idx.length }));
+      if (a.omens.includes('greater-annulment')) {
+        outs = outs.flatMap((o) => {
+          const j = removable(o.state, (m) => !sides || sides.includes(m.side));
+          return j.length ? j.map((k) => ({ state: without(o.state, k), p: o.p / j.length })) : [o];
+        });
+      }
+      return { legal: true, outcomes: merge(outs) };
+    }
+    case 'essence': return applyEssence(game, s, a);
+    case 'desecrate': return applyDesecrate(game, s, a);
+    case 'reveal': return applyReveal(game, s, a, opt);
+    case 'fracture': {
+      if (s.rarity !== 'rare') return illegal('Needs a Rare item.');
+      if (s.mods.length < 4) return illegal('Needs at least 4 modifiers.');
+      if (s.mods.some((m) => m.fractured)) return illegal('Already fractured.');
+      const idx = s.mods.map((m, i) => (m.desecrated || m.unrevealed ? -1 : i)).filter((i) => i >= 0);
+      if (!idx.length) return illegal('No modifier can be fractured.');
+      return {
+        legal: true,
+        outcomes: merge(idx.map((i) => { const n = clone(s); n.mods[i].fractured = true; return { state: n, p: 1 / idx.length }; })),
+        approx: ['Fracture target assumed uniform among non-desecrated modifiers.'],
+      };
+    }
+    case 'alchemy': {
+      if (s.rarity === 'rare') return illegal('Needs a Normal or Magic item.');
+      return sampleAlchemy(game, s, a, opt);
+    }
+  }
+}
+
+function applyEssence(game: Game, s: ItemState, a: Extract<Action, { kind: 'essence' }>): ApplyResult {
+  const pool = game.pool(s.pool);
+  const entries = pool.essences.filter((e) => e.essence === a.essence);
+  if (!entries.length) return illegal(`${a.essence} cannot be used on this item class.`);
+  const present = new Set(s.mods.filter((m) => m.id !== VEILED).flatMap((m) => game.mod(m.id).families));
+  // Essences with several possible modifiers (Infinite, Enhancement...) pick one uniformly among those that fit.
+  const fits = entries.map((e) => game.mod(e.mod)).filter((m) => !m.families.some((f) => present.has(f)));
+  if (!fits.length) return illegal('The item already has a modifier of this type.');
+  const perfect = entries[0].perfect;
+  const outs: Outcome[] = [];
+  const reasons: string[] = [];
+  for (const mod of fits) {
+    const r = essenceOne(game, s, mod, perfect, a.omens);
+    if (typeof r === 'string') { reasons.push(r); continue; }
+    for (const o of r) outs.push({ ...o, p: o.p / fits.length });
+  }
+  if (!outs.length) return illegal(reasons[0] ?? 'Cannot apply.');
+  const tot = outs.reduce((x, o) => x + o.p, 0);
+  return {
+    legal: true, outcomes: merge(outs.map((o) => ({ ...o, p: o.p / tot }))),
+    approx: fits.length > 1 ? ['Essence modifier assumed uniform among its possible modifiers.'] : undefined,
+  };
+}
+
+function essenceOne(game: Game, s: ItemState, mod: ModDef, perfect: boolean, omens: OmenId[]): Outcome[] | string {
+  const side = mod.side as Side;
+  if (!perfect) {
+    if (s.rarity !== 'magic') return 'Needs a Magic item (it becomes Rare).';
+    const r = { ...clone(s), rarity: 'rare' as const };
+    if (openSlots(r)[side] <= 0) return 'No free slot for the essence modifier.';
+    return [{ state: withMod(r, mod, { crafted: true }), p: 1 }];
+  }
+  if (s.rarity !== 'rare') return 'Needs a Rare item.';
+  if (s.mods.some((m) => m.crafted)) return 'The item already has a crafted modifier (limit 1).';
+  const omenSides = sideOmen(omens, 'sinistral-crystallisation', 'dextral-crystallisation');
+  const full = openSlots(s)[side] <= 0;
+  const idx = removable(s, (m) => (!omenSides || omenSides.includes(m.side)) && (!full || m.side === side));
+  if (!idx.length) return full && omenSides && !omenSides.includes(side)
+    ? 'The essence side is full and the omen removes the other side.' : 'No modifier can be removed.';
+  return idx.map((i) => ({ state: withMod(without(s, i), mod, { crafted: true }), p: 1 / idx.length }));
+}
+
+function applyDesecrate(game: Game, s: ItemState, a: Extract<Action, { kind: 'desecrate' }>): ApplyResult {
+  if (s.rarity !== 'rare') return illegal('Needs a Rare item.');
+  if (s.mods.some((m) => m.desecrated || m.unrevealed)) return illegal('Items with a desecrated modifier cannot be desecrated again.');
+  if (!BONE_CLASS(s.pool)) return illegal('This item class cannot be desecrated.');
+  if (a.bone === 'gnawed' && s.ilvl > 64) return illegal('Gnawed bones: maximum item level 64.');
+  if (a.bone === 'altered' && BONE_CLASS(s.pool) !== 'Collarbone') return illegal('Altered Collarbone: amulets, rings and belts only.');
+  const lich = a.omens.includes('sovereign') ? 'ulaman' : a.omens.includes('liege') ? 'amanamu' : a.omens.includes('blackblooded') ? 'kurgal' : undefined;
+  if (lich && (isJewelPool(s.pool) || /^(Body_Armours|Helmets|Gloves|Boots|Shields|Bucklers|Foci)/.test(s.pool)))
+    return illegal('Lich omens only work on weapons and jewellery.');
+  const veil = (side: Side): ItemMod => ({ id: VEILED, side, desecrated: true, unrevealed: true, veil: { bone: a.bone, ...(lich ? { lich } : {}) } });
+  const omen = sideOmen(a.omens, 'sinistral-necromancy', 'dextral-necromancy');
+  const open = openSlots(s);
+  const outs: Outcome[] = [];
+  const sides: Side[] = omen ?? ['prefix', 'suffix'];
+  const openSides = sides.filter((x) => open[x] > 0);
+  if (openSides.length) {
+    for (const side of openSides) {
+      const n = clone(s); n.mods.push(veil(side));
+      outs.push({ state: n, p: 1 / openSides.length });
+    }
+    return { legal: true, outcomes: outs, approx: openSides.length > 1 ? ['Side of the desecrated modifier assumed 50/50.'] : undefined };
+  }
+  // Full on the allowed side(s): remove a random modifier there, the desecrated one takes its slot.
+  const idx = removable(s, (m) => sides.includes(m.side));
+  if (!idx.length) return illegal('No modifier can be removed.');
+  for (const i of idx) {
+    const n = without(s, i); n.mods.push(veil(s.mods[i].side));
+    outs.push({ state: n, p: 1 / idx.length });
+  }
+  return { legal: true, outcomes: merge(outs) };
+}
+
+/** CoE model of the Well of Souls offer: 1/2/3 desecrated options with 80/15/5%, the rest from the normal pool. */
+const DESECRATED_COUNT = [0.8, 0.15, 0.05];
+
+export function revealCandidates(game: Game, s: ItemState) {
+  const vi = s.mods.findIndex((m) => m.unrevealed);
+  if (vi < 0) return null;
+  const v = s.mods[vi];
+  const base = without(s, vi);
+  const pool = game.pool(s.pool);
+  const present = new Set(base.mods.filter((m) => m.id !== VEILED).flatMap((m) => game.mod(m.id).families));
+  const exclusive = [...pool.desecrated, ...(v.veil?.bone === 'altered' ? pool.otherworldly : [])]
+    .map((e) => game.mod(e.mod))
+    .filter((m) => m.side === v.side && m.level <= Math.max(s.ilvl, 1) && !m.families.some((f) => present.has(f)));
+  // Normal options: same side, floor 40 for Ancient bones.
+  const forced: ItemState = { ...base, extraCaps: { prefix: 0, suffix: 0 } };
+  const normal = eligible(game, { ...forced, rarity: 'rare' }, { sides: [v.side], floor: v.veil?.bone === 'ancient' ? 40 : 0 });
+  return { base, side: v.side, veil: v.veil, exclusive, normal, index: vi };
+}
+
+function applyReveal(game: Game, s: ItemState, a: Extract<Action, { kind: 'reveal' }>, opt: ApplyOptions): ApplyResult {
+  const rc = revealCandidates(game, s);
+  if (!rc) return illegal('No unrevealed modifier.');
+  const approx = ['Reveal offers follow the Craft of Exile model; desecrated modifier weights are unknown (uniform).'];
+  const toState = (m: ModDef) => {
+    const st = clone(rc.base);
+    st.mods.splice(rc.index, 0, { id: m.id, side: rc.side, desecrated: true });
+    return st;
+  };
+  if (opt.group) {
+    // Exact enumeration at the level of outcome groups (what each option means for the target).
+    const offers = enumerateOffers(rc, opt.group).map((o) => ({ options: o.picks.map(toState), p: o.p }));
+    return { legal: true, outcomes: [], offers, approx };
+  }
+  const rng = opt.rng ?? Math.random;
+  const n = opt.samples ?? 400;
+  const offers = new Map<string, { options: ItemState[]; p: number }>();
+  for (let i = 0; i < n; i++) {
+    const states = sampleOffer(rc, rng).map(toState);
+    const k = states.map(stateKey).sort().join('#');
+    const e = offers.get(k);
+    if (e) e.p += 1 / n; else offers.set(k, { options: states, p: 1 / n });
+  }
+  return { legal: true, outcomes: [], offers: [...offers.values()], sampled: true, approx };
+}
+
+type RC = NonNullable<ReturnType<typeof revealCandidates>>;
+
+/** All offers, grouped: each step draws a group with its total weight among modifiers whose family is still free. */
+export function enumerateOffers(rc: RC, group: (m: ModDef) => string): { picks: ModDef[]; p: number }[] {
+  const des = rc.exclusive.map((m) => ({ mod: m, w: 1, g: group(m) }));
+  const lich = rc.veil?.lich ? des.filter((x) => x.mod.lich === rc.veil!.lich) : [];
+  const norm = rc.normal.map((c) => ({ mod: c.mod, w: c.w, g: group(c.mod) }));
+  const out: { picks: ModDef[]; p: number }[] = [];
+  const counts = des.length ? DESECRATED_COUNT.map((p, i) => [i + 1, p] as const) : [[0, 1] as const];
+  const draw = (pool: typeof des, used: Set<string>) => {
+    const g = new Map<string, { w: number; rep: ModDef; top: number }>();
+    let tot = 0;
+    for (const x of pool) {
+      if (x.mod.families.some((f) => used.has(f))) continue;
+      tot += x.w;
+      const e = g.get(x.g);
+      if (!e) g.set(x.g, { w: x.w, rep: x.mod, top: x.w });
+      else { e.w += x.w; if (x.w > e.top) { e.top = x.w; e.rep = x.mod; } }
+    }
+    return { tot, groups: [...g.values()] };
+  };
+  const rec = (step: number, nDes: number, picks: ModDef[], used: Set<string>, p: number) => {
+    if (step === 3 || p < 1e-9) { out.push({ picks, p }); return; }
+    let pool = step === 0 && lich.length ? lich : step < nDes ? des : norm;
+    let d = draw(pool, used);
+    if (!d.tot && pool !== norm) { pool = norm; d = draw(pool, used); }
+    if (!d.tot) { out.push({ picks, p }); return; }
+    for (const x of d.groups) {
+      const u = new Set(used); x.rep.families.forEach((f) => u.add(f));
+      rec(step + 1, nDes, [...picks, x.rep], u, (p * x.w) / d.tot);
+    }
+  };
+  for (const [n, p] of counts) rec(0, lich.length ? Math.max(1, n) : n, [], new Set(), p);
+  return out;
+}
+
+function sampleOffer(rc: NonNullable<ReturnType<typeof revealCandidates>>, rng: () => number): ModDef[] {
+  const picks: ModDef[] = [];
+  const used = new Set<string>();
+  const fam = (m: ModDef) => m.families.join('+');
+  let nDes = rng() < DESECRATED_COUNT[0] ? 1 : rng() < DESECRATED_COUNT[1] / (1 - DESECRATED_COUNT[0]) ? 2 : 3;
+  if (!rc.exclusive.length) nDes = 0;
+  const lich = rc.veil?.lich;
+  if (lich) {
+    const l = rc.exclusive.filter((m) => m.lich === lich);
+    if (l.length) { const m = l[Math.floor(rng() * l.length)]; picks.push(m); used.add(fam(m)); nDes = Math.max(0, nDes - 1); }
+  }
+  for (let i = 0; i < nDes; i++) {
+    const c = rc.exclusive.filter((m) => !used.has(fam(m)));
+    if (!c.length) break;
+    const m = c[Math.floor(rng() * c.length)]; picks.push(m); used.add(fam(m));
+  }
+  while (picks.length < 3) {
+    const c = rc.normal.filter((x) => !used.has(fam(x.mod)));
+    const W = totalWeight(c);
+    if (!W) break;
+    let r = rng() * W;
+    let chosen = c[c.length - 1].mod;
+    for (const x of c) { r -= x.w; if (r <= 0) { chosen = x.mod; break; } }
+    picks.push(chosen); used.add(fam(chosen));
+  }
+  return picks;
+}
+
+function sampleAlchemy(game: Game, s: ItemState, a: Extract<Action, { kind: 'alchemy' }>, opt: ApplyOptions): ApplyResult {
+  const rng = opt.rng ?? Math.random;
+  const n = opt.samples ?? 2000;
+  const res = new Map<string, Outcome>();
+  for (let i = 0; i < n; i++) {
+    let st: ItemState = { ...clone(s), rarity: 'rare', mods: [] };
+    const forced = sideOmen(a.omens, 'sinistral-alchemy', 'dextral-alchemy');
+    for (let k = 0; k < 4; k++) {
+      const sides = forced && count(st, forced[0]) < caps(st)[forced[0]] ? forced : undefined;
+      const c = eligible(game, st, { sides });
+      const W = totalWeight(c);
+      if (!W) break;
+      let r = rng() * W;
+      let chosen = c[c.length - 1].mod;
+      for (const x of c) { r -= x.w; if (r <= 0) { chosen = x.mod; break; } }
+      st = withMod(st, chosen);
+    }
+    const key = stateKey(st);
+    const e = res.get(key);
+    if (e) e.p += 1 / n; else res.set(key, { state: st, p: 1 / n });
+  }
+  return { legal: true, outcomes: [...res.values()], sampled: true };
+}

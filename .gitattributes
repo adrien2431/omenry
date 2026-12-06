@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.exe binary
+# Generated, large: no line diffs in reviews.
+packages/data/dist/game-data.json linguist-generated=true -diff
+apps/overlay/test/fixtures/** linguist-generated=true

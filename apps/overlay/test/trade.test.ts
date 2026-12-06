@@ -1,0 +1,382 @@
+// Price check tests: stat matching, default filters, query, estimate/verdict, rate limiter, and a full check replayed
+// from recorded trade2 answers (test/fixtures, saved by scripts/trade-live.mts --record). No network.
+// Run from apps/overlay:  ../../packages/engine/node_modules/.bin/vitest run --globals test/trade.test.ts
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { emptyPrices, parseItemText, type PriceTable } from '@poe2c/engine';
+import { MAGIC_MACE, RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
+import {
+  buildQuery, currencyCheck, defaultFilters, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
+  pseudoTotals, RateLimiter, RateLimitError, statIndexOf, TradeClient, verdictFor, type FetchLike, type Listing, type TradeData,
+} from '../src/main/trade.ts';
+
+const FX = join(__dirname, 'fixtures');
+const fx = (name: string) => JSON.parse(readFileSync(join(FX, name), 'utf8'));
+const data: TradeData = { stats: fx('data-stats.json'), items: fx('data-items.json'), static: fx('data-static.json'), leagues: fx('data-leagues.json') };
+const index = statIndexOf(data);
+const prices: PriceTable = { ...emptyPrices(), league: 'Forbidden Rites', divineInEx: 393, ex: { 'Exalted Orb': 1, 'Divine Orb': 393, 'Regal Orb': 1.93, 'Orb of Augmentation': 0.2, 'Orb of Alchemy': 4.2, 'Chaos Orb': 10 } };
+
+const UNIQUE_BELT = `Item Class: Belts
+Rarity: Unique
+Headhunter
+Heavy Belt
+--------
+Requires: Level 40
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Attack }
+20(20-30)% increased Stun Threshold
+--------
+{ Unique Modifier — Attribute }
++48(40-55) to Strength
+{ Unique Modifier — Attribute }
++44(40-55) to Dexterity
+{ Unique Modifier — Life }
++56(50-60) to maximum Life
+{ Unique Modifier }
+When you kill a Rare monster, you gain its Modifiers for 20 seconds
+`;
+
+const CURRENCY = `Item Class: Stackable Currency
+Rarity: Currency
+Divine Orb
+--------
+Stack Size: 7/20
+--------
+Randomises the numeric values of the random modifiers on an item
+`;
+
+describe('stat matching', () => {
+  const m = (line: string, type: any, cls: string) => matchStat(index, line, type, cls);
+
+  it('normalizes templates like the trade site', () => {
+    expect(normalizeTemplate('+92 to maximum Life')).toBe('# to maximum life');
+    expect(normalizeTemplate('+37% to [Resistances|Cold Resistance]')).toBe('#% to cold resistance');
+    expect(normalizeTemplate('Adds 10 to 273 Lightning Damage')).toBe('adds # to # lightning damage');
+  });
+
+  it('maps explicit, implicit, fractured, desecrated, enchant and rune lines to the right group', () => {
+    expect(m('+92 to maximum Life', 'explicit', 'Rings')?.ids).toEqual(['explicit.stat_3299347043']);
+    expect(m('+8% to all Elemental Resistances', 'implicit', 'Rings')?.ids).toEqual(['implicit.stat_2901986750']);
+    const frac = m('Adds 10 to 273 Lightning Damage', 'fractured', 'Crossbows')!;
+    expect(frac.ids).toEqual(['fractured.stat_3336890334']);
+    expect(frac.value).toBe(141.5); // "Adds # to #" counts the average
+    expect(m('+17% to Fire and Chaos Resistances', 'desecrated', 'Amulets')?.ids[0]).toMatch(/^desecrated\.stat_/);
+    expect(m('Allocates Cooked', 'enchant', 'Amulets')?.ids[0]).toMatch(/^enchant\.stat_2954116742\|\d+$/);
+    expect(m('18% increased Physical Damage', 'rune', 'Crossbows')?.ids).toEqual(['rune.stat_1509134228']);
+  });
+
+  it('uses the (Local) variant on weapons and armour, the global one on jewellery', () => {
+    expect(m('+143 to Evasion Rating', 'explicit', 'Body Armours')).toMatchObject({ ids: ['explicit.stat_53045048'], local: true });
+    expect(m('+143 to Evasion Rating', 'explicit', 'Rings')).toMatchObject({ ids: ['explicit.stat_2144192055'], local: false });
+    expect(m('18% increased Attack Speed', 'explicit', 'Crossbows')?.ids).toEqual(['explicit.stat_210067635']);
+    expect(m('18% increased Attack Speed', 'explicit', 'Gloves')?.ids).not.toEqual(['explicit.stat_210067635']);
+  });
+
+  it('falls back to the opposite wording with a negated value', () => {
+    expect(m('48% reduced Duration of Bleeding on You', 'explicit', 'Body Armours')).toMatchObject({ ids: ['explicit.stat_1692879867'], value: -48, negated: true });
+  });
+
+  it('keeps every id when the site lists the same text twice', () => {
+    expect(m('+30 to Spirit', 'explicit', 'Amulets')?.ids.sort()).toEqual(['explicit.stat_2704225257', 'explicit.stat_3981240776']);
+  });
+
+  it('matches every mod line of the samples', () => {
+    for (const text of [MAGIC_MACE, RARE_RING, RARE_AMULET, RARE_CROSSBOW, RARE_BODY]) {
+      const p = parseItemText(text);
+      const f = defaultFilters(p, { data });
+      const lines = [...p.mods, ...p.otherMods].flatMap((x) => x.lines);
+      for (const l of lines) expect(f.stats.some((s) => s.text === l), l).toBe(true);
+    }
+  });
+});
+
+describe('pseudo totals', () => {
+  it('sums resistances like the site (all elemental counts three times)', () => {
+    const t = pseudoTotals(parseItemText(RARE_RING));
+    expect(t.ele).toBe(8 * 3 + 15);
+    expect(t.cold).toBe(23);
+    expect(t.str).toBe(12);
+  });
+  it('splits hybrid resistances and counts Strength into life', () => {
+    const t = pseudoTotals(parseItemText(RARE_AMULET));
+    expect(t.ele).toBe(37 + 17);
+    expect(t.chaos).toBe(17);
+    const belt = pseudoTotals(parseItemText(UNIQUE_BELT));
+    expect(belt.life).toBe(56 + 2 * 48);
+  });
+});
+
+describe('default filters', () => {
+  const on = (f: ReturnType<typeof defaultFilters>) => f.stats.filter((s) => s.enabled).map((s) => s.statId);
+
+  it('rare ring: category search, total elemental res instead of single lines', () => {
+    const f = defaultFilters(parseItemText(RARE_RING), { data });
+    expect(f.item.baseType.enabled).toBe(false);
+    expect(f.item.category).toMatchObject({ value: 'accessory.ring', enabled: true });
+    expect(f.item.ilvl.enabled).toBe(false);
+    expect(f.item.corrupted).toEqual({ value: false, enabled: true });
+    const res = f.stats.find((s) => s.statId === 'pseudo.pseudo_total_elemental_resistance')!;
+    expect(res).toMatchObject({ value: 39, min: 35, enabled: true });
+    expect(f.stats.find((s) => s.text === '+15% to Cold Resistance')?.enabled).toBe(false);
+    expect(f.stats.find((s) => s.text === '5% increased Light Radius')?.enabled).toBe(false);
+  });
+
+  it('rare amulet: skill levels and spirit on at any tier, +3 stays +3', () => {
+    const f = defaultFilters(parseItemText(RARE_AMULET), { data });
+    const lvl = f.stats.find((s) => s.text === '+3 to Level of all Spell Skills')!;
+    expect(lvl).toMatchObject({ enabled: true, min: 3, tier: 1 });
+    const spirit = f.stats.find((s) => s.text === '+30 to Spirit')!;
+    expect(spirit.enabled).toBe(true);
+    expect(spirit.altStatIds).toHaveLength(1);
+    expect(f.stats.find((s) => s.text === '+90 to maximum Mana')?.enabled).toBe(false); // T6
+    expect(f.stats.find((s) => s.kind === 'enchant')?.enabled).toBe(false);
+    expect(on(f).length).toBeLessThanOrEqual(6);
+  });
+
+  it('rare crossbow: base type, DPS props instead of the damage mods', () => {
+    const f = defaultFilters(parseItemText(RARE_CROSSBOW), { data });
+    expect(f.item.baseType).toEqual({ value: 'Gemini Crossbow', enabled: true });
+    expect(f.item.corrupted).toEqual({ value: true, enabled: false });
+    const pdps = f.item.props.find((p) => p.id === 'pdps')!;
+    expect(pdps).toMatchObject({ enabled: true, value: 288.2, min: 259 });
+    expect(f.item.props.find((p) => p.id === 'edps')?.enabled).toBe(true);
+    expect(f.stats.find((s) => s.text === 'Adds 24 to 51 Physical Damage')?.enabled).toBe(false);
+    expect(f.stats.find((s) => s.text === '109% increased Elemental Damage with Attacks')?.enabled).toBe(true);
+    expect(f.stats.find((s) => s.kind === 'rune')?.enabled).toBe(false);
+  });
+
+  it('rare body armour: base type and armour value instead of the armour mods', () => {
+    const f = defaultFilters(parseItemText(RARE_BODY), { data });
+    expect(f.item.baseType.enabled).toBe(true);
+    expect(f.item.props.find((p) => p.id === 'ar')).toMatchObject({ enabled: true, value: 3075, min: 2767 });
+    expect(f.stats.filter((s) => /Armour$/.test(s.text) && s.kind !== 'rune').every((s) => !s.enabled)).toBe(true);
+  });
+
+  it('low level bases are searched by category', () => {
+    const f = defaultFilters(parseItemText(RARE_BODY), { data, baseDropLevel: 20 });
+    expect(f.item.baseType.enabled).toBe(false);
+    expect(f.item.category?.enabled).toBe(true);
+  });
+
+  it('magic item: resolved base + item level, no stats', () => {
+    const f = defaultFilters(parseItemText(MAGIC_MACE), { data });
+    expect(f.item.baseType).toEqual({ value: 'Temple Maul', enabled: true });
+    expect(f.item.ilvl).toMatchObject({ min: 32, enabled: true });
+    expect(f.item.rarity.value).toBe('magic');
+    expect(on(f)).toEqual([]);
+    expect(f.item.props.every((p) => !p.enabled)).toBe(true);
+  });
+
+  it('unique: by name, rolled stats off', () => {
+    const f = defaultFilters(parseItemText(UNIQUE_BELT), { data });
+    expect(f.item.name).toEqual({ value: 'Headhunter', enabled: true });
+    expect(f.item.rarity).toEqual({ value: 'unique', enabled: true });
+    expect(on(f)).toEqual([]);
+    expect(f.stats.find((s) => s.text === '+48 to Strength')).toMatchObject({ statId: 'explicit.stat_4080418644', min: 43 });
+  });
+
+  it('min is about 90% of the roll (EE2 rounding)', () => {
+    expect(minFor(92, 10)).toBe(82);
+    expect(minFor(7.59, 10)).toBe(6.8);
+    expect(minFor(3, 10)).toBe(3);
+  });
+});
+
+describe('query', () => {
+  it('builds the trade2 search body', () => {
+    const f = defaultFilters(parseItemText(RARE_AMULET), { data });
+    const q = buildQuery(f) as any;
+    expect(q.sort).toEqual({ price: 'asc' });
+    expect(q.query.status).toEqual({ option: 'available' });
+    expect(q.query.filters.type_filters.filters.category).toEqual({ option: 'accessory.amulet' });
+    expect(q.query.filters.misc_filters.filters.corrupted).toEqual({ option: 'false' });
+    expect(q.query.stats[0].filters).toContainEqual({ id: 'explicit.stat_124131830', value: { min: 3 } });
+    // Spirit has two ids: a "count >= 1" group
+    expect(q.query.stats[1]).toMatchObject({ type: 'count', value: { min: 1 } });
+    expect(q.query.stats[1].filters).toHaveLength(2);
+    expect(q.query.type).toBeUndefined();
+  });
+  it('matches the query recorded in the live run', () => {
+    const f = defaultFilters(parseItemText(RARE_RING), { data });
+    expect(buildQuery(f)).toEqual(fx('live-ring-query.json'));
+  });
+});
+
+describe('estimate and verdict', () => {
+  const NOW = Date.parse('2026-12-06T12:00:00Z');
+  const day = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
+  const L = (ex: number, ageDays = 1, account?: string): Listing => ({ amount: ex, currency: 'exalted', ex, indexed: day(ageDays), account: account ?? `a${Math.random()}` });
+
+  it('drops a price-fixing listing far under the rest', () => {
+    const ls = [L(1), L(20), L(21), L(22), L(24), L(25)];
+    const e = estimatePrice(ls, 30, { now: NOW })!;
+    expect(ls[0].ignored).toBe('price fixing?');
+    expect(e.low).toBe(20);
+    expect(e.confidence).toBe('high');
+  });
+  it('keeps a cheap listing when there are too few to call it fixing', () => {
+    const ls = [L(2), L(4), L(6), L(15)];
+    expect(estimatePrice(ls, 4, { now: NOW })!.low).toBe(2);
+    expect(ls[0].ignored).toBeUndefined();
+  });
+  it('ignores stale listings when fresh ones exist, and one seller counts once', () => {
+    const ls = [L(5, 40), L(10, 1, 'x'), L(11, 1, 'x'), L(12, 2), L(13, 3)];
+    const e = estimatePrice(ls, 5, { now: NOW })!;
+    expect(ls[0].ignored).toBe('old listing');
+    expect(ls[2].ignored).toBe('same seller');
+    expect(e.low).toBe(10);
+  });
+  it('lowers confidence when every listing is old', () => {
+    const e = estimatePrice([L(10, 30), L(10, 31), L(11, 32), L(11, 33), L(12, 34)], 50, { now: NOW })!;
+    expect(e.confidence).toBe('low');
+  });
+
+  const v = (ls: Listing[], total: number) => verdictFor(estimatePrice(ls, total, { now: NOW }), total, ls, { divineInEx: 400 });
+  it('nothing listed: trash', () => {
+    expect(v([], 0)).toMatchObject({ kind: 'trash', loosen: true });
+  });
+  it('under 1 ex: vendor', () => {
+    expect(v([L(0.2), L(0.3), L(0.3), L(0.4)], 40).kind).toBe('vendor');
+  });
+  it('sell: list a bit under the cheapest real listing', () => {
+    const r = v([L(20), L(22), L(25), L(26), L(30)], 40);
+    expect(r.kind).toBe('sell');
+    expect(r.listAt).toEqual({ amount: 19, currency: 'exalted', ex: 19 });
+    expect(r.text).toBe('Sell for ~25 ex: list at 19 ex.');
+  });
+  it('valuable over a divine, list price in divines', () => {
+    const r = v([L(800), L(900), L(1000), L(1000), L(1200)], 12);
+    expect(r.kind).toBe('valuable');
+    expect(r.listAt).toMatchObject({ amount: 1.9, currency: 'divine' });
+    expect(r.text).toBe('Valuable: ~2.5 div. List at 1.9 div.');
+  });
+  it('fewer than 3 results: no price, loosen filters', () => {
+    const r = v([L(700000)], 1);
+    expect(r.loosen).toBe(true);
+    expect(r.listAt).toBeUndefined();
+    expect(r.text).toMatch(/too few to price\. Loosen filters\.$/);
+  });
+  it('list prices people type', () => {
+    expect(listPrice(1.93, 400)).toEqual({ amount: 1.5, currency: 'exalted', ex: 1.5 });
+    expect(listPrice(0.5, 400).amount).toBe(1);
+    expect(listPrice(6000, 400)).toMatchObject({ amount: 14, currency: 'divine' });
+  });
+});
+
+describe('rate limiter', () => {
+  const headers = (h: Record<string, string>) => ({ get: (k: string) => h[k.toLowerCase()] ?? null });
+  it('follows the server rules and state', () => {
+    let t = 1_000_000;
+    const rl = new RateLimiter('search', undefined, () => t);
+    rl.update(headers({ 'x-rate-limit-rules': 'Ip', 'x-rate-limit-ip': '5:10:60,15:60:300', 'x-rate-limit-ip-state': '5:10:0,6:60:0' }));
+    expect(rl.waitMs()).toBeGreaterThan(10_000); // 5 of 5 in the last 10 s (+1 s margin)
+    t += 11_001;
+    expect(rl.waitMs()).toBe(0);
+  });
+  it('long windows do not block short ones', () => {
+    const t = 1_000_000;
+    const rl = new RateLimiter('search', undefined, () => t);
+    rl.update(headers({ 'x-rate-limit-rules': 'Ip', 'x-rate-limit-ip': '5:10:60,600:21600:3600', 'x-rate-limit-ip-state': '1:10:0,100:21600:0' }));
+    expect(rl.waitMs()).toBe(0);
+  });
+  it('Retry-After and active penalties block; long waits throw instead of queueing', async () => {
+    const t = 1_000_000;
+    const rl = new RateLimiter('fetch', undefined, () => t);
+    rl.update(headers({ 'retry-after': '30' }), 429);
+    expect(rl.waitMs()).toBe(30_000);
+    await expect(rl.acquire(5000, async () => {})).rejects.toThrow(new RateLimitError(30).message);
+    const rl2 = new RateLimiter('fetch', undefined, () => t);
+    rl2.update(headers({ 'x-rate-limit-rules': 'Ip', 'x-rate-limit-ip': '12:4:10', 'x-rate-limit-ip-state': '13:4:10' }));
+    expect(rl2.waitMs()).toBe(10_000);
+  });
+  it('queues short waits', async () => {
+    let t = 0;
+    const slept: number[] = [];
+    const rl = new RateLimiter('search', [{ max: 1, period: 2, penalty: 0 }], () => t);
+    await rl.acquire(5000, async (ms) => { slept.push(ms); t += ms; });
+    await rl.acquire(5000, async (ms) => { slept.push(ms); t += ms; });
+    expect(slept).toEqual([3000]);
+  });
+});
+
+describe('leagues and currency', () => {
+  it('picks the first softcore league', () => {
+    expect(pickLeague(data.leagues.result)).toBe('Forbidden Rites');
+    expect(pickLeague(data.leagues.result, 'Runes of Aldur')).toBe('Runes of Aldur');
+    expect(pickLeague(data.leagues.result, 'HC Runes of Aldur')).toBe('Forbidden Rites');
+  });
+  it('currency stacks use the price table, no search', () => {
+    const r = currencyCheck(parseItemText(CURRENCY), prices);
+    expect(r.source).toBe('ninja');
+    expect(r.estimate?.median).toBe(7 * 393);
+    expect(r.verdict.kind).toBe('valuable');
+  });
+});
+
+describe('price check (recorded trade2 answers)', () => {
+  function replay(sample: string) {
+    const calls: string[] = [];
+    const rlHeaders = (policy: string) => ({
+      'x-rate-limit-policy': policy, 'x-rate-limit-rules': 'Ip',
+      'x-rate-limit-ip': policy.includes('search') ? '5:10:60,15:60:300,30:300:1800' : '12:4:10,16:12:300,50:300:300',
+      'x-rate-limit-ip-state': '1:10:0,1:60:0,1:300:0',
+    });
+    const res = (body: unknown, h: Record<string, string> = {}) => ({
+      ok: true, status: 200, headers: { get: (k: string) => h[k.toLowerCase()] ?? null },
+      json: async () => body, text: async () => JSON.stringify(body),
+    });
+    const fetch: FetchLike = async (url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      const d = /\/data\/(\w+)$/.exec(url);
+      if (d) return res(fx(`data-${d[1]}.json`));
+      if (url.includes('/search/')) return res(fx(`live-${sample}-search.json`), rlHeaders('trade-search-request-limit'));
+      if (url.includes('/fetch/')) return res(fx(`live-${sample}-fetch.json`), rlHeaders('trade-fetch-request-limit'));
+      throw new Error(`unexpected ${url}`);
+    };
+    let t = Date.parse('2026-12-06T12:00:00Z');
+    const client = new TradeClient({ fetch, cacheDir: mkdtempSync(join(tmpdir(), 'poe2c-trade-')), now: () => t, sleep: async (ms) => { t += ms; } });
+    return { client, calls };
+  }
+
+  it('one search + one fetch, listings in exalts, estimate and verdict, cached on repeat', async () => {
+    const { client, calls } = replay('ring');
+    const parsed = parseItemText(RARE_RING);
+    const filters = await client.defaultFilters(parsed);
+    const r = await client.priceCheck(parsed, filters, { prices });
+    expect(calls.filter((c) => c.includes('/search/'))).toEqual(['POST https://www.pathofexile.com/api/trade2/search/poe2/Forbidden%20Rites']);
+    expect(calls.filter((c) => c.includes('/fetch/'))).toHaveLength(1);
+    expect(calls.find((c) => c.includes('/fetch/'))).toMatch(/\/fetch\/[0-9a-f,]+\?query=/);
+    expect(r.url).toBe(`https://www.pathofexile.com/trade2/search/poe2/Forbidden%20Rites/${r.queryId}`);
+    expect(r.listings).toHaveLength(10);
+    expect(r.listings.find((l) => l.currency === 'regal')?.ex).toBeCloseTo(1.93);
+    expect(r.listings[0].mods?.length).toBeGreaterThan(0);
+    expect(r.estimate?.low).toBeCloseTo(1.93);
+    expect(r.verdict.kind).toBe('sell');
+    const again = await client.priceCheck(parsed, filters, { prices });
+    expect(again.cached).toBe(true);
+    expect(calls.filter((c) => c.includes('/search/'))).toHaveLength(1);
+  });
+
+  it('few results: loosen filters', async () => {
+    const { client } = replay('amulet');
+    const parsed = parseItemText(RARE_AMULET);
+    const r = await client.priceCheck(parsed, await client.defaultFilters(parsed), { prices });
+    expect(r.total).toBeLessThan(3);
+    expect(r.verdict.loosen).toBe(true);
+  });
+
+  it('surfaces a 429 as "rate limited, retry in Ns"', async () => {
+    const fetch: FetchLike = async (url) => {
+      if (/\/data\/(\w+)$/.test(url)) return { ok: true, status: 200, headers: { get: () => null }, json: async () => fx(`data-${/\/data\/(\w+)$/.exec(url)![1]}.json`), text: async () => '' };
+      return { ok: false, status: 429, headers: { get: (k: string) => (k.toLowerCase() === 'retry-after' ? '42' : null) }, json: async () => ({ error: { code: 3, message: 'Rate limit exceeded' } }), text: async () => '' };
+    };
+    const client = new TradeClient({ fetch, cacheDir: mkdtempSync(join(tmpdir(), 'poe2c-trade-')) });
+    const parsed = parseItemText(RARE_RING);
+    await expect(client.priceCheck(parsed, await client.defaultFilters(parsed), { prices })).rejects.toThrow('Rate limited, retry in 42s');
+    // The limiter now blocks: the next check fails at once, without a request.
+    await expect(client.priceCheck(parsed, await client.defaultFilters(parsed), { prices, fresh: true })).rejects.toThrow(/Rate limited, retry in 4[12]s/);
+  });
+});

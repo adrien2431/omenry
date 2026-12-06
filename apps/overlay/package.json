@@ -1,0 +1,33 @@
+{
+  "name": "@poe2c/overlay",
+  "productName": "PoE2 Crafter",
+  "private": true,
+  "version": "0.1.0",
+  "description": "PoE2 Crafter: in-game crafting overlay for Path of Exile 2",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "dev": "node build.mjs && electron . --no-overlay",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run --globals",
+    "dist:dir": "node build.mjs && electron-builder --win --dir --publish never",
+    "dist": "node build.mjs && electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-overlay-window": "5.0.1",
+    "electron-updater": "^6.8.11",
+    "uiohook-napi": "^1.5.5"
+  },
+  "devDependencies": {
+    "@poe2c/engine": "workspace:*",
+    "@types/node": "^22.10.0",
+    "electron": "40.10.6",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.9"
+  },
+  "author": "adrien2431",
+  "homepage": "https://github.com/adrien2431/poe2-crafter"
+}

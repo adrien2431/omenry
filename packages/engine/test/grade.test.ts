@@ -1,0 +1,76 @@
+// Grades of real-ish items. Thresholds: GRADE_CUTS in src/grade.ts.
+import { describe, expect, it } from 'vitest';
+import { game } from './load.ts';
+import { parseItemText, resolveItem, gradeItem, type Grade } from '../src/index.ts';
+import * as S from './samples.ts';
+
+const grade = (txt: string) => gradeItem(game, resolveItem(game, parseItemText(txt)).state!);
+const show = (n: string, g: Grade) => console.log(`${n}: ${g.tier} "${g.verdict}" ${g.goal.id} score ${g.score.toFixed(2)} level ${g.levelScore.toFixed(2)} potential ${g.potential.toFixed(2)} | ${g.reasons.join(' · ')}`);
+
+describe('grade', () => {
+  it('ring with T1 life and two T1-T2 resistances is A or S', () => {
+    const g = grade(S.LIFE_RES_RING); show('life ring', g);
+    expect(['S', 'A']).toContain(g.tier);
+    expect(g.goal.id).toBe('life-res');
+    expect(g.reasons).toContain('T1 maximum Life');
+    expect(g.reasons.some((r) => /open/.test(r))).toBe(true);
+  });
+
+  it('+3 spells / T1 spell damage amulet: S on spell', () => {
+    const g = grade(S.RARE_AMULET); show('spell amulet', g);
+    expect(g.tier).toBe('S');
+    expect(g.goal.id).toBe('spell');
+  });
+
+  it('body with three T1-T2 armour prefixes: S or A on defences', () => {
+    const g = grade(S.RARE_BODY); show('armour body', g);
+    expect(['S', 'A']).toContain(g.tier);
+    expect(g.goal.id).toBe('defences');
+  });
+
+  it('corrupted crossbow: no crafting potential', () => {
+    const g = grade(S.RARE_CROSSBOW); show('crossbow', g);
+    expect(g.potential).toBe(0);
+    expect(g.reasons[0]).toBe('corrupted');
+    expect(['A', 'B']).toContain(g.tier);
+  });
+
+  it('junk rare ring and low-level magic mace: C, vendor', () => {
+    for (const [n, t] of [['junk ring', S.RARE_RING], ['magic mace', S.MAGIC_MACE]] as const) {
+      const g = grade(t); show(n, g);
+      expect(g.tier).toBe('C');
+      expect(g.verdict).toBe('Vendor it');
+    }
+  });
+
+  it('magic ilvl 82 top base with one low mod, and a white ilvl 82 top base: B "Good crafting base"', () => {
+    for (const [n, t] of [['magic top maul', S.MAGIC_TOP_MAUL], ['normal body', S.NORMAL_BODY]] as const) {
+      const g = grade(t); show(n, g);
+      expect(g.tier).toBe('B');
+      expect(g.verdict).toBe('Good crafting base');
+      expect(g.potential).toBeGreaterThanOrEqual(0.75);
+      expect(g.reasons).toContain('top base');
+    }
+  });
+
+  it('same magic maul on a weak base: C', () => {
+    const g = grade(S.MAGIC_WEAK_MAUL); show('magic weak maul', g);
+    expect(g.tier).toBe('C');
+    expect(g.reasons).toContain('weak base');
+  });
+
+  it('unique: no crafting potential, price check', () => {
+    const g = grade(S.UNIQUE_RING); show('unique ring', g);
+    expect(g.potential).toBe(0);
+    expect(g.verdict).toBe('Unique: price check it');
+  });
+
+  it('fast: < 30 ms per item, cold caches included', () => {
+    const items = [S.LIFE_RES_RING, S.RARE_AMULET, S.RARE_BODY, S.RARE_CROSSBOW, S.MAGIC_TOP_MAUL, S.NORMAL_BODY].map((t) => resolveItem(game, parseItemText(t)).state!);
+    for (const s of items.map((x) => ({ ...x, ilvl: x.ilvl - 3 }))) { // another ilvl: ideals not cached yet
+      const t0 = performance.now();
+      gradeItem(game, s);
+      expect(performance.now() - t0).toBeLessThan(30);
+    }
+  });
+});

@@ -1,0 +1,1033 @@
+// Price check on the official PoE2 trade site (pathofexile.com/trade2), like Exiled Exchange 2.
+// Main process only (Node 22 / Electron). Takes a fetch-compatible function: electron `net.fetch` in the app,
+// global fetch in tests. One price check = one search + one fetch (10 listings), behind a rate limiter that
+// follows the X-Rate-Limit-* headers. Trade data (stats, items, static, leagues) is cached on disk for a day.
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { priceOf, type ParsedItem, type ParsedMod, type PriceTable } from '@poe2c/engine';
+import type {
+  DefaultFilterOptions, ItemFilters, Listing, PriceCheckFilters, PriceCheckResult, PriceEstimate, PropFilter, PropId,
+  StatFilter, TradeRarity, TradeStatKind, TradeStatus, Verdict,
+} from '../shared/trade-types.ts';
+
+export * from '../shared/trade-types.ts';
+
+// ---------------------------------------------------------------- types
+
+export interface FetchResponseLike {
+  ok: boolean;
+  status: number;
+  headers: { get(name: string): string | null };
+  json(): Promise<any>;
+  text(): Promise<string>;
+}
+export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<FetchResponseLike>;
+
+export interface TradeStatEntry { id: string; text: string; type: string }
+export interface TradeLeague { id: string; realm?: string; text: string }
+export interface TradeData {
+  stats: { result: { id: string; label: string; entries: TradeStatEntry[] }[] };
+  items: { result: { id: string; label: string; entries: { type: string; name?: string; text?: string; flags?: { unique?: boolean } }[] }[] };
+  static: { result: { id: string; label: string | null; entries: { id: string; text: string }[] }[] };
+  leagues: { result: TradeLeague[] };
+}
+
+export const TRADE_SITE = 'https://www.pathofexile.com';
+export const DEFAULT_UA = 'poe2-crafter/0.1 (price check)';
+const DATA_MAX_AGE = 24 * 3600_000;
+const RESULT_TTL = 5 * 60_000;
+/** Listings fetched per check: the fetch endpoint takes at most 10 ids. */
+const FETCH_COUNT = 10;
+
+export class RateLimitError extends Error {
+  constructor(public retryInSec: number) {
+    super(`Rate limited, retry in ${retryInSec}s`);
+    this.name = 'RateLimitError';
+  }
+}
+
+export class TradeApiError extends Error {
+  constructor(message: string, public status?: number) { super(message); this.name = 'TradeApiError'; }
+}
+
+// ---------------------------------------------------------------- rate limiter
+
+interface Rule { max: number; period: number; penalty: number; hits: number[] }
+
+/**
+ * One limiter per trade policy (search, fetch, data). Each server rule ("max:period:penalty") keeps its own list of
+ * request times; after each answer the server state ("hits:period:active penalty") replaces our count for that rule,
+ * so hits from another app on the same IP (EE2, the website) are counted too. Requests of one policy are queued.
+ */
+export class RateLimiter {
+  private rules: Rule[];
+  private blockedUntil = 0;
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    public readonly name: string,
+    rules: { max: number; period: number; penalty: number }[] = [{ max: 1, period: 5, penalty: 60 }],
+    private now: () => number = Date.now,
+  ) { this.rules = rules.map((r) => ({ ...r, hits: [] })); }
+
+  /** Milliseconds before a request may go out (0 = now). */
+  waitMs(t = this.now()): number {
+    let wait = Math.max(0, this.blockedUntil - t);
+    for (const r of this.rules) {
+      const window = (r.period + 1) * 1000; // 1 s margin for clock and latency drift
+      const inWindow = r.hits.filter((h) => h > t - window).sort((a, b) => a - b);
+      if (inWindow.length >= r.max) wait = Math.max(wait, inWindow[inWindow.length - r.max] + window - t);
+    }
+    return wait;
+  }
+
+  /** Waits for a slot (queued), or throws RateLimitError when the wait would exceed maxWaitMs. */
+  acquire(maxWaitMs: number, sleep: (ms: number) => Promise<void>): Promise<void> {
+    const run = async () => {
+      const wait = this.waitMs();
+      if (wait > maxWaitMs) throw new RateLimitError(Math.ceil(wait / 1000));
+      if (wait > 0) await sleep(wait);
+      const t = this.now();
+      for (const r of this.rules) {
+        r.hits.push(t);
+        r.hits = r.hits.filter((h) => h > t - (r.period + 1) * 1000);
+      }
+    };
+    const p = this.chain.then(run, run);
+    this.chain = p.catch(() => undefined);
+    return p;
+  }
+
+  /** Reads X-Rate-Limit-Rules / X-Rate-Limit-<rule> / -State and Retry-After. */
+  update(headers: { get(name: string): string | null }, status?: number) {
+    const t = this.now();
+    const ruleNames = headers.get('x-rate-limit-rules')?.split(',').map((s) => s.trim()).filter(Boolean) ?? [];
+    const rules: Rule[] = [];
+    for (const name of ruleNames) {
+      const limits = parseTriples(headers.get(`x-rate-limit-${name}`));
+      const states = parseTriples(headers.get(`x-rate-limit-${name}-state`));
+      limits.forEach(([max, period, penalty], i) => {
+        const old = this.rules.find((r) => r.max === max && r.period === period && !rules.includes(r));
+        const window = (period + 1) * 1000;
+        const rule: Rule = { max, period, penalty, hits: (old?.hits ?? []).filter((h) => h > t - window).sort((a, b) => a - b) };
+        const st = states[i];
+        if (st) {
+          const [hits, , active] = st;
+          // The server count wins: pad with "now" (hits we did not make: other clients on this IP), or drop our oldest.
+          while (rule.hits.length < hits) rule.hits.push(t);
+          if (rule.hits.length > hits) rule.hits = rule.hits.slice(rule.hits.length - hits);
+          if (active > 0) this.blockedUntil = Math.max(this.blockedUntil, t + active * 1000);
+        }
+        rules.push(rule);
+      });
+    }
+    if (rules.length) this.rules = rules;
+    const ra = Number(headers.get('retry-after'));
+    if (ra > 0) this.blockedUntil = Math.max(this.blockedUntil, t + ra * 1000);
+    else if (status === 429) this.blockedUntil = Math.max(this.blockedUntil, t + 60_000);
+  }
+
+  describe(): string { return this.rules.map((r) => `${r.hits.length}/${r.max} per ${r.period}s`).join(', '); }
+}
+
+function parseTriples(s: string | null): number[][] {
+  if (!s) return [];
+  return s.split(',').map((p) => p.split(':').map(Number)).filter((a) => a.length >= 3 && a.every(Number.isFinite));
+}
+
+// ---------------------------------------------------------------- stat matching
+
+const STAT_TYPES = ['explicit', 'implicit', 'fractured', 'desecrated', 'crafted', 'enchant', 'rune', 'pseudo', 'skill', 'sanctum'] as const;
+
+/** Lower case, "+#" -> "#", no markup, single spaces. Trade texts and item lines go through the same function. */
+export function normalizeTemplate(s: string): string {
+  return s
+    .replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
+    .replace(/[+-]?\d+(?:\.\d+)?/g, '#')
+    .replace(/\+#/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/** Numbers in a stat line, in order ("Adds 10 to 273 Lightning Damage" -> [10, 273]). */
+export function lineNumbers(line: string): number[] {
+  return [...line.replace(/\[[^\]|]+\|([^\]]+)\]/g, '$1').matchAll(/[+-]?\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+}
+
+export interface StatIndex {
+  /** type -> normalized template -> entries (several when the site lists duplicates). */
+  byType: Map<string, Map<string, TradeStatEntry[]>>;
+  byId: Map<string, TradeStatEntry>;
+}
+
+export function buildStatIndex(stats: TradeData['stats']): StatIndex {
+  const byType = new Map<string, Map<string, TradeStatEntry[]>>();
+  const byId = new Map<string, TradeStatEntry>();
+  for (const group of stats.result) {
+    for (const e of group.entries) {
+      const type = e.id.split('.')[0];
+      let m = byType.get(type);
+      if (!m) byType.set(type, (m = new Map()));
+      // Multi-line stats: index the full text and the first line.
+      const keys = new Set([normalizeTemplate(e.text), normalizeTemplate(e.text.split('\n')[0])]);
+      for (const k of keys) {
+        const list = m.get(k) ?? [];
+        if (!list.some((x) => x.id === e.id)) list.push(e);
+        m.set(k, list);
+      }
+      byId.set(e.id, e);
+    }
+  }
+  return { byType, byId };
+}
+
+export interface StatMatch {
+  ids: string[];
+  type: TradeStatKind;
+  text: string;
+  /** Value as the trade site counts it. */
+  value: number;
+  /** The site's stat is the opposite wording ("reduced" line vs "increased" stat): values were negated. */
+  negated: boolean;
+  local: boolean;
+}
+
+const WEAPON_CLASS = /(Mace|Sword|Axe|Bow|Crossbow|Wand|Sta(ff|ves)|Quarterstaff|Spear|Flail|Dagger|Claw|Sceptre|Talisman|Warstaff)/i;
+const ARMOUR_CLASS = /(Body Armour|Helmet|Glove|Boot|Shield|Buckler|Foc(us|i))/i;
+export function isWeapon(itemClass: string) { return WEAPON_CLASS.test(itemClass) && !/Quiver/i.test(itemClass); }
+export function isArmour(itemClass: string) { return ARMOUR_CLASS.test(itemClass); }
+function hasLocalStats(itemClass: string) { return isWeapon(itemClass) || isArmour(itemClass); }
+/** Armour pieces: only defences and block are local (attack speed on gloves is global). Weapons: everything. */
+function preferLocal(itemClass: string, tpl: string) {
+  if (isWeapon(itemClass)) return true;
+  return isArmour(itemClass) && /(armour|evasion|energy shield|block)/.test(tpl);
+}
+
+const NEGATE: [RegExp, string][] = [[/\breduced\b/, 'increased'], [/\bincreased\b/, 'reduced'], [/\bless\b/, 'more'], [/\bmore\b/, 'less']];
+
+/**
+ * Maps one item line to trade stat ids of the wanted type. Weapons and armour try the "(Local)" variant first.
+ * Falls back to the opposite wording (reduced <-> increased, values negated) and, for fractured / desecrated /
+ * crafted mods the site does not list in that group, to the explicit group.
+ */
+export function matchStat(index: StatIndex, line: string, type: TradeStatKind, itemClass: string): StatMatch | undefined {
+  const tpl = normalizeTemplate(line);
+  const nums = lineNumbers(line);
+  const value = /^adds # to #/.test(tpl) && nums.length >= 2 ? (nums[0] + nums[1]) / 2 : nums[0] ?? 1;
+  const local = preferLocal(itemClass, tpl);
+  const types: TradeStatKind[] = [type];
+  if (type === 'fractured' || type === 'desecrated' || type === 'crafted') types.push('explicit');
+  if (type === 'implicit') types.push('explicit');
+  for (const t of types) {
+    const m = index.byType.get(t);
+    if (!m) continue;
+    const tryTpl = (key: string): TradeStatEntry[] | undefined => {
+      if (local) { const l = m.get(`${key} (local)`); if (l?.length) return l; }
+      const g = m.get(key);
+      if (g?.length) return g;
+      if (!local) { const l = m.get(`${key} (local)`); if (l?.length) return l; }
+      return undefined;
+    };
+    let found = tryTpl(tpl);
+    let negated = false;
+    if (!found) {
+      for (const [re, rep] of NEGATE) {
+        if (!re.test(tpl)) continue;
+        found = tryTpl(tpl.replace(re, rep));
+        if (found) { negated = true; break; }
+      }
+    }
+    if (found) {
+      return { ids: found.map((e) => e.id), type: t, text: found[0].text, value: negated ? -value : value, negated, local: /\(local\)/i.test(found[0].text) };
+    }
+  }
+  return undefined;
+}
+
+function kindOfMod(mod: ParsedMod): TradeStatKind {
+  if (mod.fractured) return 'fractured';
+  if (mod.desecrated) return 'desecrated';
+  if (mod.crafted) return 'crafted';
+  switch (mod.kind) {
+    case 'implicit': case 'corruption': return 'implicit';
+    case 'enchant': return 'enchant';
+    case 'rune': return 'rune';
+    default: return 'explicit';
+  }
+}
+
+// ---------------------------------------------------------------- pseudo stats
+
+const RES: { re: RegExp; ele: ('fire' | 'cold' | 'lightning')[]; chaos?: boolean }[] = [
+  { re: /^#% to all resistances$/, ele: ['fire', 'cold', 'lightning'], chaos: true },
+  { re: /^#% to all elemental resistances$/, ele: ['fire', 'cold', 'lightning'] },
+  { re: /^#% to fire resistance$/, ele: ['fire'] },
+  { re: /^#% to cold resistance$/, ele: ['cold'] },
+  { re: /^#% to lightning resistance$/, ele: ['lightning'] },
+  { re: /^#% to fire and cold resistances$/, ele: ['fire', 'cold'] },
+  { re: /^#% to fire and lightning resistances$/, ele: ['fire', 'lightning'] },
+  { re: /^#% to cold and lightning resistances$/, ele: ['cold', 'lightning'] },
+  { re: /^#% to chaos resistance$/, ele: [], chaos: true },
+  { re: /^#% to fire and chaos resistances$/, ele: ['fire'], chaos: true },
+  { re: /^#% to cold and chaos resistances$/, ele: ['cold'], chaos: true },
+  { re: /^#% to lightning and chaos resistances$/, ele: ['lightning'], chaos: true },
+];
+const ATTR: { re: RegExp; attrs: ('str' | 'dex' | 'int')[]; all?: boolean }[] = [
+  { re: /^# to all attributes$/, attrs: ['str', 'dex', 'int'], all: true },
+  { re: /^# to strength$/, attrs: ['str'] },
+  { re: /^# to dexterity$/, attrs: ['dex'] },
+  { re: /^# to intelligence$/, attrs: ['int'] },
+  { re: /^# to strength and dexterity$/, attrs: ['str', 'dex'] },
+  { re: /^# to strength and intelligence$/, attrs: ['str', 'int'] },
+  { re: /^# to dexterity and intelligence$/, attrs: ['dex', 'int'] },
+];
+
+export interface PseudoTotals {
+  fire: number; cold: number; lightning: number; chaos: number;
+  /** Sum of elemental resistances, "all elemental" counted three times (the site's "total Elemental Resistance"). */
+  ele: number;
+  str: number; dex: number; int: number; allAttr: number;
+  life: number; mana: number; es: number; move: number;
+  /** Item lines covered by a pseudo total (normalized templates). */
+  covered: Set<string>;
+  resLines: number; attrLines: number; hasLife: boolean; hasMana: boolean;
+}
+
+/** Totals like the trade site's pseudo stats, over every mod on the item (implicits and runes included). */
+export function pseudoTotals(parsed: ParsedItem): PseudoTotals {
+  const t: PseudoTotals = { fire: 0, cold: 0, lightning: 0, chaos: 0, ele: 0, str: 0, dex: 0, int: 0, allAttr: 0, life: 0, mana: 0, es: 0, move: 0, covered: new Set(), resLines: 0, attrLines: 0, hasLife: false, hasMana: false };
+  const local = hasLocalStats(parsed.itemClass);
+  for (const mod of [...parsed.mods, ...parsed.otherMods]) {
+    if (mod.unrevealed) continue;
+    for (const line of mod.lines) {
+      const tpl = normalizeTemplate(line);
+      const v = lineNumbers(line)[0];
+      if (v === undefined) continue;
+      const res = RES.find((r) => r.re.test(tpl));
+      if (res) {
+        for (const e of res.ele) { t[e] += v; t.ele += v; }
+        if (res.chaos) t.chaos += v;
+        t.covered.add(tpl); t.resLines++;
+        continue;
+      }
+      const at = ATTR.find((a) => a.re.test(tpl));
+      if (at) {
+        for (const a of at.attrs) t[a] += v;
+        if (at.all) t.allAttr += v;
+        t.covered.add(tpl); t.attrLines++;
+        continue;
+      }
+      if (tpl === '# to maximum life') { t.life += v; t.hasLife = true; continue; }
+      if (tpl === '# to maximum mana') { t.mana += v; t.hasMana = true; continue; }
+      if (tpl === '# to maximum energy shield' && !local) { t.es += v; continue; }
+      if (tpl === '#% increased movement speed') { t.move += v; continue; }
+    }
+  }
+  // The site counts 2 life per Strength and 2 mana per Intelligence in its totals (checked on trade2).
+  if (t.hasLife) t.life += 2 * t.str;
+  if (t.hasMana) t.mana += 2 * t.int;
+  return t;
+}
+
+// ---------------------------------------------------------------- default filters
+
+/** Stats that usually drive the price (on rares). Resistances and attributes go through pseudo totals. */
+const VALUE_RE = [
+  /level of all/, /to spirit$/, /increased spirit/, /movement speed/, /attack speed/, /cast speed/, /critical (hit chance|damage bonus)/,
+  /^adds # to # (physical|fire|cold|lightning|chaos) damage/, /increased physical damage/, /spell damage/, /elemental damage with attacks/,
+  /increased (fire|cold|lightning|chaos|elemental) damage/, /damage as extra/, /maximum energy shield/, /maximum life/, /maximum mana$/,
+  /increased (armour|evasion rating|energy shield|armour and evasion|armour and energy shield|evasion and energy shield|armour, evasion and energy shield)/,
+  /to (armour|evasion rating)/, /rarity of items/, /projectile/, /minion/, /skill effect duration|cooldown recovery/, /leeche?s? #% of physical damage as life/,
+  /additional (arrow|projectile)/, /to maximum (fire|cold|lightning|all elemental) resistance/, /block chance/,
+];
+/** On at any tier: these alone make an item sell. */
+const KEY_RE = [/^# to level of all .*skills$/, /^# to spirit$/, /^#% increased movement speed$/];
+const LOW_VALUE_RE = [/light radius/, /stun threshold/, /mana regeneration/, /life regeneration/, /accuracy rating/, /reduced .*duration/, /thorns/, /item rarity/, /^gain # (life|mana) per enemy killed/, /flask|charm/, /attribute requirements/];
+
+const CATEGORY_BY_CLASS: [RegExp, string, string][] = [
+  [/^Rings?$/i, 'accessory.ring', 'Ring'], [/^Amulets?$/i, 'accessory.amulet', 'Amulet'], [/^Belts?$/i, 'accessory.belt', 'Belt'],
+  [/^Body Armours?$/i, 'armour.chest', 'Body Armour'], [/^Helmets?$/i, 'armour.helmet', 'Helmet'], [/^Gloves$/i, 'armour.gloves', 'Gloves'],
+  [/^Boots$/i, 'armour.boots', 'Boots'], [/^Shields?$/i, 'armour.shield', 'Shield'], [/^Bucklers?$/i, 'armour.buckler', 'Buckler'],
+  [/^Foc(us|i)$/i, 'armour.focus', 'Focus'], [/^Quivers?$/i, 'armour.quiver', 'Quiver'],
+  [/^One Hand Maces?$/i, 'weapon.onemace', 'One-Handed Mace'], [/^Two Hand Maces?$/i, 'weapon.twomace', 'Two-Handed Mace'],
+  [/^One Hand Swords?$/i, 'weapon.onesword', 'One-Handed Sword'], [/^Two Hand Swords?$/i, 'weapon.twosword', 'Two-Handed Sword'],
+  [/^One Hand Axes?$/i, 'weapon.oneaxe', 'One-Handed Axe'], [/^Two Hand Axes?$/i, 'weapon.twoaxe', 'Two-Handed Axe'],
+  [/^(Quarterstaves|Quarterstaff|Warstaff|Warstaves)$/i, 'weapon.warstaff', 'Quarterstaff'], [/^Sta(ff|ves)$/i, 'weapon.staff', 'Staff'],
+  [/^Bows?$/i, 'weapon.bow', 'Bow'], [/^Crossbows?$/i, 'weapon.crossbow', 'Crossbow'], [/^Wands?$/i, 'weapon.wand', 'Wand'],
+  [/^Sceptres?$/i, 'weapon.sceptre', 'Sceptre'], [/^Spears?$/i, 'weapon.spear', 'Spear'], [/^Flails?$/i, 'weapon.flail', 'Flail'],
+  [/^Daggers?$/i, 'weapon.dagger', 'Dagger'], [/^Claws?$/i, 'weapon.claw', 'Claw'], [/^Talismans?$/i, 'weapon.talisman', 'Talisman'],
+  [/^Jewels?$/i, 'jewel', 'Jewel'], [/^Charms?$/i, 'flask.charm', 'Charm'], [/^Life Flasks?$/i, 'flask.life', 'Life Flask'],
+  [/^Mana Flasks?$/i, 'flask.mana', 'Mana Flask'], [/^Waystones?$/i, 'map.waystone', 'Waystone'], [/^Tablets?$/i, 'map.tablet', 'Tablet'],
+  [/^Skill Gems?$/i, 'gem.activegem', 'Skill Gem'], [/^Support Gems?$/i, 'gem.supportgem', 'Support Gem'],
+];
+export function tradeCategory(itemClass: string): { id: string; label: string } | undefined {
+  const c = CATEGORY_BY_CLASS.find(([re]) => re.test(itemClass.trim()));
+  return c ? { id: c[1], label: c[2] } : undefined;
+}
+
+/** EE2's rounding: value minus pct% of |value|, floored; decimals kept under 10. */
+export function minFor(value: number, pct: number): number {
+  if (Number.isInteger(value) && Math.abs(value) <= 5) return value; // +3 to skill levels stays +3
+  const res = value - (Math.abs(value) * pct) / 100;
+  const dp = Math.abs(value) >= 10 ? 0 : Math.abs(value) < 2.3 ? 2 : 1;
+  const r = 10 ** dp;
+  return Math.floor((res + Number.EPSILON) * r) / r;
+}
+function maxFor(value: number, pct: number): number {
+  const res = value + (Math.abs(value) * pct) / 100;
+  const dp = Math.abs(value) >= 10 ? 0 : Math.abs(value) < 2.3 ? 2 : 1;
+  const r = 10 ** dp;
+  return Math.ceil((res - Number.EPSILON) * r) / r;
+}
+
+/** Item properties from the text: weapon damage and speed, armour defences, spirit. */
+export function itemProps(parsed: ParsedItem): Partial<Record<PropId, number>> {
+  const out: Partial<Record<PropId, number>> = {};
+  const lines = parsed.raw.split('\n').map((l) => l.trim());
+  const get = (re: RegExp) => { for (const l of lines) { const m = re.exec(l); if (m) return m; } return undefined; };
+  const aps = Number(get(/^Attacks per Second:\s*([\d.]+)/)?.[1] ?? 0);
+  const avg = (s: string) => {
+    let sum = 0;
+    for (const m of s.matchAll(/(\d+)-(\d+)/g)) sum += (Number(m[1]) + Number(m[2])) / 2;
+    return sum;
+  };
+  if (aps > 0) {
+    const phys = avg(get(/^Physical Damage:\s*(.+)$/)?.[1] ?? '');
+    let ele = 0;
+    for (const l of lines) {
+      const m = /^(Fire|Cold|Lightning|Elemental) Damage:\s*(.+)$/.exec(l);
+      if (m) ele += avg(m[2]);
+    }
+    const chaos = avg(get(/^Chaos Damage:\s*(.+)$/)?.[1] ?? '');
+    out.aps = aps;
+    if (phys) out.pdps = round1(phys * aps);
+    if (ele) out.edps = round1(ele * aps);
+    if (phys + ele + chaos) out.dps = round1((phys + ele + chaos) * aps);
+    const crit = get(/^Critical Hit Chance:\s*([\d.]+)%/);
+    if (crit) out.crit = Number(crit[1]);
+  }
+  const ar = get(/^Armour:\s*(\d+)/); if (ar) out.ar = Number(ar[1]);
+  const ev = get(/^Evasion Rating:\s*(\d+)/); if (ev) out.ev = Number(ev[1]);
+  const es = get(/^Energy Shield:\s*(\d+)/); if (es) out.es = Number(es[1]);
+  const block = get(/^Block chance:\s*(\d+)%/i); if (block) out.block = Number(block[1]);
+  const spirit = get(/^Spirit:\s*(\d+)/); if (spirit) out.spirit = Number(spirit[1]);
+  return out;
+}
+function round1(n: number) { return Math.round(n * 10) / 10; }
+
+const PROP_TEXT: Record<PropId, string> = {
+  dps: 'Total DPS', pdps: 'Physical DPS', edps: 'Elemental DPS', aps: 'Attacks per Second', crit: 'Critical Hit Chance',
+  ar: 'Armour', ev: 'Evasion Rating', es: 'Energy Shield', block: 'Block chance', spirit: 'Spirit',
+};
+
+/** Resolves the base type of a magic item from its name with the trade items list (longest match). */
+export function resolveBaseType(parsed: ParsedItem, data?: Pick<TradeData, 'items'>): string {
+  if (parsed.baseType) return parsed.baseType.replace(/^Superior /, '');
+  if (!data) return '';
+  let best = '';
+  for (const g of data.items.result) {
+    for (const e of g.entries) {
+      if (e.flags?.unique || e.name) continue;
+      if (e.type.length > best.length && parsed.name.includes(e.type)) best = e.type;
+    }
+  }
+  return best;
+}
+
+export interface DefaultFiltersOptions extends DefaultFilterOptions {
+  data: Pick<TradeData, 'stats' | 'items'>;
+  /** Pre-built index (built from data.stats when missing). */
+  index?: StatIndex;
+  /** Base drop level, when known (game data): bases under 50 are searched by category instead. */
+  baseDropLevel?: number;
+}
+
+const indexCache = new WeakMap<object, StatIndex>();
+export function statIndexOf(data: Pick<TradeData, 'stats'>): StatIndex {
+  let i = indexCache.get(data.stats);
+  if (!i) indexCache.set(data.stats, (i = buildStatIndex(data.stats)));
+  return i;
+}
+
+/** Editable filters for the UI, with EE2-like smart defaults. */
+export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions): PriceCheckFilters {
+  const pct = opts.rangePercent ?? 10;
+  const maxEnabled = opts.maxEnabled ?? 6;
+  const index = opts.index ?? statIndexOf(opts.data);
+  const rarity = parsed.rarity;
+  const unique = rarity === 'Unique';
+  const base = rarity === 'Normal' || rarity === 'Magic';
+  const weapon = isWeapon(parsed.itemClass);
+  const armour = isArmour(parsed.itemClass);
+  const cat = tradeCategory(parsed.itemClass);
+  const baseType = resolveBaseType(parsed, opts.data);
+  const goodBase = opts.baseDropLevel === undefined || opts.baseDropLevel >= 50;
+
+  // ---- item filters
+  const props = itemProps(parsed);
+  const propFilters: PropFilter[] = [];
+  const addProp = (id: PropId, enabled: boolean) => {
+    const v = props[id];
+    if (v === undefined) return;
+    propFilters.push({ id, text: `${PROP_TEXT[id]}: ${v}`, value: v, min: minFor(v, pct), enabled });
+  };
+  const rare = rarity === 'Rare';
+  if (weapon && props.dps) {
+    const dps = props.dps, p = props.pdps ?? 0, e = props.edps ?? 0;
+    addProp('pdps', rare && p >= dps * 0.25);
+    addProp('edps', rare && e >= dps * 0.25);
+    addProp('dps', false);
+    addProp('aps', false);
+    addProp('crit', false);
+  }
+  if (armour || weapon) {
+    const defs = (['ar', 'ev', 'es'] as const).filter((k) => props[k]);
+    const main = defs.sort((a, b) => (props[b] ?? 0) - (props[a] ?? 0))[0];
+    for (const k of ['ar', 'ev', 'es'] as const) addProp(k, rare && k === main);
+    addProp('block', false);
+  }
+  addProp('spirit', rare && !!props.spirit);
+
+  const tradeRarity: TradeRarity = unique ? 'unique' : rarity === 'Normal' ? 'normal' : rarity === 'Magic' ? 'magic' : 'nonunique';
+  const item: ItemFilters = {
+    name: unique && parsed.name && !parsed.unidentified ? { value: parsed.name, enabled: true } : undefined,
+    baseType: { value: baseType, enabled: !!baseType && (unique || base || ((weapon || armour) && goodBase)) },
+    category: cat ? { value: cat.id, label: cat.label, enabled: false } : undefined,
+    rarity: { value: tradeRarity, enabled: true },
+    ilvl: { min: base ? Math.min(parsed.ilvl, 82) : parsed.ilvl, enabled: base && parsed.ilvl > 0 },
+    quality: { min: parsed.quality, enabled: base && parsed.quality >= 20 },
+    sockets: { min: parsed.sockets, enabled: base && parsed.sockets > 0 },
+    corrupted: { value: parsed.corrupted, enabled: !parsed.corrupted },
+    fractured: parsed.fractured ? { value: true, enabled: false } : undefined,
+    props: propFilters,
+  };
+  if (item.category && !item.baseType.enabled) item.category.enabled = true;
+
+  // ---- stat filters
+  const stats: StatFilter[] = [];
+  const totals = pseudoTotals(parsed);
+  let n = 0;
+  const allMods = [...parsed.mods, ...parsed.otherMods];
+  for (const mod of allMods) {
+    if (mod.unrevealed) continue;
+    const kind = kindOfMod(mod);
+    // Values per line (ranges from the advanced text, to rate the roll).
+    let vi = 0;
+    for (const line of mod.lines) {
+      const nums = lineNumbers(line);
+      const ranges = mod.ranges.slice(vi, vi + nums.length);
+      vi += nums.length;
+      const m = matchStat(index, line, kind, parsed.itemClass);
+      if (!m) continue;
+      const tpl = normalizeTemplate(line);
+      const f: StatFilter = {
+        id: `s${n++}`, text: line, statId: m.ids[0], altStatIds: m.ids.length > 1 ? m.ids.slice(1) : undefined,
+        value: m.value, enabled: false, kind: m.type, tier: mod.tier, source: mod.fractured ? 'fractured' : mod.desecrated ? 'desecrated' : mod.kind,
+      };
+      if (/\|/.test(m.ids[0]) || nums.length === 0) {
+        // Option stat or flag line ("Allocates Cooked", "Loads an additional bolt"): no number to compare.
+      } else if (m.negated) {
+        f.max = maxFor(m.value, pct);
+      } else {
+        f.min = minFor(m.value, pct);
+      }
+      const isExplicit = mod.kind === 'prefix' || mod.kind === 'suffix';
+      if (unique) {
+        f.note = 'unique roll';
+        // Unique rolls: off by default, min = the roll minus 10% when the roll has a range.
+        if (!ranges.length || ranges.every(([a, b]) => a === b)) { delete f.min; delete f.max; }
+      } else if (isExplicit && base) {
+        f.note = 'crafting base: searched by base and item level';
+      } else if (isExplicit) {
+        decideEnabled(f, tpl, mod, totals, weapon, armour, item.props);
+      } else if (kind === 'implicit' || kind === 'enchant' || kind === 'rune') {
+        f.note = kind === 'rune' ? 'rune: can be changed' : kind;
+      }
+      stats.push(f);
+    }
+  }
+
+  // ---- pseudo totals (resistances, attributes, life) instead of single lines
+  if (!unique && !base) {
+    const pseudo = (id: string, text: string, value: number, enabled: boolean, note: string) => {
+      if (!value || !index.byId.has(id)) return;
+      stats.push({ id: `p${n++}`, text: text.replace('#', String(value)), statId: id, value, min: minFor(value, pct), enabled, kind: 'pseudo', note });
+    };
+    if (totals.resLines) {
+      pseudo('pseudo.pseudo_total_elemental_resistance', '+#% total Elemental Resistance', totals.ele, totals.ele > 0, 'sums every elemental res line');
+      pseudo('pseudo.pseudo_total_chaos_resistance', '+#% total to Chaos Resistance', totals.chaos, totals.chaos >= 20, 'sums every chaos res line (on from 20%)');
+      pseudo('pseudo.pseudo_total_resistance', '+#% total Resistance', totals.ele + totals.chaos, false, 'elemental + chaos');
+    }
+    if (totals.attrLines) {
+      const attrTotal = totals.str + totals.dex + totals.int;
+      pseudo('pseudo.pseudo_total_attributes', '+# total to Attributes', attrTotal, false, 'sum of attributes');
+      pseudo('pseudo.pseudo_total_strength', '+# total to Strength', totals.str, false, '');
+      pseudo('pseudo.pseudo_total_dexterity', '+# total to Dexterity', totals.dex, false, '');
+      pseudo('pseudo.pseudo_total_intelligence', '+# total to Intelligence', totals.int, false, '');
+    }
+    if (totals.hasLife) pseudo('pseudo.pseudo_total_life', '+# total maximum Life', totals.life, true, 'life + 2 per Strength');
+    if (totals.hasMana) pseudo('pseudo.pseudo_total_mana', '+# total maximum Mana', totals.mana, false, 'mana + 2 per Intelligence');
+    if (totals.move && /Boots/i.test(parsed.itemClass)) pseudo('pseudo.pseudo_increased_movement_speed', '#% increased Movement Speed', totals.move, true, 'boots: movement speed');
+  }
+
+  // Life and movement speed covered by their pseudo: turn the single lines off.
+  for (const f of stats) {
+    if (f.kind === 'pseudo') continue;
+    const tpl = normalizeTemplate(f.text);
+    if (tpl === '# to maximum life' && stats.some((p) => p.statId === 'pseudo.pseudo_total_life')) { f.enabled = false; f.note = 'covered by total life'; }
+    if (tpl === '#% increased movement speed' && stats.some((p) => p.statId === 'pseudo.pseudo_increased_movement_speed')) { f.enabled = false; f.note = 'covered by total movement speed'; }
+  }
+
+  // Cap: keep the best tiers when too many are on.
+  const on = stats.filter((f) => f.enabled && f.kind !== 'pseudo');
+  const pseudoOn = stats.filter((f) => f.enabled && f.kind === 'pseudo').length;
+  const room = Math.max(1, maxEnabled - pseudoOn);
+  if (on.length > room) {
+    on.sort((a, b) => (a.tier ?? 3) - (b.tier ?? 3));
+    for (const f of on.slice(room)) { f.enabled = false; f.note = 'off: too many filters'; }
+  }
+
+  return { item, stats, summary: summarize(parsed, item, stats) };
+}
+
+function decideEnabled(f: StatFilter, tpl: string, mod: ParsedMod, totals: PseudoTotals, weapon: boolean, armour: boolean, props: PropFilter[]) {
+  if (totals.covered.has(tpl)) {
+    f.note = RES.some((r) => r.re.test(tpl)) ? 'covered by total resistance' : 'covered by total attributes';
+    return;
+  }
+  const propOn = (id: PropId) => props.some((p) => p.id === id && p.enabled);
+  if (weapon && (/^adds # to # (physical|fire|cold|lightning|chaos) damage$/.test(tpl) || /^#% increased physical damage$/.test(tpl) || /^#% increased attack speed$/.test(tpl)) && (propOn('pdps') || propOn('edps'))) {
+    f.note = 'covered by DPS';
+    return;
+  }
+  if (armour && /^(#% increased|# to) (armour|evasion rating|energy shield|maximum energy shield|armour and evasion|armour and energy shield|evasion and energy shield)$/.test(tpl.replace(/ rating$/, ' rating')) && (propOn('ar') || propOn('ev') || propOn('es'))) {
+    f.note = 'covered by defences';
+    return;
+  }
+  const valuable = VALUE_RE.some((re) => re.test(tpl));
+  const low = LOW_VALUE_RE.some((re) => re.test(tpl));
+  const tier = mod.tier;
+  if (KEY_RE.some((re) => re.test(tpl))) { f.enabled = true; f.note = tier ? `T${tier}: key stat` : 'key stat'; return; }
+  if (low && !(tier === 1)) { f.note = 'low value'; return; }
+  if (valuable && (tier === undefined || tier <= 4)) { f.enabled = true; f.note = tier ? `T${tier}` : 'valuable stat'; return; }
+  if (tier !== undefined && tier <= 2) { f.enabled = true; f.note = `T${tier}`; return; }
+  f.note = tier ? `T${tier}: low tier` : 'minor stat';
+}
+
+function summarize(parsed: ParsedItem, item: ItemFilters, stats: StatFilter[]): string {
+  const what = item.name?.enabled ? item.name.value : item.baseType.enabled ? item.baseType.value : item.category?.label ?? parsed.itemClass;
+  const on = stats.filter((s) => s.enabled).length + item.props.filter((p) => p.enabled).length;
+  const bits = [`${parsed.rarity} ${what}`];
+  if (item.ilvl.enabled) bits.push(`ilvl ${item.ilvl.min}+`);
+  if (on) bits.push(`${on} filter${on > 1 ? 's' : ''}`);
+  return bits.join(', ');
+}
+
+// ---------------------------------------------------------------- query
+
+export function buildQuery(filters: PriceCheckFilters, status: TradeStatus = 'available'): Record<string, unknown> {
+  const { item, stats } = filters;
+  const query: any = { status: { option: status }, stats: [{ type: 'and', filters: [] as unknown[] }], filters: {} };
+  const set = (group: string, key: string, value: unknown) => {
+    query.filters[group] ??= { filters: {} };
+    query.filters[group].filters[key] = value;
+  };
+  if (item.name?.enabled && item.name.value) query.name = item.name.value;
+  if (item.baseType.enabled && item.baseType.value) query.type = item.baseType.value;
+  if (item.category?.enabled) set('type_filters', 'category', { option: item.category.value });
+  if (item.rarity.enabled) set('type_filters', 'rarity', { option: item.rarity.value });
+  if (item.ilvl.enabled) set('type_filters', 'ilvl', range(item.ilvl.min, item.ilvl.max));
+  if (item.quality.enabled) set('type_filters', 'quality', range(item.quality.min, item.quality.max));
+  if (item.sockets.enabled) set('equipment_filters', 'rune_sockets', range(item.sockets.min, item.sockets.max));
+  for (const p of item.props) if (p.enabled) set('equipment_filters', p.id, range(p.min, p.max));
+  if (item.corrupted.enabled) set('misc_filters', 'corrupted', { option: String(item.corrupted.value) });
+  if (item.fractured?.enabled) set('misc_filters', 'fractured_item', { option: String(item.fractured.value) });
+  // Group listings by account so one seller with 10 copies does not fill the page.
+  set('trade_filters', 'collapse', { option: 'true' });
+
+  for (const s of stats) {
+    if (!s.enabled) continue;
+    const value = range(s.min, s.max);
+    if (s.altStatIds?.length) {
+      query.stats.push({ type: 'count', value: { min: 1 }, filters: [s.statId, ...s.altStatIds].map((id) => ({ id, value })) });
+    } else {
+      query.stats[0].filters.push({ id: s.statId, value });
+    }
+  }
+  return { query, sort: { price: 'asc' } };
+}
+function range(min?: number, max?: number) {
+  const r: { min?: number; max?: number } = {};
+  if (typeof min === 'number' && Number.isFinite(min)) r.min = min;
+  if (typeof max === 'number' && Number.isFinite(max)) r.max = max;
+  return r;
+}
+
+export function tradeUrl(league: string, queryId: string): string {
+  return `${TRADE_SITE}/trade2/search/poe2/${encodeURIComponent(league)}/${queryId}`;
+}
+
+// ---------------------------------------------------------------- listings, estimate, verdict
+
+/** Trade currency id -> display name ("exalted" -> "Exalted Orb"), from /data/static. */
+export function currencyNames(data?: Pick<TradeData, 'static'>): Map<string, string> {
+  const m = new Map<string, string>([
+    ['exalted', 'Exalted Orb'], ['divine', 'Divine Orb'], ['chaos', 'Chaos Orb'], ['regal', 'Regal Orb'], ['aug', 'Orb of Augmentation'],
+    ['transmute', 'Orb of Transmutation'], ['alch', 'Orb of Alchemy'], ['annul', 'Orb of Annulment'], ['vaal', 'Vaal Orb'], ['mirror', 'Mirror of Kalandra'],
+  ]);
+  for (const g of data?.static.result ?? []) for (const e of g.entries) if (e.id && e.id !== 'sep' && e.text) m.set(e.id, e.text);
+  return m;
+}
+
+export function listingFromFetch(r: any, toEx: (amount: number, currency: string) => number | undefined): Listing | undefined {
+  if (!r?.listing) return undefined;
+  const price = r.listing.price;
+  const amount = Number(price?.amount ?? 0);
+  const currency = String(price?.currency ?? '');
+  const strip = (s: string) => s.replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1');
+  const mods = [...(r.item?.implicitMods ?? []), ...(r.item?.runeMods ?? []), ...(r.item?.fracturedMods ?? []), ...(r.item?.explicitMods ?? []), ...(r.item?.desecratedMods ?? [])]
+    .map((m: any) => strip(typeof m === 'string' ? m : String(m?.description ?? '')))
+    .filter(Boolean);
+  return {
+    amount, currency,
+    ex: price && amount > 0 ? toEx(amount, currency) : undefined,
+    indexed: String(r.listing.indexed ?? ''),
+    account: r.listing.account?.name,
+    online: r.listing.account?.online != null,
+    instantBuyout: r.listing.fee != null,
+    mods,
+  };
+}
+
+export interface EstimateOptions {
+  now?: number;
+  /** Listings older than this are ignored when enough newer ones exist (days, default 14). */
+  staleDays?: number;
+}
+
+const DAY = 86_400_000;
+/** Recent listings count more, but mildly: one fresh listing must not outweigh several older ones. */
+function ageWeight(ageDays: number): number {
+  if (ageDays < 3) return 1;
+  if (ageDays < 14) return 0.8;
+  return 0.6;
+}
+
+/**
+ * Marks price fixers and stale listings as ignored, then estimates from the cheapest real listings.
+ * Price fixers: listings far under the next ones (under 50% of the median of the next five).
+ * low = cheapest real listing, median = age-weighted median of the cheapest five, high = fifth cheapest.
+ */
+export function estimatePrice(listings: Listing[], total: number, opts: EstimateOptions = {}): PriceEstimate | undefined {
+  const now = opts.now ?? Date.now();
+  const staleDays = opts.staleDays ?? 14;
+  const priced = listings.filter((l) => typeof l.ex === 'number' && l.ex! > 0).sort((a, b) => a.ex! - b.ex!);
+  if (!priced.length) return undefined;
+
+  // One listing per account (the cheapest).
+  const seen = new Set<string>();
+  for (const l of priced) {
+    if (!l.account) continue;
+    if (seen.has(l.account)) l.ignored = 'same seller';
+    seen.add(l.account);
+  }
+  let live = priced.filter((l) => !l.ignored);
+
+  // Stale listings: dropped when at least 3 newer ones remain.
+  const age = (l: Listing) => { const t = Date.parse(l.indexed); return Number.isFinite(t) ? (now - t) / DAY : 0; };
+  const fresh = live.filter((l) => age(l) <= staleDays);
+  if (fresh.length >= 3 && fresh.length < live.length) {
+    for (const l of live) if (age(l) > staleDays) l.ignored = 'old listing';
+    live = fresh;
+  }
+
+  // Price fixing: a cheap outlier at the bottom (under 40% of the next five), only when 4+ listings remain without it.
+  while (live.length >= 5) {
+    const med = median(live.slice(1, 6).map((l) => l.ex!));
+    if (live[0].ex! < med * 0.4) { live[0].ignored = 'price fixing?'; live = live.slice(1); } else break;
+  }
+  if (!live.length) return undefined;
+
+  const cheap = live.slice(0, 5);
+  const low = cheap[0].ex!;
+  const high = cheap[cheap.length - 1].ex!;
+  const med = weightedMedian(cheap.map((l) => ({ v: l.ex!, w: ageWeight(age(l)) })));
+  let confidence: PriceEstimate['confidence'] = 'low';
+  if (cheap.length >= 5 && total >= 10 && high / low <= 2.5) confidence = 'high';
+  else if (cheap.length >= 3 && high / low <= 4) confidence = 'medium';
+  // Only old listings: the price may have moved (or they do not sell at that price).
+  const typicalAge = median(cheap.map(age));
+  if (typicalAge > 7 && confidence === 'high') confidence = 'medium';
+  if (typicalAge > staleDays) confidence = 'low';
+  return { low: round2(low), median: round2(med), high: round2(high), confidence };
+}
+
+function median(a: number[]): number {
+  const s = [...a].sort((x, y) => x - y);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+function weightedMedian(a: { v: number; w: number }[]): number {
+  const s = [...a].sort((x, y) => x.v - y.v);
+  const total = s.reduce((t, x) => t + x.w, 0);
+  let acc = 0;
+  for (const x of s) { acc += x.w; if (acc >= total / 2) return x.v; }
+  return s[s.length - 1].v;
+}
+function round2(n: number) { return Math.round(n * 100) / 100; }
+
+export interface VerdictOptions {
+  divineInEx: number;
+  /** Over this many divines: "valuable" (default 1). */
+  valuableDiv?: number;
+  /** Under this many exalts: vendor (default 1). */
+  vendorEx?: number;
+}
+
+/** Short plain-English verdict and a list price slightly under the cheapest real listing. */
+export function verdictFor(estimate: PriceEstimate | undefined, total: number, listings: Listing[], opts: VerdictOptions): Verdict {
+  const loosen = total < 3;
+  const tail = loosen ? ' Few results: loosen filters to check.' : '';
+  if (!estimate) {
+    return { kind: 'trash', text: `Nothing similar listed: probably vendor.${tail || ' Loosen filters to check.'}`, loosen: true };
+  }
+  const vendorEx = opts.vendorEx ?? 1;
+  const d = opts.divineInEx;
+  const valuable = (opts.valuableDiv ?? 1) * d;
+  const kind = estimate.median >= valuable ? 'valuable' : 'sell';
+  if (estimate.median < vendorEx && estimate.high < vendorEx * 2) return { kind: 'vendor', text: `Worth under ${vendorEx} ex: vendor it.${tail}`, loosen };
+  if (loosen) {
+    // One or two listings: show them, do not pretend to know the price.
+    const what = estimate.low === estimate.high ? fmtEx(estimate.low, d) : `${fmtEx(estimate.low, d)} to ${fmtEx(estimate.high, d)}`;
+    return { kind, text: `Only ${total} similar listed (${what}): too few to price. Loosen filters.`, loosen };
+  }
+  // List a bit under the cheapest real listing.
+  const listAt = listPrice(estimate.low, d);
+  const shown = fmtPrice(listAt.amount, listAt.currency);
+  const spread = estimate.high / estimate.low > 2 ? ` (${fmtEx(estimate.low, d)} to ${fmtEx(estimate.high, d)})` : '';
+  if (kind === 'valuable') return { kind, text: `Valuable: ~${fmtEx(estimate.median, d)}${spread}. List at ${shown}.`, listAt, loosen };
+  return { kind, text: `Sell for ~${fmtEx(estimate.median, d)}${spread}: list at ${shown}.`, listAt, loosen };
+}
+
+/** A bit under the cheapest real competition, rounded to a price people type. */
+export function listPrice(cheapestEx: number, divineInEx: number): { amount: number; currency: 'exalted' | 'divine'; ex: number } {
+  const target = cheapestEx * 0.95;
+  if (divineInEx > 0 && target >= divineInEx) {
+    const div = target / divineInEx;
+    const amount = div >= 10 ? Math.floor(div) : Math.floor(div * 10) / 10;
+    return { amount, currency: 'divine', ex: round2(amount * divineInEx) };
+  }
+  // Exalts: whole numbers from 20, halves under that, never under 1.
+  const amount = target >= 20 ? Math.floor(target) : Math.max(1, Math.floor(target * 2) / 2);
+  return { amount, currency: 'exalted', ex: amount };
+}
+function fmtPrice(amount: number, currency: 'exalted' | 'divine') { return `${amount} ${currency === 'divine' ? 'div' : 'ex'}`; }
+function fmtEx(ex: number, divineInEx: number) {
+  if (divineInEx > 0 && ex >= divineInEx) return `${round1(ex / divineInEx)} div`;
+  return `${ex >= 10 ? Math.round(ex) : round1(ex)} ex`;
+}
+
+// ---------------------------------------------------------------- currency stacks
+
+/** Currency items are not searched: poe.ninja value x stack size. */
+export function currencyCheck(parsed: ParsedItem, prices: PriceTable, league?: string): PriceCheckResult {
+  const name = parsed.baseType || parsed.name;
+  const stack = Number(/^Stack Size:\s*([\d,. ]+)\s*\//m.exec(parsed.raw)?.[1]?.replace(/[^\d]/g, '') || 1);
+  const p = priceOf(prices, name);
+  const each = p.ex;
+  const total = round2(each * stack);
+  const est: PriceEstimate = { low: total, median: total, high: total, confidence: p.estimate ? 'low' : 'high' };
+  const divineInEx = prices.divineInEx;
+  const text = total < 1
+    ? `${stack} x ${name}: under 1 ex${p.estimate ? ' (estimate)' : ''}.`
+    : `${stack} x ${name}: ~${fmtEx(total, divineInEx)} (${fmtEx(each, divineInEx)} each${p.estimate ? ', estimate' : ''}).`;
+  const kind = total < 1 ? 'vendor' : total >= divineInEx ? 'valuable' : 'sell';
+  const lg = league || prices.league || '';
+  return {
+    source: 'ninja', league: lg, queryId: '', url: `${TRADE_SITE}/trade2/exchange/poe2/${encodeURIComponent(lg)}`,
+    total: stack, listings: [], estimate: est, verdict: { kind, text }, divineInEx, checkedAt: new Date().toISOString(),
+  };
+}
+
+// ---------------------------------------------------------------- client
+
+export interface TradeClientOptions {
+  fetch: FetchLike;
+  /** Directory for the trade data cache (stats, items, static, leagues). */
+  cacheDir: string;
+  userAgent?: string;
+  log?: (...parts: unknown[]) => void;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  /** Longest wait queued before giving up with RateLimitError (default 5 s). */
+  maxWaitMs?: number;
+  /** Search results cache TTL (default 5 min). */
+  resultTtlMs?: number;
+}
+
+export interface PriceCheckOptions {
+  prices: PriceTable;
+  league?: string;
+  status?: TradeStatus;
+  valuableDiv?: number;
+  /** Skip the result cache. */
+  fresh?: boolean;
+}
+
+export class TradeClient {
+  /** Start conservative; the first answer's headers set the real rules. */
+  readonly limiters: { search: RateLimiter; fetch: RateLimiter; data: RateLimiter };
+  private data?: TradeData;
+  private dataLoading?: Promise<TradeData>;
+  private results = new Map<string, { at: number; value: PriceCheckResult }>();
+  private ua: string;
+  private now: () => number;
+  private sleep: (ms: number) => Promise<void>;
+
+  constructor(private opts: TradeClientOptions) {
+    this.ua = opts.userAgent ?? DEFAULT_UA;
+    this.now = opts.now ?? Date.now;
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.limiters = {
+      search: new RateLimiter('search', [{ max: 1, period: 5, penalty: 60 }], this.now),
+      fetch: new RateLimiter('fetch', [{ max: 1, period: 4, penalty: 10 }], this.now),
+      // Data endpoints are CDN-cached and send no rate headers: a loose rule, only to avoid hammering.
+      data: new RateLimiter('data', [{ max: 6, period: 10, penalty: 60 }], this.now),
+    };
+  }
+
+  /** Trade data, from the disk cache when under a day old, else from the site (stale cache if the site fails). */
+  loadData(force = false): Promise<TradeData> {
+    if (this.data && !force) return Promise.resolve(this.data);
+    this.dataLoading ??= (async () => {
+      try {
+        const [stats, items, stat, leagues] = await Promise.all(
+          (['stats', 'items', 'static', 'leagues'] as const).map((n) => this.cachedData(n, force)),
+        );
+        this.data = { stats, items, static: stat, leagues };
+        return this.data;
+      } finally { this.dataLoading = undefined; }
+    })();
+    return this.dataLoading;
+  }
+
+  private async cachedData(name: 'stats' | 'items' | 'static' | 'leagues', force: boolean): Promise<any> {
+    const file = join(this.opts.cacheDir, `trade-${name}.json`);
+    let cached: { fetchedAt: number; data: any } | undefined;
+    try { cached = JSON.parse(await readFile(file, 'utf8')); } catch { /* no cache */ }
+    if (cached && !force && this.now() - cached.fetchedAt < DATA_MAX_AGE) return cached.data;
+    try {
+      await this.limiters.data.acquire(30_000, this.sleep);
+      const res = await this.opts.fetch(`${TRADE_SITE}/api/trade2/data/${name}`, { headers: this.headers() });
+      this.limiters.data.update(res.headers, res.status);
+      if (!res.ok) throw new TradeApiError(`trade data ${name}: HTTP ${res.status}`, res.status);
+      const data = await res.json();
+      if (!Array.isArray(data?.result)) throw new TradeApiError(`trade data ${name}: unexpected answer`);
+      await mkdir(this.opts.cacheDir, { recursive: true });
+      await writeFile(file, JSON.stringify({ fetchedAt: this.now(), data }));
+      return data;
+    } catch (e) {
+      if (cached) { this.opts.log?.('trade data', name, 'refresh failed, using cache:', (e as Error).message); return cached.data; }
+      throw e;
+    }
+  }
+
+  /** The given league, else `preferred` when the trade site lists it, else the first softcore non-Standard league. */
+  async league(wanted?: string, preferred?: string): Promise<string> {
+    if (wanted) return wanted;
+    const data = await this.loadData();
+    return pickLeague(data.leagues.result, preferred);
+  }
+
+  async defaultFilters(parsed: ParsedItem, opts: Omit<DefaultFiltersOptions, 'data'> = {}): Promise<PriceCheckFilters> {
+    const data = await this.loadData();
+    return defaultFilters(parsed, { ...opts, data });
+  }
+
+  /** How long a price check would wait now (ms), for the UI. */
+  waitMs(): number { return Math.max(this.limiters.search.waitMs(), this.limiters.fetch.waitMs()); }
+
+  async priceCheck(parsed: ParsedItem, filters: PriceCheckFilters, opts: PriceCheckOptions): Promise<PriceCheckResult> {
+    if (parsed.rarity === 'Currency') return currencyCheck(parsed, opts.prices, opts.league);
+    const data = await this.loadData();
+    const league = await this.league(opts.league);
+    const body = buildQuery(filters, opts.status ?? 'available');
+    const key = createHash('sha1').update(JSON.stringify([league, body])).digest('hex');
+    const hit = this.results.get(key);
+    const ttl = this.opts.resultTtlMs ?? RESULT_TTL;
+    if (hit && !opts.fresh && this.now() - hit.at < ttl) return { ...hit.value, cached: true };
+
+    // Do not start a search whose fetch would have to wait long: fail early instead.
+    const maxWait = this.opts.maxWaitMs ?? 5000;
+    const w = this.waitMs();
+    if (w > maxWait) throw new RateLimitError(Math.ceil(w / 1000));
+
+    await this.limiters.search.acquire(maxWait, this.sleep);
+    const sres = await this.opts.fetch(`${TRADE_SITE}/api/trade2/search/poe2/${encodeURIComponent(league)}`, {
+      method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    this.limiters.search.update(sres.headers, sres.status);
+    const search = await this.readJson(sres, 'search');
+    const ids: string[] = Array.isArray(search.result) ? search.result : [];
+    const total = Number(search.total ?? ids.length);
+
+    let listings: Listing[] = [];
+    if (ids.length) {
+      await this.limiters.fetch.acquire(maxWait, this.sleep);
+      const fres = await this.opts.fetch(`${TRADE_SITE}/api/trade2/fetch/${ids.slice(0, FETCH_COUNT).join(',')}?query=${encodeURIComponent(search.id)}`, { headers: this.headers() });
+      this.limiters.fetch.update(fres.headers, fres.status);
+      const fetched = await this.readJson(fres, 'fetch');
+      const names = currencyNames(data);
+      const toEx = (amount: number, currency: string) => {
+        const name = names.get(currency);
+        if (!name) return undefined;
+        return amount * priceOf(opts.prices, name).ex;
+      };
+      listings = (fetched.result ?? []).map((r: any) => listingFromFetch(r, toEx)).filter(Boolean) as Listing[];
+    }
+
+    const estimate = estimatePrice(listings, total, { now: this.now() });
+    const verdict = verdictFor(estimate, total, listings, { divineInEx: opts.prices.divineInEx, valuableDiv: opts.valuableDiv });
+    const result: PriceCheckResult = {
+      source: 'trade', league, queryId: String(search.id ?? ''), url: tradeUrl(league, String(search.id ?? '')), total, listings,
+      estimate, verdict, divineInEx: opts.prices.divineInEx, checkedAt: new Date(this.now()).toISOString(),
+    };
+    if (opts.prices.league && opts.prices.league !== league) {
+      result.warning = `Currency values are from ${opts.prices.league}, listings from ${league}.`;
+    }
+    this.results.set(key, { at: this.now(), value: result });
+    for (const [k, v] of this.results) if (this.now() - v.at > ttl) this.results.delete(k);
+    return result;
+  }
+
+  private headers(): Record<string, string> {
+    return { 'User-Agent': this.ua, Accept: 'application/json' };
+  }
+
+  private async readJson(res: FetchResponseLike, what: string): Promise<any> {
+    if (res.status === 429) {
+      const ra = Number(res.headers.get('retry-after')) || 60;
+      throw new RateLimitError(ra);
+    }
+    let body: any;
+    try { body = await res.json(); } catch { throw new TradeApiError(`trade ${what}: HTTP ${res.status}, not JSON`, res.status); }
+    if (body?.error) throw new TradeApiError(`trade ${what}: ${body.error.message ?? 'error'} (code ${body.error.code ?? res.status})`, res.status);
+    if (!res.ok) throw new TradeApiError(`trade ${what}: HTTP ${res.status}`, res.status);
+    return body;
+  }
+}
+
+/** `preferred` when listed and softcore, else the first softcore non-Standard league (the site lists the newest first). */
+export function pickLeague(leagues: TradeLeague[], preferred?: string): string {
+  const sc = leagues.filter((l) => !/^(Standard|Hardcore)$/i.test(l.id) && !/^HC\b|Hardcore|Ruthless|SSF|\(PL\d+\)$/i.test(l.id) && (!l.realm || l.realm === 'poe2'));
+  if (preferred && sc.some((l) => l.id === preferred)) return preferred;
+  return sc[0]?.id ?? 'Standard';
+}
+
+/** Convenience wrappers with the signatures the UI side expects. */
+export function createTradeClient(opts: TradeClientOptions): TradeClient { return new TradeClient(opts); }
+export function priceCheck(client: TradeClient, parsed: ParsedItem, filters: PriceCheckFilters, opts: PriceCheckOptions) {
+  return client.priceCheck(parsed, filters, opts);
+}

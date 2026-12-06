@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PoE2 Crafter</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="panel" class="panel" hidden>
+    <header id="drag" class="head">
+      <div id="grade" class="grade" hidden></div>
+      <div class="head-text">
+        <div id="item-name" class="item-name">PoE2 Crafter</div>
+        <div id="item-sub" class="item-sub">Ctrl+Alt+C on an item in game</div>
+      </div>
+      <div class="head-btns">
+        <button id="btn-cur" class="icon-btn cur-btn" title="My crafting currency"></button>
+        <button id="btn-close" class="icon-btn" title="Hide (Shift+Space shows it again)">✕</button>
+      </div>
+    </header>
+    <div id="goals" class="goals"></div>
+    <div id="body" class="body"></div>
+    <nav id="tabs" class="tabs"></nav>
+    <div id="tab" class="tab"></div>
+    <footer id="foot" class="foot"></footer>
+    <div id="modal" class="modal" hidden></div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
