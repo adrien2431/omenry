@@ -48,31 +48,35 @@ in Settings or in the tray menu. Your settings are kept.
 
 | Key or action | What it does |
 | --- | --- |
-| Hover an item, **Ctrl+Alt+C** | Analyses the item and shows the panel |
+| Hover an item, **Ctrl+Alt+C** | Analyses the item and shows the panel (another key can be set in Settings) |
 | **Shift+Space** | Shows the panel and lets you click it (change it in Settings) |
 | Rest the mouse on the panel | Lets you click it without a key |
-| **Esc** | Back to the game |
+| Move the mouse off the panel, or **Esc** | Back to the game: hover your items as usual, the panel stays visible |
 
 | Tab | What you find there |
 | --- | --- |
 | Moves | Every currency move for this item, the best first, with its odds and cost |
 | Price | Trade search with the modifiers you tick, price range, listings, suggested price |
 | Odds | Chance of each modifier and tier on the next roll |
-| Target | The modifiers you aim for, and the cheapest plan to get them |
+| Target | The modifiers you aim for (all of them, or any N), your budget, the chance to finish within it, the cheapest plan, and easier versions when the budget is short |
 | AI coach | Questions in plain words, answered for this item |
-| Settings | League, keys, AI model, prices, version and updates |
+| Settings | Language, league, keys, AI model, prices, version and updates |
 
 The button with the currency icon (top right) opens the currency picker. Presets (Leveling, Essences, All orbs,
 Everything) tick common sets in one click.
+
+The panel speaks English or French: **Auto** follows the Windows language, or choose it in Settings. Item, modifier
+and currency names stay in English, as the game client copies them.
 
 ## Fair play
 
 Omenry follows Grinding Gear Games'
 [rules for third-party tools](https://www.pathofexile.com/developer/docs): one action of yours, one result.
 
-- It reads the clipboard **once per copy key you press** in the game, through a passive keyboard listener that never
-  blocks or sends a key.
-- It never sends keys or clicks to the game, and never reads the game's memory, files or screen.
+- It reads the clipboard **once per copy key you press** in the game. With the default Ctrl+Alt+C the game copies the
+  item itself and Omenry only listens. With a custom copy key, each press makes Omenry press Ctrl+Alt+C once for you,
+  as Exiled Exchange 2 does.
+- It never clicks in the game, and never reads the game's memory, files or screen.
 - Price checks use the public trade site, read only, within its rate limits. No login, no POESESSID.
 
 [SECURITY.md](SECURITY.md) lists every network call the app makes. There is no telemetry.

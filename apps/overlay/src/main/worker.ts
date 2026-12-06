@@ -3,13 +3,38 @@ import { parentPort } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import {
   Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds,
-  resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, qualityTip,
-  type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction,
+  resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, qualityTip, costStats, relaxTarget,
+  type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec,
 } from '@omenry/engine';
-import type { Analysis, Config, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
+import type { AltView, Analysis, Config, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
 
 let game: Game | undefined;
 let prices: PriceTable = emptyPrices();
+/** Bumped when prices change: cached plans priced with the old table are stale. */
+let pricesVersion = 0;
+
+/** Budget in exalts (the panel lets the player type it in divines). */
+const budgetEx = (cfg: Config) => (cfg.budgetUnit === 'div' ? cfg.budget * (prices.divineInEx || 500) : cfg.budget);
+
+// A big plan takes seconds and ~100 MB, so only the last one is kept: a budget change or a re-copy of the same
+// item reuses it. Easier versions of the target keep only their cost sample, which answers any budget.
+const MAIN_LIMITS = { maxStates: 6000, timeLimitMs: 8000 };
+const ALT_LIMITS = { maxStates: 3500, timeLimitMs: 2500 };
+let mainPlan: { key: string; plan: Plan; costs?: number[] } | undefined;
+const altCache = new Map<string, { expected: number; costs: number[]; truncated: boolean }>();
+
+function planKey(text: string, target: Target, cfg: Config, limits: object) {
+  return JSON.stringify([pricesVersion, text, target.pool, target.base, target.ilvl, target.need, target.basePrice, target.requirements.map((r) => r.mods),
+    cfg.priceOverrides, allowedOf(cfg), cfg.allowDesecration, cfg.allowFracture, limits]);
+}
+const planOpts = (cfg: Config) => ({ prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), desecration: cfg.allowDesecration, fracture: cfg.allowFracture });
+
+/** The saved target, completed with this item's class, base and item level. */
+function targetSpecFor(cfg: Config, state: ItemState): TargetSpec | undefined {
+  if (!cfg.target) return undefined;
+  return { ...cfg.target, pool: cfg.target.pool ?? state.pool, base: cfg.target.base ?? game!.base(state.base)!.name, ilvl: cfg.target.ilvl ?? state.ilvl };
+}
+const withBase = (t: Target): Target => ({ ...t, basePrice: t.basePrice ?? 1 });
 
 function goalOf(cfg: Config, s: ItemState): Goal {
   if (cfg.goalId === 'custom' && cfg.customGoal) return cfg.customGoal;
@@ -52,10 +77,10 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
 
   let target = undefined as ReturnType<typeof resolveTarget>['target'];
   let targetErrors: string[] = [];
-  if (cfg.target) {
-    const spec = { ...cfg.target, pool: cfg.target.pool ?? state.pool, base: cfg.target.base ?? base.name, ilvl: cfg.target.ilvl ?? state.ilvl };
+  const spec = targetSpecFor(cfg, state);
+  if (spec) {
     if (spec.pool === state.pool) ({ target, errors: targetErrors } = resolveTarget(game, spec));
-    else targetErrors = [`Your target is for ${game.pool(spec.pool).label}; this item is ${pool.label}.`];
+    else targetErrors = [`Your target is for ${game.pool(spec.pool!).label}; this item is ${pool.label}.`];
   }
   const ev = target ? evaluate(game, state, target) : undefined;
   const reqOf = new Map<number, number>();
@@ -90,12 +115,19 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
   let planView: PlanView | undefined;
   if (target && withPlan) {
     const t1 = Date.now();
-    const pl = plan(game, state, { ...target, basePrice: target.basePrice ?? 1 }, {
-      prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), desecration: cfg.allowDesecration, fracture: cfg.allowFracture, maxStates: 6000, timeLimitMs: 8000,
-    });
+    const tg = withBase(target);
+    const key = planKey(text, tg, cfg, MAIN_LIMITS);
+    if (mainPlan?.key !== key) {
+      mainPlan = undefined; // free the old one before building
+      mainPlan = { key, plan: plan(game, state, tg, { ...planOpts(cfg), ...MAIN_LIMITS }) };
+    }
+    const mp = mainPlan, pl = mp.plan;
     const reachable = pl.expected < 1e9;
     if (!reachable) targetErrors.push(tracking(cfg) ? 'Not reachable with the currencies you ticked. Tick more (essences, omens, Greater/Perfect orbs) or ease the target.' : 'Not reachable with crafting currency.');
-    const sim = pl.done || !reachable ? undefined : pl.simulate(cfg.budget, 1500);
+    if (!pl.done && reachable) mp.costs ??= pl.costs(1500);
+    const budget = budgetEx(cfg);
+    const sim = mp.costs && costStats(mp.costs, budget);
+    const restartAt = tg.basePrice! + pl.fromScratch;
     planView = {
       name: target.name ?? 'My target', expected: reachable ? pl.expected : NaN, fromScratch: pl.fromScratch, done: pl.done,
       status: target.requirements.map((r, i) => ({ label: r.label, status: pl.status[i] })),
@@ -105,7 +137,11 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
       })),
       path: pl.path.map((p) => ({ action: p.action, expected: p.expected })), states: pl.states, truncated: pl.truncated,
       approx: pl.approx, priceEstimates: pl.priceEstimates,
-      sim: sim && { budget: cfg.budget, pWithinBudget: sim.pWithinBudget, p50: sim.p50, p90: sim.p90, mean: sim.mean },
+      sim: sim && { budget, pWithinBudget: sim.pWithinBudget, p50: sim.p50, p90: sim.p90, mean: sim.mean },
+      need: target.need ?? target.requirements.length, basePrice: tg.basePrice,
+      restart: reachable && pl.ranked[0]?.action.kind === 'restart',
+      keepSaves: reachable && restartAt < 1e9 ? Math.max(0, restartAt - pl.expected) : undefined, // 1e12: cannot start over
+      buy: mp.costs && spec?.buyPrice ? { price: spec.buyPrice, pCraftCheaper: costStats(mp.costs, spec.buyPrice).pWithinBudget } : undefined,
       errors: targetErrors, ms: Date.now() - t1,
     };
   } else if (cfg.target && targetErrors.length) {
@@ -155,11 +191,46 @@ function catalog(): CatalogView {
   };
 }
 
+/** Easier version number `index` of the saved target, planned from this item (one per request, so a new copy never
+ *  waits long behind them). `total` says how many there are. */
+function alternative(text: string, cfg: Config, index: number): { total: number; alt?: AltView } {
+  const { state } = load(text);
+  const spec = state && targetSpecFor(cfg, state);
+  if (!state || !spec || spec.pool !== state.pool) return { total: 0 };
+  const all = relaxTarget(game!, spec, state.pool);
+  const r = all[index];
+  if (!r) return { total: all.length };
+  const { target } = resolveTarget(game!, r.spec);
+  if (!target?.requirements.length) return { total: all.length };
+  const tg = withBase(target);
+  const key = planKey(text, tg, cfg, ALT_LIMITS);
+  let res = altCache.get(key);
+  if (!res) {
+    const pl = plan(game!, state, tg, { ...planOpts(cfg), ...ALT_LIMITS });
+    res = { expected: pl.expected, costs: pl.expected < 1e9 && !pl.done ? pl.costs(800) : [], truncated: pl.truncated };
+    if (altCache.size > 60) altCache.delete(altCache.keys().next().value!);
+    altCache.set(key, res);
+  }
+  if (!(res.expected < 1e9)) return { total: all.length };
+  const st = costStats(res.costs, budgetEx(cfg));
+  return {
+    total: all.length,
+    alt: { kind: r.kind, label: r.label, spec: r.spec, expected: res.expected, pWithinBudget: res.costs.length ? st.pWithinBudget : 1, p50: st.p50, p90: st.p90, truncated: res.truncated },
+  };
+}
+
+/** "+(100-119) to maximum Life" -> "100" (the low end of the first roll), for the tier picker. */
+function lowRoll(text: string): string {
+  const m = text.match(/\((-?[\d.]+)-+(-?[\d.]+)\)|-?\d+(\.\d+)?/);
+  return m ? (m[1] ?? m[0]) : '';
+}
+
 function laddersFor(text: string) {
   const { state } = load(text);
   if (!state) return [];
   return ladders(game!, state.pool).map((l) => ({
     key: l.key, side: l.side, label: l.label, tiers: l.tiers.length,
+    tierList: game!.ladder(state.pool, l.key).map((m, i) => ({ tier: i + 1, level: m.level, min: lowRoll(m.text) })),
     stats: [...new Set(l.tiers.flatMap((m) => m.stats.map((s) => s.id)))],
     desecrated: l.tiers[0].domain === 'desecrated', example: labelOf(l.tiers[0]),
   }));
@@ -170,10 +241,11 @@ parentPort!.on('message', (m: WorkerRequest) => {
     let result: unknown;
     switch (m.type) {
       case 'init': game = new Game(JSON.parse(readFileSync(m.dataPath, 'utf8'))); result = { pools: Object.keys(game.data.pools).length }; break;
-      case 'prices': prices = m.table as PriceTable; result = true; break;
+      case 'prices': prices = m.table as PriceTable; pricesVersion++; mainPlan = undefined; altCache.clear(); result = true; break;
       case 'analyze': result = analyze(m.text, m.config, m.withPlan); break;
       case 'spend': result = spend(m.text, m.config); break;
       case 'ladders': result = laddersFor(m.text); break;
+      case 'alternative': result = alternative(m.text, m.config, m.index); break;
       case 'resolveTarget': result = resolveTarget(game!, m.spec); break;
       case 'catalog': result = catalog(); break;
     }

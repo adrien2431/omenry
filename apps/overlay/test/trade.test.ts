@@ -122,6 +122,7 @@ describe('default filters', () => {
     expect(res).toMatchObject({ value: 39, min: 35, enabled: true });
     expect(f.stats.find((s) => s.text === '+15% to Cold Resistance')?.enabled).toBe(false);
     expect(f.stats.find((s) => s.text === '5% increased Light Radius')?.enabled).toBe(false);
+    expect(f.stats.find((s) => s.text === '+143 to Evasion Rating')?.enabled).toBe(false); // flat evasion: armour pieces only
   });
 
   it('rare amulet: skill levels and spirit on at any tier, +3 stays +3', () => {
@@ -133,24 +134,28 @@ describe('default filters', () => {
     expect(spirit.altStatIds).toHaveLength(1);
     expect(f.stats.find((s) => s.text === '+90 to maximum Mana')?.enabled).toBe(false); // T6
     expect(f.stats.find((s) => s.kind === 'enchant')?.enabled).toBe(false);
-    expect(on(f).length).toBeLessThanOrEqual(6);
+    expect(on(f)).toHaveLength(4); // spirit, +3 spell skills, spell damage, total elemental res
   });
 
-  it('rare crossbow: base type, DPS props instead of the damage mods', () => {
+  it('rare crossbow: any crossbow with that DPS, one DPS filter for a hybrid, low value stats off', () => {
     const f = defaultFilters(parseItemText(RARE_CROSSBOW), { data });
-    expect(f.item.baseType).toEqual({ value: 'Gemini Crossbow', enabled: true });
+    expect(f.item.baseType).toEqual({ value: 'Gemini Crossbow', enabled: false });
+    expect(f.item.category).toMatchObject({ value: 'weapon.crossbow', enabled: true });
     expect(f.item.corrupted).toEqual({ value: true, enabled: false });
-    const pdps = f.item.props.find((p) => p.id === 'pdps')!;
-    expect(pdps).toMatchObject({ enabled: true, value: 288.2, min: 259 });
-    expect(f.item.props.find((p) => p.id === 'edps')?.enabled).toBe(true);
+    // 288 physical + 267 elemental: neither is 60% of the damage, so total DPS.
+    expect(f.item.props.find((p) => p.id === 'dps')).toMatchObject({ enabled: true, value: 555.7, min: 500 });
+    expect(f.item.props.filter((p) => p.enabled)).toHaveLength(1);
+    expect(f.stats.find((s) => s.text === 'Leeches 7.59% of Physical Damage as Mana')?.enabled).toBe(false); // T1, but low value
     expect(f.stats.find((s) => s.text === 'Adds 24 to 51 Physical Damage')?.enabled).toBe(false);
     expect(f.stats.find((s) => s.text === '109% increased Elemental Damage with Attacks')?.enabled).toBe(true);
     expect(f.stats.find((s) => s.kind === 'rune')?.enabled).toBe(false);
   });
 
-  it('rare body armour: base type and armour value instead of the armour mods', () => {
+  it('rare body armour: any body armour with that armour value, instead of the armour mods', () => {
     const f = defaultFilters(parseItemText(RARE_BODY), { data });
-    expect(f.item.baseType.enabled).toBe(true);
+    expect(f.item.baseType.enabled).toBe(false);
+    expect(f.item.category).toMatchObject({ value: 'armour.chest', enabled: true });
+    expect(f.stats.find((s) => /reduced Critical Damage Bonus/.test(s.text))?.enabled).toBe(false); // T1, but low value
     expect(f.item.props.find((p) => p.id === 'ar')).toMatchObject({ enabled: true, value: 3075, min: 2767 });
     expect(f.stats.filter((s) => /Armour$/.test(s.text) && s.kind !== 'rune').every((s) => !s.enabled)).toBe(true);
   });
@@ -199,9 +204,11 @@ describe('query', () => {
     expect(q.query.stats[1].filters).toHaveLength(2);
     expect(q.query.type).toBeUndefined();
   });
-  it('matches the query recorded in the live run', () => {
+  it('matches the query recorded in the live run (minus flat evasion, now off by default)', () => {
     const f = defaultFilters(parseItemText(RARE_RING), { data });
-    expect(buildQuery(f)).toEqual(fx('live-ring-query.json'));
+    const recorded = fx('live-ring-query.json');
+    recorded.query.stats[0].filters = recorded.query.stats[0].filters.filter((x: { id: string }) => x.id !== 'explicit.stat_2144192055');
+    expect(buildQuery(f)).toEqual(recorded);
   });
 });
 

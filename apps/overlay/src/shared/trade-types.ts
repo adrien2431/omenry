@@ -69,7 +69,7 @@ export interface PriceCheckFilters {
 export interface DefaultFilterOptions {
   /** Percent under the rolled value for min (default 10, EE2 style). */
   rangePercent?: number;
-  /** Max stats enabled by default (default 6). */
+  /** Max filters on by default, item properties and totals included (default 5). */
   maxEnabled?: number;
 }
 

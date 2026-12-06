@@ -1,13 +1,15 @@
 // Messages shared by the main process, the engine worker and the panel.
 import type { Goal, TargetSpec } from '@omenry/engine';
+import type { LangSetting } from './i18n.ts';
 
 export interface Config {
   /** Goal id from GOALS, or 'custom' (customGoal), or 'target' (target spec). */
   goalId: string;
   customGoal?: Goal;
   target?: TargetSpec;
-  /** Per-target budget (exalts) for the success chance. */
+  /** Per-target budget for the success chance, in budgetUnit (exalts unless set). */
   budget: number;
+  budgetUnit?: 'ex' | 'div';
   /** Currencies I use for crafting (ticked in the picker). null = not chosen yet: every move counts as available. */
   allowed: string[] | null;
   /** Budget (exalts) for "what can my currency do". */
@@ -15,6 +17,10 @@ export interface Config {
   maxItemValue: number;
   league: string;
   overlayKey: string;
+  /** Key that copies the hovered item. Ctrl+Alt+C is the game's own; any other key makes the app press Ctrl+Alt+C once per use. */
+  copyKey: string;
+  /** Panel language: auto (system language), English or French. */
+  lang: LangSetting;
   windowTitle: string;
   aiEnabled: boolean;
   aiModel: 'haiku' | 'sonnet' | 'opus';
@@ -26,7 +32,7 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = {
   goalId: 'auto', budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
-  overlayKey: 'Shift+Space', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
+  overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
   priceOverrides: {}, allowDesecration: true, allowFracture: true,
 };
 
@@ -87,9 +93,24 @@ export interface PlanView {
   approx: string[];
   priceEstimates: string[];
   sim?: { budget: number; pWithinBudget: number; p50: number; p90: number; mean: number };
+  /** Requirements that must be met (all of them unless the target says "any N"). */
+  need?: number;
+  /** Exalts for a fresh base when the plan starts over. */
+  basePrice?: number;
+  /** The best move is to start over on a fresh base. */
+  restart?: boolean;
+  /** Exalts this item saves compared with starting on a fresh base. */
+  keepSaves?: number;
+  /** Craft or buy: chance that crafting costs less than buying at `price`. */
+  buy?: { price: number; pCraftCheaper: number };
+  /** Easier versions of the target, when the budget is too low (filled in after the plan). */
+  alternatives?: AltView[];
+  altPending?: boolean;
   errors: string[];
   ms: number;
 }
+
+export interface AltView { kind: 'tier' | 'drop' | 'need'; label: string; spec: TargetSpec; expected: number; pWithinBudget: number; p50: number; p90: number; truncated: boolean }
 
 export interface Analysis {
   ok: boolean;
@@ -124,6 +145,7 @@ export type WorkerRequest =
   | { id: number; type: 'analyze'; text: string; config: Config; withPlan: boolean }
   | { id: number; type: 'spend'; text: string; config: Config }
   | { id: number; type: 'ladders'; text: string }
+  | { id: number; type: 'alternative'; text: string; config: Config; index: number }
   | { id: number; type: 'resolveTarget'; spec: TargetSpec }
   | { id: number; type: 'catalog' };
 

@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('api', {
   aiExplain: (q: string) => ipcRenderer.invoke('ai-explain', q),
   aiCancel: () => ipcRenderer.send('ai-cancel'),
   focusGame: () => ipcRenderer.send('focus-game'),
+  panelHold: (v: boolean) => ipcRenderer.send('panel-hold', v),
   panelRect: (r: { x: number; y: number; width: number; height: number } | null) => ipcRenderer.send('panel-rect', r),
   openExternal: (url: string) => ipcRenderer.send('open-external', url),
   checkUpdate: () => ipcRenderer.invoke('update-check'),

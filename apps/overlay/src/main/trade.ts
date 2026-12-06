@@ -342,9 +342,17 @@ const VALUE_RE = [
   /to (armour|evasion rating)/, /rarity of items/, /projectile/, /minion/, /skill effect duration|cooldown recovery/, /leeche?s? #% of physical damage as life/,
   /additional (arrow|projectile)/, /to maximum (fire|cold|lightning|all elemental) resistance/, /block chance/,
 ];
+/** Valuable, but a lesser driver of price: ticked only at a top tier and when there is room. */
+const MINOR_VALUE_RE = [/maximum mana$/, /rarity of items/, /projectile/, /skill effect duration|cooldown recovery/];
+/** Flat armour and evasion only matter on armour pieces (where the defence total already covers them). */
+const DEFENCE_FLAT_RE = /^# to (armour|evasion rating)$/;
 /** On at any tier: these alone make an item sell. */
 const KEY_RE = [/^# to level of all .*skills$/, /^# to spirit$/, /^#% increased movement speed$/];
-const LOW_VALUE_RE = [/light radius/, /stun threshold/, /mana regeneration/, /life regeneration/, /accuracy rating/, /reduced .*duration/, /thorns/, /item rarity/, /^gain # (life|mana) per enemy killed/, /flask|charm/, /attribute requirements/];
+const LOW_VALUE_RE = [
+  /light radius/, /stun threshold/, /mana regeneration/, /life regeneration/, /accuracy rating/, /reduced .*duration/, /thorns/, /item rarity/,
+  /^gain # (life|mana) per enemy killed/, /flask|charm/, /attribute requirements/, /leeche?s?/, /^hits against you/, /critical damage bonus against you/,
+  /on you$/, /knockback/, /^#% (increased|reduced) (freeze|ignite|shock|chill|stun|poison|bleed)/, /pierce/, /life recovery from flasks/,
+];
 
 const CATEGORY_BY_CLASS: [RegExp, string, string][] = [
   [/^Rings?$/i, 'accessory.ring', 'Ring'], [/^Amulets?$/i, 'accessory.amulet', 'Amulet'], [/^Belts?$/i, 'accessory.belt', 'Belt'],
@@ -454,7 +462,7 @@ export function statIndexOf(data: Pick<TradeData, 'stats'>): StatIndex {
 /** Editable filters for the UI, with EE2-like smart defaults. */
 export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions): PriceCheckFilters {
   const pct = opts.rangePercent ?? 10;
-  const maxEnabled = opts.maxEnabled ?? 6;
+  const maxEnabled = opts.maxEnabled ?? 5;
   const index = opts.index ?? statIndexOf(opts.data);
   const rarity = parsed.rarity;
   const unique = rarity === 'Unique';
@@ -476,9 +484,11 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
   const rare = rarity === 'Rare';
   if (weapon && props.dps) {
     const dps = props.dps, p = props.pdps ?? 0, e = props.edps ?? 0;
-    addProp('pdps', rare && p >= dps * 0.25);
-    addProp('edps', rare && e >= dps * 0.25);
-    addProp('dps', false);
+    // One DPS filter: the dominant damage type, or total DPS for a true hybrid.
+    const main = p >= dps * 0.6 ? 'pdps' : e >= dps * 0.6 ? 'edps' : 'dps';
+    addProp('pdps', rare && main === 'pdps');
+    addProp('edps', rare && main === 'edps');
+    addProp('dps', rare && main === 'dps');
     addProp('aps', false);
     addProp('crit', false);
   }
@@ -503,10 +513,13 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
     fractured: parsed.fractured ? { value: true, enabled: false } : undefined,
     props: propFilters,
   };
+  // A rare weapon or armour priced by its DPS or defence: any base of the class with that much is a comparable item.
+  if (rare && item.category && propFilters.some((p) => p.enabled)) item.baseType.enabled = false;
   if (item.category && !item.baseType.enabled) item.category.enabled = true;
 
   // ---- stat filters
   const stats: StatFilter[] = [];
+  const weight = new Map<StatFilter, number>();
   const totals = pseudoTotals(parsed);
   let n = 0;
   const allMods = [...parsed.mods, ...parsed.otherMods];
@@ -541,7 +554,7 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
       } else if (isExplicit && base) {
         f.note = 'crafting base: searched by base and item level';
       } else if (isExplicit) {
-        decideEnabled(f, tpl, mod, totals, weapon, armour, item.props);
+        weight.set(f, decideEnabled(f, tpl, mod, totals, weapon, armour, item.props));
       } else if (kind === 'implicit' || kind === 'enchant' || kind === 'rune') {
         f.note = kind === 'rune' ? 'rune: can be changed' : kind;
       }
@@ -580,40 +593,48 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
     if (tpl === '#% increased movement speed' && stats.some((p) => p.statId === 'pseudo.pseudo_increased_movement_speed')) { f.enabled = false; f.note = 'covered by total movement speed'; }
   }
 
-  // Cap: keep the best tiers when too many are on.
+  // Cap: a few strong filters find comparable items; many filters find none. Props and totals count too, and the
+  // most valuable stats win (key stats, then valuable stats by tier).
   const on = stats.filter((f) => f.enabled && f.kind !== 'pseudo');
-  const pseudoOn = stats.filter((f) => f.enabled && f.kind === 'pseudo').length;
-  const room = Math.max(1, maxEnabled - pseudoOn);
+  const fixedOn = stats.filter((f) => f.enabled && f.kind === 'pseudo').length + item.props.filter((p) => p.enabled).length;
+  const room = Math.max(1, maxEnabled - fixedOn);
   if (on.length > room) {
-    on.sort((a, b) => (a.tier ?? 3) - (b.tier ?? 3));
-    for (const f of on.slice(room)) { f.enabled = false; f.note = 'off: too many filters'; }
+    on.sort((a, b) => (weight.get(b) ?? 0) - (weight.get(a) ?? 0) || (a.tier ?? 3) - (b.tier ?? 3));
+    for (const f of on.slice(room)) { f.enabled = false; f.note = `${f.note ? `${f.note}, ` : ''}off: fewer filters find more items`; }
   }
 
   return { item, stats, summary: summarize(parsed, item, stats) };
 }
 
-function decideEnabled(f: StatFilter, tpl: string, mod: ParsedMod, totals: PseudoTotals, weapon: boolean, armour: boolean, props: PropFilter[]) {
+/** Turns the filter on when the stat drives the price; returns how much it does (0 = not at all, 3 = key stat). */
+function decideEnabled(f: StatFilter, tpl: string, mod: ParsedMod, totals: PseudoTotals, weapon: boolean, armour: boolean, props: PropFilter[]): number {
   if (totals.covered.has(tpl)) {
     f.note = RES.some((r) => r.re.test(tpl)) ? 'covered by total resistance' : 'covered by total attributes';
-    return;
+    return 0;
   }
   const propOn = (id: PropId) => props.some((p) => p.id === id && p.enabled);
-  if (weapon && (/^adds # to # (physical|fire|cold|lightning|chaos) damage$/.test(tpl) || /^#% increased physical damage$/.test(tpl) || /^#% increased attack speed$/.test(tpl)) && (propOn('pdps') || propOn('edps'))) {
+  if (weapon && (/^adds # to # (physical|fire|cold|lightning|chaos) damage$/.test(tpl) || /^#% increased physical damage$/.test(tpl) || /^#% increased attack speed$/.test(tpl)) && (propOn('pdps') || propOn('edps') || propOn('dps'))) {
     f.note = 'covered by DPS';
-    return;
+    return 0;
   }
-  if (armour && /^(#% increased|# to) (armour|evasion rating|energy shield|maximum energy shield|armour and evasion|armour and energy shield|evasion and energy shield)$/.test(tpl.replace(/ rating$/, ' rating')) && (propOn('ar') || propOn('ev') || propOn('es'))) {
+  if (armour && /^(#% increased|# to) (armour|evasion rating|energy shield|maximum energy shield|armour and evasion|armour and energy shield|evasion and energy shield|armour, evasion and energy shield)$/.test(tpl) && (propOn('ar') || propOn('ev') || propOn('es'))) {
     f.note = 'covered by defences';
-    return;
+    return 0;
   }
-  const valuable = VALUE_RE.some((re) => re.test(tpl));
-  const low = LOW_VALUE_RE.some((re) => re.test(tpl));
   const tier = mod.tier;
-  if (KEY_RE.some((re) => re.test(tpl))) { f.enabled = true; f.note = tier ? `T${tier}: key stat` : 'key stat'; return; }
-  if (low && !(tier === 1)) { f.note = 'low value'; return; }
-  if (valuable && (tier === undefined || tier <= 4)) { f.enabled = true; f.note = tier ? `T${tier}` : 'valuable stat'; return; }
-  if (tier !== undefined && tier <= 2) { f.enabled = true; f.note = `T${tier}`; return; }
-  f.note = tier ? `T${tier}: low tier` : 'minor stat';
+  if (KEY_RE.some((re) => re.test(tpl))) { f.enabled = true; f.note = tier ? `T${tier}: key stat` : 'key stat'; return 3; }
+  if (LOW_VALUE_RE.some((re) => re.test(tpl)) || (!armour && DEFENCE_FLAT_RE.test(tpl))) { f.note = 'low value'; return 0; }
+  const minor = MINOR_VALUE_RE.some((re) => re.test(tpl));
+  if (!minor && VALUE_RE.some((re) => re.test(tpl))) {
+    // Without tiers (plain Ctrl+C) a valuable stat counts as a good roll.
+    const w = tier === undefined ? 2 : tier <= 2 ? 2.5 : tier === 3 ? 2 : tier === 4 ? 1.5 : 0;
+    if (w) { f.enabled = true; f.note = tier ? `T${tier}` : 'valuable stat'; return w; }
+    f.note = `T${tier}: low tier`;
+    return 0;
+  }
+  if (minor && tier !== undefined && tier <= 2) { f.enabled = true; f.note = `T${tier}`; return 1; }
+  f.note = tier ? `T${tier}: minor stat` : 'minor stat';
+  return 0;
 }
 
 function summarize(parsed: ParsedItem, item: ItemFilters, stats: StatFilter[]): string {

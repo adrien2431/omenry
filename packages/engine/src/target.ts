@@ -29,9 +29,14 @@ export interface TargetSpec {
   ilvl?: number;
   need?: number;
   basePrice?: number;
+  /** Price of the finished item on trade (exalts), for the craft-or-buy advice. Not used by the planner. */
+  buyPrice?: number;
   name?: string;
-  mods: { match: string; maxTier?: number; side?: Side; ids?: string[] }[];
+  /** `key` (a ladder key from ladders()) picks the exact modifier; `match` is a text search used when it is missing. */
+  mods: TargetMod[];
 }
+
+export interface TargetMod { match: string; key?: string; maxTier?: number; side?: Side; ids?: string[] }
 
 export type ReqStatus =
   | 'ok'        // satisfied by a removable modifier
@@ -78,6 +83,24 @@ export function requirementFromLadder(game: Game, poolKey: string, l: LadderInfo
   return { label: `${l.label}${maxTier < of ? ` (T1-T${maxTier})` : ''}`, mods };
 }
 
+/** Ladders a target modifier accepts: its exact ladder (by key) or the best text match, plus same-text twins
+ *  (a desecrated or essence version of the same modifier also counts). */
+export function targetLadders(game: Game, poolKey: string, r: TargetMod): LadderInfo[] {
+  const all = ladders(game, poolKey);
+  const exact = r.key ? all.find((l) => l.key === r.key) : undefined;
+  if (exact) return all.filter((l) => l.side === exact.side && l.label === exact.label);
+  const ls = findLadders(game, poolKey, r.match, r.side);
+  if (!ls.length) return [];
+  // Prefer the shortest matching text (the plain mod rather than hybrids) unless several have the same length.
+  ls.sort((a, b) => a.label.length - b.label.length);
+  return ls.filter((l) => l.label.length === ls[0].label.length);
+}
+
+/** Number of normal tiers of a ladder on this item class (0 when it has none, e.g. desecrated-only modifiers). */
+export function normalTiers(game: Game, poolKey: string, l: LadderInfo): number {
+  return game.ladder(poolKey, l.key).length;
+}
+
 export function resolveTarget(game: Game, spec: TargetSpec): { target?: Target; errors: string[] } {
   const errors: string[] = [];
   const base = spec.base ? game.base(spec.base) ?? game.findBaseInName(spec.base) : undefined;
@@ -86,11 +109,8 @@ export function resolveTarget(game: Game, spec: TargetSpec): { target?: Target; 
   const reqs: Requirement[] = [];
   for (const r of spec.mods) {
     if (r.ids?.length) { reqs.push({ label: r.match, mods: r.ids.filter((id) => game.hasMod(id)) }); continue; }
-    const ls = findLadders(game, pool, r.match, r.side);
-    if (!ls.length) { errors.push(`No modifier matches "${r.match}" on ${game.pool(pool).label}.`); continue; }
-    // Prefer the shortest matching text (the plain mod rather than hybrids) unless several have the same length.
-    ls.sort((a, b) => a.label.length - b.label.length);
-    const best = ls.filter((l) => l.label.length === ls[0].label.length);
+    const best = targetLadders(game, pool, r);
+    if (!best.length) { errors.push(`No modifier matches "${r.match}" on ${game.pool(pool).label}.`); continue; }
     const req = best.map((l) => requirementFromLadder(game, pool, l, r.maxTier));
     reqs.push({ label: req[0].label, mods: [...new Set(req.flatMap((x) => x.mods))] });
   }

@@ -10,6 +10,7 @@ import { apply, actionItems, describeAction, LEGACY_OMENS, type Action, type Ome
 import { type ItemState, type Bone, clone, VEILED, isJewelPool, openSlots } from './state.ts';
 import { evaluate, type Target, type ReqStatus } from './target.ts';
 import { priceOf, type PriceTable } from './prices.ts';
+import { costStats } from './budget.ts';
 
 export interface PlanOptions {
   prices: PriceTable;
@@ -67,6 +68,8 @@ export interface Plan {
   approx: string[];
   priceEstimates: string[];
   simulate(budget: number, runs?: number): Simulation;
+  /** Sorted total costs of `runs` simulated crafts under the plan's policy (Infinity: never finished). Budget-free. */
+  costs(runs?: number): number[];
 }
 
 export interface Simulation { runs: number; mean: number; p50: number; p90: number; pWithinBudget: number; avgSteps: number }
@@ -366,7 +369,10 @@ export class Planner {
           if (d > delta) delta = d;
           V[i] = best;
         }
-        if (delta < 1e-7 * Math.max(1, X === Infinity ? V[this.startIdx] : X)) break;
+        // Tolerance on the scale of real costs: when starting over is impossible, X is a huge sentinel (1e12) and
+        // scaling by it would stop the sweeps long before the values settle.
+        const scale = X < 1e9 ? X : V[this.startIdx] < 1e9 ? V[this.startIdx] : 1;
+        if (delta < 1e-7 * Math.max(1, scale)) break;
       }
       return base + V[fresh];
     };
@@ -492,12 +498,25 @@ export class Planner {
   }
 
   simulate(budget: number, runs = 2000, seed = 7): Simulation {
+    const r = this.run(runs, seed, budget * 20 + 1e4);
+    const st = costStats(r.costs, budget);
+    return { runs, mean: st.mean, p50: st.p50, p90: st.p90, pWithinBudget: st.pWithinBudget, avgSteps: r.steps / runs };
+  }
+
+  /** Sorted costs of simulated crafts, for budget questions that come later (any budget, no re-run). */
+  costs(runs = 1500, seed = 7): number[] {
+    const v = this.V[this.startIdx];
+    return this.run(runs, seed, Math.max(2e4, 60 * (Number.isFinite(v) ? Math.min(v, 1e9) : 0))).costs;
+  }
+
+  /** Plays the optimal policy `runs` times. A run that spends more than `cap` counts as never finished. */
+  private run(runs: number, seed: number, cap: number): { costs: number[]; steps: number } {
     const rng = mulberry32(seed);
     const costs: number[] = [];
     let steps = 0;
     for (let r = 0; r < runs; r++) {
       let i = this.startIdx, c = 0, k = 0;
-      while (!this.nodes[i].done && k < 5000 && c < budget * 20 + 1e4) {
+      while (!this.nodes[i].done && k < 5000 && c < cap) {
         k++;
         const t = this.bestTrans(i);
         if (!t) { c += this.target.basePrice ?? 0; i = this.freshIdx; if (!this.nodes[i].trans.length) break; continue; }
@@ -515,13 +534,7 @@ export class Planner {
       costs.push(this.nodes[i].done ? c : Infinity);
       steps += k;
     }
-    const sorted = [...costs].sort((a, b) => a - b);
-    const finite = costs.filter(Number.isFinite);
-    return {
-      runs, mean: finite.reduce((a, x) => a + x, 0) / Math.max(1, finite.length),
-      p50: sorted[Math.floor(runs * 0.5)], p90: sorted[Math.floor(runs * 0.9)],
-      pWithinBudget: costs.filter((x) => x <= budget).length / runs, avgSteps: steps / runs,
-    };
+    return { costs: costs.sort((a, b) => a - b), steps };
   }
 
   get stateCount() { return this.nodes.length; }
@@ -557,6 +570,7 @@ export function plan(game: Game, start: ItemState, target: Target, o: PlanOption
     ranked: p.ranked(), path: p.path(), states: p.stateCount, truncated: p.truncated,
     approx: [...p.approx], priceEstimates: [...p.estimates],
     simulate: (budget, runs) => p.simulate(budget, runs),
+    costs: (runs) => p.costs(runs),
   };
 }
 

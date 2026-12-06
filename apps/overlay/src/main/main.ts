@@ -12,8 +12,9 @@ import { fetchNinjaPrices, emptyPrices, isItemText, parseItemText, GOALS, type P
 import { uIOhook, UiohookKey } from 'uiohook-napi';
 import { TradeClient } from './trade.ts';
 import { startUpdater, type Updater } from './updater.ts';
+import { getLang, pickLang, setLang, t } from '../shared/i18n.ts';
 import type { PriceCheckFilters } from '../shared/trade-types.ts';
-import { DEFAULT_CONFIG, type Analysis, type Config, type AiContext, type UpdateStatus } from '../shared/types.ts';
+import { DEFAULT_CONFIG, type Analysis, type AltView, type Config, type AiContext, type UpdateStatus } from '../shared/types.ts';
 import { ask, cancelAll, GOAL_SYSTEM, goalPrompt, parseJsonAnswer, strategySystem, strategyPrompt, type LadderBrief } from './ai.ts';
 
 const STANDALONE = process.argv.includes('--no-overlay') || process.argv.includes('--standalone');
@@ -37,6 +38,7 @@ let tray: Tray | undefined;
 let updater: Updater | undefined;
 let worker: Worker;
 let gameActive = false;
+let attached = false; // the panel asks for it on load: the attach event can come before the panel listens
 let interactive = false;
 let panelRect: { x: number; y: number; width: number; height: number } | null = null;
 let currentText = '';
@@ -64,7 +66,10 @@ function loadConfig() {
   // Older configs counted stacks (inventory); the currency picker replaced that.
   delete (config as Partial<Config> & { inventory?: unknown; useInventory?: unknown }).inventory;
   delete (config as Partial<Config> & { useInventory?: unknown }).useInventory;
+  applyLang();
 }
+/** Tray and toasts follow the panel language. */
+function applyLang() { setLang(pickLang(config.lang, app.getPreferredSystemLanguages())); }
 function saveConfig() {
   mkdirSync(USER, { recursive: true });
   writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
@@ -108,7 +113,7 @@ async function refreshPrices(force = false) {
       if (currentText) void analyze(currentText);
     }
   } catch (e) {
-    send('toast', `Prices: ${(e as Error).message} (using cached or estimated prices)`);
+    send('toast', t('Prices: {e} (using cached or estimated prices)', { e: (e as Error).message }));
   }
 }
 
@@ -144,29 +149,68 @@ async function analyze(text: string, show = false) {
     if (seq !== analyzeSeq) return;
     lastAnalysis = full;
     send('analysis', full);
+    await alternatives(text, full, seq);
+  }
+}
+
+/** Budget too low (or target out of reach): plan easier versions of the target, one per worker call so a new copy
+ *  only waits for the one in progress, and show each as it lands. */
+async function alternatives(text: string, full: Analysis, seq: number) {
+  const p = full.plan;
+  if (!p || p.done || (p.sim && p.sim.pWithinBudget >= 0.5) || (!p.sim && isFinite(p.expected))) return;
+  const alts: AltView[] = [];
+  const push = (pending: boolean) => { lastAnalysis = { ...full, plan: { ...p, alternatives: [...alts], altPending: pending } }; send('analysis', lastAnalysis); };
+  push(true);
+  for (let i = 0; ; i++) {
+    const r = await rpc<{ total: number; alt?: AltView }>({ type: 'alternative', text, config, index: i });
+    if (seq !== analyzeSeq) return;
+    if (r.alt) alts.push(r.alt);
+    const more = i + 1 < r.total;
+    push(more);
+    if (!more) return;
   }
 }
 
 // The user's own Ctrl+Alt+C puts the item text on the clipboard. The hook only listens (it never blocks or sends a
 // key); when C is released after a Ctrl+C / Ctrl+Alt+C made in the game, we read the clipboard exactly once.
+function readItemFromClipboard() {
+  const t = clipboard.readText();
+  if (isItemText(t)) void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
+}
+let injecting = false; // our own Ctrl+Alt+C (custom copy key) is on its way: the listener ignores it
 function watchCopyKey() {
   // Ctrl is tracked from its own key events: the hook's ctrlKey flag can miss it.
   const CTRL = new Set<number>([UiohookKey.Ctrl, UiohookKey.CtrlRight]);
   let ctrl = false, armed = false;
   uIOhook.on('keydown', (e) => {
+    if (injecting) return;
     if (CTRL.has(e.keycode)) ctrl = true;
     else if (e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) armed = STANDALONE || gameActive;
   });
   uIOhook.on('keyup', (e) => {
+    if (injecting) return;
     if (CTRL.has(e.keycode)) { ctrl = false; return; }
     if (e.keycode !== UiohookKey.C || !armed) return;
     armed = false;
-    setTimeout(() => {
-      const t = clipboard.readText();
-      if (isItemText(t)) void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
-    }, 60);
+    setTimeout(readItemFromClipboard, 60);
   });
   uIOhook.start();
+}
+
+// A custom copy key (Settings), like Exiled Exchange 2: each press sends the game's own Ctrl+Alt+C once, then the
+// clipboard is read once. With the default Ctrl+Alt+C nothing is ever sent: the game copies by itself.
+const MODS: Record<string, number> = { Ctrl: UiohookKey.Ctrl, Alt: UiohookKey.Alt };
+function normKey(k: string) { return k.replace(/\s+/g, '').replace(/CommandOrControl|CmdOrCtrl|Control/gi, 'Ctrl'); }
+function isNativeCopyKey(k: string) { return /^ctrl\+(alt\+)?c$|^alt\+ctrl\+c$/i.test(normKey(k)); }
+function copyFromGame(held: string[]) {
+  if (!gameActive || interactive || injecting) return;
+  injecting = true;
+  // Press only the modifiers the user is not already holding for their own key.
+  const press = ['Ctrl', 'Alt'].filter((m) => !held.includes(m)).map((m) => MODS[m]);
+  for (const k of press) uIOhook.keyToggle(k, 'down');
+  uIOhook.keyTap(UiohookKey.C);
+  for (const k of press.reverse()) uIOhook.keyToggle(k, 'up');
+  setTimeout(() => { injecting = false; readItemFromClipboard(); }, 150);
 }
 
 // ---------------- overlay window ----------------
@@ -177,21 +221,41 @@ function showPanel() {
 function setInteractive(v: boolean) {
   if (STANDALONE || v === interactive) return;
   interactive = v;
+  if (!v) hold = false;
   if (v) OverlayController.activateOverlay(); else OverlayController.focusTarget();
   send('interactive', v);
 }
 
-// Hover-to-activate (no input hook): when the cursor rests on the panel, the overlay takes the mouse.
-function trackHover() {
-  let inside = 0;
-  setInterval(() => {
-    if (STANDALONE || !win || !panelRect || interactive || !gameActive) { inside = 0; return; }
-    const c = screen.getCursorScreenPoint();
-    const b = win.getContentBounds();
-    const r = { x: b.x + panelRect.x, y: b.y + panelRect.y, w: panelRect.width, h: panelRect.height };
-    if (c.x >= r.x && c.x <= r.x + r.w && c.y >= r.y && c.y <= r.y + r.h) { if (++inside >= 3) setInteractive(true); }
-    else inside = 0;
-  }, 100);
+// The panel follows the mouse, like Exiled Exchange 2: resting on it hands it the mouse, leaving it hands the mouse
+// back to the game, so the inventory stays usable without pressing Esc. The hook only listens to mouse moves.
+const DWELL_MS = 250, LEAVE_PAD = 6;
+let hold = false; // the panel keeps the mouse while it is being dragged or a dropdown is open
+function trackMouse() {
+  if (STANDALONE) return;
+  let dwell: NodeJS.Timeout | undefined, entered = false;
+  const onPanel = (p: Electron.Point, pad = 0) => {
+    if (!win || !panelRect) return false;
+    const b = win.getContentBounds(), x = b.x + panelRect.x, y = b.y + panelRect.y;
+    return p.x >= x - pad && p.x <= x + panelRect.width + pad && p.y >= y - pad && p.y <= y + panelRect.height + pad;
+  };
+  const stopDwell = () => { clearTimeout(dwell); dwell = undefined; };
+  uIOhook.on('mousemove', (e) => {
+    if (!win || !panelRect) { stopDwell(); return; }
+    const p = screen.screenToDipPoint({ x: e.x, y: e.y });
+    if (interactive) {
+      stopDwell();
+      // Shift+Space can activate the panel with the mouse elsewhere: wait until it has been on the panel once.
+      if (onPanel(p)) entered = true;
+      else if (entered && !hold && !onPanel(p, LEAVE_PAD)) setInteractive(false);
+      return;
+    }
+    entered = false;
+    if (!gameActive || !onPanel(p)) { stopDwell(); return; }
+    dwell ??= setTimeout(() => {
+      dwell = undefined;
+      if (gameActive && !interactive && onPanel(screen.getCursorScreenPoint())) { entered = true; setInteractive(true); }
+    }, DWELL_MS);
+  });
 }
 
 function registerShortcuts() {
@@ -202,7 +266,11 @@ function registerShortcuts() {
     if (interactive) setInteractive(false);
     else { send('panel', { visible: true }); setInteractive(true); }
   });
-  if (!ok) send('toast', `The key ${config.overlayKey} is taken by another app. Change it in Settings.`);
+  if (!ok) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.overlayKey }));
+  if (!config.copyKey || isNativeCopyKey(config.copyKey)) return;
+  const copy = normKey(config.copyKey);
+  const held = copy.split('+').slice(0, -1).map((m) => (/^ctrl$/i.test(m) ? 'Ctrl' : /^alt$/i.test(m) ? 'Alt' : m));
+  if (!globalShortcut.register(copy, () => copyFromGame(held))) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.copyKey }));
 }
 
 function watchPanel(w: BrowserWindow) {
@@ -228,16 +296,17 @@ function createWindow() {
   });
   OverlayController.events.on('attach', (ev: { hasAccess?: boolean }) => {
     if (ev.hasAccess === false) {
-      dialog.showErrorBox('PoE2 window - no access', 'Path of Exile 2 runs with administrator rights.\nRestart Omenry as administrator.');
+      dialog.showErrorBox(t('PoE2 window - no access'), t('Path of Exile 2 runs with administrator rights.\nRestart Omenry as administrator.'));
     }
     // The library treats the game as focused on attach, but sends no 'focus' event for it.
     gameActive = true;
     registerShortcuts();
+    attached = true;
     send('attached', true);
   });
-  OverlayController.events.on('focus', () => { gameActive = true; if (interactive) { interactive = false; send('interactive', false); } registerShortcuts(); });
+  OverlayController.events.on('focus', () => { gameActive = true; hold = false; if (interactive) { interactive = false; send('interactive', false); } registerShortcuts(); });
   OverlayController.events.on('blur', () => { gameActive = false; if (!interactive) globalShortcut.unregisterAll(); });
-  OverlayController.events.on('detach', () => { gameActive = false; send('attached', false); });
+  OverlayController.events.on('detach', () => { gameActive = false; attached = false; send('attached', false); });
   OverlayController.attachByTitle(win, config.windowTitle, { hasTitleBarOnMac: true });
 }
 
@@ -257,18 +326,18 @@ function refreshTray() {
   if (!tray) return;
   const u = updater?.status();
   const update: Electron.MenuItemConstructorOptions[] = !u || u.status === 'disabled' ? []
-    : u.status === 'ready' ? [{ label: `Restart to update to ${u.next}`, click: () => updater?.install() }]
-    : u.status === 'downloading' ? [{ label: `Downloading ${u.next}…`, enabled: false }]
-    : [{ label: 'Check for updates', click: () => void updater?.check().then(announce) }];
+    : u.status === 'ready' ? [{ label: t('Restart to update to {v}', { v: u.next ?? '' }), click: () => updater?.install() }]
+    : u.status === 'downloading' ? [{ label: t('Downloading {v}…', { v: u.next ?? '' }), enabled: false }]
+    : [{ label: t('Check for updates'), click: () => void updater?.check().then(announce) }];
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Omenry ${app.getVersion()}`, enabled: false },
     { type: 'separator' },
-    { label: 'Show panel', click: () => { send('panel', { visible: true }); setInteractive(true); } },
-    { label: 'Refresh prices', click: () => void refreshPrices(true) },
-    { label: 'Open settings folder', click: () => shell.openPath(USER) },
+    { label: t('Show panel'), click: () => { send('panel', { visible: true }); setInteractive(true); } },
+    { label: t('Refresh prices'), click: () => void refreshPrices(true) },
+    { label: t('Open settings folder'), click: () => shell.openPath(USER) },
     ...update,
     { type: 'separator' },
-    { label: 'Quit', role: 'quit' },
+    { label: t('Quit'), role: 'quit' },
   ]));
 }
 
@@ -280,7 +349,7 @@ function startUpdates() {
     onChange: (s) => {
       send('update', s);
       if (s.status !== lastStatus) refreshTray();
-      if (s.status === 'ready' && lastStatus !== 'ready') send('toast', `Version ${s.next} is ready. It installs when you quit, or restart now from the tray or Settings.`);
+      if (s.status === 'ready' && lastStatus !== 'ready') send('toast', t('Version {v} is ready. It installs when you quit, or restart now from the tray or Settings.', { v: s.next ?? '' }));
       lastStatus = s.status;
     },
   });
@@ -288,8 +357,8 @@ function startUpdates() {
 
 /** Feedback for a check the user asked for. */
 function announce(s: UpdateStatus) {
-  if (s.status === 'latest') send('toast', `You have the latest version (${s.current}).`);
-  else if (s.status === 'error') send('toast', `Update check failed: ${s.error}`);
+  if (s.status === 'latest') send('toast', t('You have the latest version ({v}).', { v: s.current }));
+  else if (s.status === 'error') send('toast', t('Update check failed: {e}', { e: s.error ?? '' }));
 }
 
 // ---------------- IPC ----------------
@@ -297,17 +366,18 @@ function ipc() {
   ipcMain.handle('get-state', () => ({
     config, analysis: lastAnalysis, mode: STANDALONE ? 'standalone' : 'overlay', goals: GOALS.map((g) => ({ id: g.id, label: g.label, unit: g.unit, description: g.description })),
     prices: { league: prices.league, updated: prices.updated, divineInEx: prices.divineInEx, count: Object.keys(prices.ex).length },
-    interactive, icons: loadIcons(), update: updater?.status(),
+    interactive, attached, icons: loadIcons(), update: updater?.status(),
   }));
   ipcMain.handle('update-check', async () => { const s = await updater?.check(); if (s) announce(s); return s; });
   ipcMain.on('update-install', () => updater?.install());
   ipcMain.handle('catalog', () => rpc({ type: 'catalog' }));
   ipcMain.handle('set-config', async (_e, patch: Partial<Config>) => {
     const leagueChanged = patch.league !== undefined && patch.league !== config.league;
-    const keyChanged = patch.overlayKey !== undefined && patch.overlayKey !== config.overlayKey;
+    const keyChanged = (patch.overlayKey !== undefined && patch.overlayKey !== config.overlayKey) || (patch.copyKey !== undefined && patch.copyKey !== config.copyKey);
     config = { ...config, ...patch };
     saveConfig();
     if (keyChanged && gameActive) registerShortcuts();
+    if (patch.lang !== undefined) { applyLang(); refreshTray(); }
     if (leagueChanged) void refreshPrices(true);
     if (currentText) void analyze(currentText);
     return config;
@@ -320,6 +390,7 @@ function ipc() {
   ipcMain.handle('price-check', (_e, filters: PriceCheckFilters, fresh?: boolean) => priceCheck(filters, fresh));
   ipcMain.on('focus-game', () => setInteractive(false));
   ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });
+  ipcMain.on('panel-hold', (_e, v: boolean) => { hold = v === true; });
   // Only known PoE sites: the panel can never make the app open an arbitrary URL.
   ipcMain.on('open-external', (_e, url: string) => { if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/omenry)/.test(url)) void shell.openExternal(url); });
   ipcMain.handle('ai-goal', async (_e, wish: string) => aiGoal(wish));
@@ -333,6 +404,8 @@ function loadIcons() {
   return icons;
 }
 
+/** The AI answers in the panel language. */
+const aiLangNote = (fr: string) => (getLang() === 'fr' ? `\n\n${fr}` : '');
 const aiOpts = () => ({ claudePath: config.claudePath || undefined, model: config.aiModel, workDir: join(USER, 'ai') });
 
 async function aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }> {
@@ -340,8 +413,8 @@ async function aiGoal(wish: string): Promise<{ note: string; kind: string; error
   const ladders = await rpc<LadderBrief[]>({ type: 'ladders', text: currentText });
   const it = lastAnalysis?.item;
   const item = it && { class: it.itemClass, base: it.base, itemLevel: it.ilvl, rarity: it.rarity, mods: it.mods.map((m) => `${m.side}: ${m.label}${m.tier ? ` (T${m.tier})` : ''}`) };
-  send('ai-status', 'Thinking…');
-  const text = await ask(goalPrompt(wish, item, ladders), GOAL_SYSTEM, aiOpts(), { onStatus: (s) => send('ai-status', s) });
+  send('ai-status', t('Thinking…'));
+  const text = await ask(goalPrompt(wish, item, ladders) + aiLangNote('Write "note" and the goal label in French. Keep "match" words in English, as in the ladder labels.'), GOAL_SYSTEM, aiOpts(), { onStatus: (s) => send('ai-status', s) });
   const j = parseJsonAnswer(text);
   if (j.mode === 'improve') {
     if (j.preset && GOALS.some((g) => g.id === j.preset)) { config.goalId = j.preset; config.target = undefined; }
@@ -377,7 +450,7 @@ async function aiExplain(question: string): Promise<string> {
     advice: a.advice && { ...a.advice, options: a.advice.options.slice(0, 10) },
     plan: a.plan, currencies: config.allowed,
   };
-  return ask(strategyPrompt(question, ctx), strategySystem(recipes), aiOpts(), {
+  return ask(strategyPrompt(question, ctx) + aiLangNote('Answer in French. Keep item, modifier and currency names in English, as the game shows them.'), strategySystem(recipes), aiOpts(), {
     onDelta: (t) => send('ai-delta', t), onStatus: (s) => send('ai-status', s),
   });
 }
@@ -392,7 +465,7 @@ app.whenReady().then(async () => {
   if (!STANDALONE) createTray();
   startUpdates();
   watchCopyKey();
-  trackHover();
+  trackMouse();
   void refreshPrices();
   setInterval(() => void refreshPrices(), 30 * 60_000);
 });

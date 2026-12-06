@@ -8,9 +8,12 @@ not in a public issue. You will get an answer within a week.
 
 ## What the app does, and does not do
 
-- It reads the clipboard **once per Ctrl+Alt+C (or Ctrl+C) that you press in the game**, through a passive keyboard
-  listener that never blocks or sends keys. It never reads game memory, game files or the screen, and never sends
-  input to the game.
+- It reads the clipboard **once per copy key that you press in the game**. With the default Ctrl+Alt+C (or Ctrl+C) the
+  game copies the item by itself and a passive keyboard listener only notices the key. With a custom copy key set in
+  Settings, each press of that key makes the app press Ctrl+Alt+C once in the game, as Exiled Exchange 2 does: one
+  key press of yours, one action. It never clicks in the game, and never reads game memory, game files or the screen.
+- A passive mouse listener (it never moves or clicks) gives the panel the mouse while you rest on it and gives it back
+  to the game when you move off it.
 - Network: [poe.ninja](https://poe.ninja) (prices), the official
   [trade site](https://www.pathofexile.com/trade2) (price checks, read only, within its rate limits) and GitHub
   Releases of this repository (updates). No account, no login, no POESESSID, no telemetry.
