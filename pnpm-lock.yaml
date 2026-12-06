@@ -12,7 +12,7 @@ importers:
     dependencies:
       electron-overlay-window:
         specifier: 5.0.1
-        version: 5.0.1(electron@40.10.6)
+        version: 5.0.1(electron@42.11.16)
       electron-updater:
         specifier: ^6.8.11
         version: 6.8.11
@@ -27,8 +27,8 @@ importers:
         specifier: ^22.10.0
         version: 22.20.7
       electron:
-        specifier: 40.10.6
-        version: 40.10.6
+        specifier: 42.11.16
+        version: 42.11.16
       electron-builder:
         specifier: ^26.18.0
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)
@@ -1081,8 +1081,8 @@ packages:
     resolution: {integrity: sha512-bO3y10YikuUwUuDUQRM4KfwNkKhnpVO7IPdbsrejwN9/AABJzzTQ4GeHwyzNSrVO+tEH3/Np255a3sVZpZDjvg==}
     engines: {node: '>=8.0.0'}
 
-  electron@40.10.6:
-    resolution: {integrity: sha512-TGjlkOU9Lg6K4KjDbsErywCWCIDaNgLh0q+xj0nlpRoQhevI7VBIxBTtJI/V30lypyLAaXMpnP9O9jui1/qRFw==}
+  electron@42.11.16:
+    resolution: {integrity: sha512-CHCEsZbWm9zspEnYsro+g8FFllh0e82A1Jtofi/XqPs/XqlrpDPdLP0OhzfhG/IkxNXQ8iHEoYms+wVepZNzZA==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -2774,9 +2774,9 @@ snapshots:
       - electron-builder-squirrel-windows
       - supports-color
 
-  electron-overlay-window@5.0.1(electron@40.10.6):
+  electron-overlay-window@5.0.1(electron@42.11.16):
     dependencies:
-      electron: 40.10.6
+      electron: 42.11.16
       node-gyp-build: 4.8.4
       throttle-debounce: 5.0.2
 
@@ -2819,7 +2819,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  electron@40.10.6:
+  electron@42.11.16:
     dependencies:
       '@electron-internal/extract-zip': 1.0.11
       '@electron/get': 5.1.0
