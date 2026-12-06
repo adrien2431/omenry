@@ -1,6 +1,7 @@
-// The panel: shows what to click next for the copied item, with odds, a target planner, currency and the AI coach.
+// The panel: the copied item at a glance (tier, price, DPS), then two columns: what to click next (craft) and what it
+// sells for (price check). Odds, the target planner, the AI coach and settings sit under the craft column.
 import type { Analysis, CatalogView, Config, OptionView, PlanView, SpendView, UpdateStatus } from '../shared/types.ts';
-import type { PriceCheckFilters, PriceCheckResult, StatFilter, PropFilter, RangeToggle } from '../shared/trade-types.ts';
+import type { PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } from '../shared/trade-types.ts';
 import { getLang, LANGS, pickLang, setLang, t, tr } from '../shared/i18n.ts';
 
 interface Api {
@@ -13,6 +14,7 @@ interface Api {
   priceFilters(): Promise<PriceCheckFilters | null>;
   priceCheck(f: PriceCheckFilters, fresh?: boolean): Promise<PriceCheckResult>;
   ladders(): Promise<LadderInfo[]>;
+  findAlternatives(): Promise<void>;
   aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }>;
   aiExplain(q: string): Promise<string>;
   aiCancel(): void;
@@ -44,7 +46,7 @@ interface DraftMod { key?: string; match: string; side: string; maxTier: number;
 const api = (window as unknown as { api: Api }).api;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-type Tab = 'options' | 'price' | 'odds' | 'target' | 'ai' | 'settings';
+type Tab = 'options' | 'target' | 'ai' | 'settings';
 const S = {
   mode: 'overlay' as 'overlay' | 'standalone',
   cfg: undefined as unknown as Config,
@@ -65,9 +67,12 @@ const S = {
   spend: undefined as SpendView | undefined,
   spending: false,
   ai: { out: '', status: '', busy: false, note: '', wish: '', q: '' },
-  oddsFilter: '',
+  /** Target picker: side shown (all, prefix, suffix) and order (A-Z or most likely first). */
+  pick: { side: '' as '' | 'prefix' | 'suffix', sort: 'az' as 'az' | 'odds' },
+  /** Target tab: the optional prices section is open. */
+  tPrices: false,
   allMoves: false,
-  price: { filters: undefined as PriceCheckFilters | undefined, result: undefined as PriceCheckResult | undefined, busy: false, error: '', dirty: false },
+  price: { filters: undefined as PriceCheckFilters | undefined, result: undefined as PriceCheckResult | undefined, busy: false, error: '', dirty: false, listings: false, more: false },
   icons: {} as Record<string, string>,
   catalog: undefined as CatalogView | undefined,
   picker: { open: false, filter: '' },
@@ -127,13 +132,28 @@ const missingOf = (items: string[]) => (Array.isArray(S.cfg.allowed) ? new Set(i
 function render() {
   document.body.classList.toggle('standalone', S.mode === 'standalone');
   $('panel').classList.toggle('passive', S.mode === 'overlay' && !S.interactive);
+  $('panel').classList.toggle('has-item', hasItem());
   renderHead();
+  renderCards();
   renderGoals();
   renderBody();
   renderTabs();
   renderTab();
+  renderPrice();
   renderFoot();
   reportRect();
+}
+const hasItem = () => !!S.a?.ok && !!S.a.item;
+
+/** Re-renders a part of the panel, keeping the focused field (by its data-fk, else its placeholder) and its caret. */
+function keepFocus(root: HTMLElement, draw: () => void) {
+  const act = document.activeElement as HTMLInputElement | null;
+  const fk = act && root.contains(act) ? act.dataset.fk ?? (act.placeholder ? `ph:${act.placeholder}` : '') : '';
+  const pos = act?.selectionStart;
+  draw();
+  if (!fk) return;
+  const el = fk.startsWith('ph:') ? root.querySelector<HTMLInputElement>(`[placeholder="${CSS.escape(fk.slice(3))}"]`) : root.querySelector<HTMLInputElement>(`[data-fk="${CSS.escape(fk)}"]`);
+  if (el) { el.focus(); if (pos != null) try { el.setSelectionRange(pos, pos); } catch { /* number fields */ } }
 }
 
 function renderHead() {
@@ -143,15 +163,79 @@ function renderHead() {
   $('item-sub').textContent = it
     ? `${it.name && it.name !== it.base ? `${it.base} · ` : ''}${t('item level {n}', { n: it.ilvl })}${it.quality ? ` · ${t('quality {n}%', { n: it.quality })}` : ''}${it.corrupted ? ` · ${t('corrupted')}` : ''}`
     : t('Hover an item in game and press {k}', { k: copyKey() });
-  const g = S.a?.grade, gEl = $('grade');
-  gEl.hidden = !g;
-  if (g) { gEl.className = `grade g-${g.tier}`; gEl.textContent = g.tier; gEl.title = t('Grade {g}: {v}', { g: g.tier, v: tr(g.verdict) }); }
   const n = S.cfg.allowed?.length;
   fill($('btn-cur'), icon('Exalted Orb', 16), h('span', {}, n == null ? t('Currency') : t('{n} currencies', { n })));
   $('btn-cur').title = t('My crafting currency');
   $('btn-close').title = S.mode === 'overlay' ? t('Hide ({k} shows it again)', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Close');
 }
 const copyKey = () => S.cfg.copyKey || 'Ctrl+Alt+C';
+
+// ---------- at a glance: tier, price, DPS, target ----------
+const TIER_TEXT: Record<string, string> = { S: 'Top item', A: 'Strong item', B: 'Decent item', C: 'Weak item' };
+/** What to do with the item, from the grade verdict: glyph, word, hint, colour. */
+const VERDICT_CARD: Record<string, [string, string, string, string]> = {
+  'Valuable: price check it': ['★', 'Valuable', 'price check it', 'top'],
+  'Unique: price check it': ['★', 'Unique', 'price check it', 'top'],
+  'Good to use or sell': ['✓', 'Good', 'use or sell', 'good'],
+  'Good crafting base': ['⚒', 'Craft it', 'good base', 'craft'],
+  'Usable while leveling': ['↑', 'Leveling', 'usable while leveling', 'ok'],
+  'Usable: sell cheap or use it': ['~', 'Usable', 'sell cheap or use it', 'ok'],
+  'Vendor it': ['✕', 'Weak', 'vendor it', 'weak'],
+};
+function renderCards() {
+  const el = $('cards'), a = S.a;
+  if (!a?.ok || !a.item) { el.hidden = true; el.replaceChildren(); return; }
+  el.hidden = false;
+  const card = (cls: string, k: string, v: Kids, s: Kids, title = '', onclick?: () => void) =>
+    h('div', { class: `kcard ${cls} ${onclick ? 'click' : ''}`, title, onclick }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), h('div', { class: 's' }, s));
+  const g = a.grade;
+  const kids: HTMLElement[] = [];
+  if (g) {
+    kids.push(card(`tier g-${g.tier}`, t('Tier'), h('span', { class: 'grade-l' }, g.tier),
+      [h('b', {}, pctS(String(Math.round(g.score * 100)))), t(' of perfect')],
+      [`${t(TIER_TEXT[g.tier])} · ${tr(g.verdict)}`, [g.goal.label, ...g.reasons].map(tr).join(' · '),
+        g.levelScore > g.score + 0.1 ? t('{p} for its level', { p: pctS(String(Math.round(g.levelScore * 100))) }) : ''].filter(Boolean).join('\n')));
+  }
+  const vc = g && VERDICT_CARD[g.verdict];
+  if (g) {
+    kids.push(vc
+      ? card(`verdict v-${vc[3]}`, t('Verdict'), [h('span', { class: 'vglyph' }, vc[0]), t(vc[1])], t(vc[2]), tr(g.verdict))
+      : card('verdict', t('Verdict'), tr(g.verdict), '', tr(g.verdict)));
+  }
+  kids.push(priceCard());
+  if (a.dps) {
+    const worth = a.score != null && Math.abs(a.score - a.dps.total) > a.dps.total * 0.02;
+    kids.push(card('dps', 'DPS', num(a.dps.total), `${a.dps.ele >= 1 ? `${num(a.dps.phys)} + ${num(a.dps.ele)} · ` : ''}${a.dps.aps.toFixed(2)} APS`,
+      [t('{p} phys + {e} ele · {a} APS', { p: num(a.dps.phys), e: num(a.dps.ele), a: a.dps.aps.toFixed(2) }),
+        worth ? `${t('· worth {n}', { n: num(a.score!) })}: ${t('DPS plus skill levels and attack bonuses, in DPS equivalents. Gains below use this.')}` : ''].filter(Boolean).join('\n')));
+  } else if (a.score != null) {
+    kids.push(card('score', tr(a.goal?.label ?? ''), num(a.score), a.goal?.unit ?? '', tr(a.goal?.description ?? '')));
+  }
+  const pl = S.cfg.target ? a.plan : undefined;
+  if (pl && (pl.done || isFinite(pl.expected))) {
+    const need = pl.need ?? pl.status.length;
+    const on = pl.status.filter((x) => x.status === 'ok' || x.status === 'locked').length;
+    kids.push(card(`target ${pl.done ? 'done' : ''}`, t('Target'), pl.done ? '✓' : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
+      pl.done ? '' : t('Expected cost to finish from this item, playing the plan.'), () => { S.tab = 'target'; void loadLadders(); render(); }));
+  }
+  fill(el, kids);
+}
+
+const VERDICT_WORD: Record<string, string> = { trash: 'Nothing listed', vendor: 'Vendor', sell: 'Sell', valuable: 'Valuable' };
+/** The price at a glance: what to list it at, and what it is worth. */
+function priceCard() {
+  const p = S.price, r = p.result;
+  const card = (cls: string, v: Kids, s: Kids, title = '') => h('div', { class: `kcard price ${cls}`, title }, h('div', { class: 'k' }, t('Price')), h('div', { class: 'v' }, v), h('div', { class: 's' }, s));
+  if (p.busy) return card('busy', h('span', { class: 'spin lg' }), t('Checking…'));
+  if (p.error) return card('err', '—', h('span', { class: 'bad' }, t('Error')), tr(p.error));
+  if (!r) return card('none', h('button', { class: 'btn primary sm', onclick: () => void runPrice() }, t('Check')), t('trade site'));
+  const e = r.estimate;
+  const range = e ? (e.low === e.high ? exMoney(e.low, 13) : h('span', { class: 'money-range' }, exMoney(e.low, 13), '–', exMoney(e.high, 13))) : null;
+  const v = r.verdict.listAt ? money(r.verdict.listAt.amount, r.verdict.listAt.currency, 22) : e ? exMoney(e.median, 22) : '—';
+  return card(`p-${r.verdict.kind} ${r.verdict.loosen ? 'loosen' : ''}`, v,
+    r.verdict.loosen ? h('span', { class: 'warn' }, t('{n} listed', { n: r.total.toLocaleString(loc()) })) : range ?? t(VERDICT_WORD[r.verdict.kind] ?? 'Price'),
+    tr(r.verdict.text));
+}
 
 function renderGoals() {
   const cur = S.cfg.target ? 'target' : S.cfg.goalId;
@@ -184,55 +268,32 @@ function renderBody() {
   const kids: HTMLElement[] = [];
   const banner = currencyBanner();
   if (banner) kids.push(banner);
-  const v = verdictStrip(a);
-  if (v) kids.push(v);
   if (S.cfg.target) kids.push(planCard(a.plan, a.planPending));
-  else kids.push(adviceCard(a));
+  else { const c = adviceCard(a); if (c) kids.push(c); }
   kids.push(modsCard(a));
   if (a.warnings.length) kids.push(h('div', { class: 'hint' }, a.warnings.slice(0, 3).map(tr).join(' · ')));
   fill(body, kids);
 }
 
-/** Keep or sell: the grade of the item, and the price check result when there is one. */
-function verdictStrip(a: Analysis) {
-  const g = a.grade;
-  if (!g) return null;
-  const tierText: Record<string, string> = { S: 'Top item', A: 'Strong item', B: 'Decent item', C: 'Weak item' };
-  return h('div', { class: `verdict ${g.tier === 'C' ? 'trash' : g.tier === 'S' ? 'valuable' : ''}` },
-    h('div', { class: 'v-main' },
-      h('div', { class: 'v-title' }, `${t(tierText[g.tier])} · ${tr(S.price.result?.verdict.text ?? g.verdict)}`),
-      h('div', { class: 'v-why' }, [g.goal.label, ...g.reasons].map(tr).join(' · ')),
-      priceLine()),
-    h('div', { class: 'sub', style: 'text-align:right;white-space:nowrap', title: t('Compared with a perfect item of this base (item level 82)') },
-      h('b', {}, pctS(String(Math.round(g.score * 100)))), t(' of perfect'), g.levelScore > g.score + 0.1 ? h('div', {}, t('{p} for its level', { p: pctS(String(Math.round(g.levelScore * 100))) })) : null));
-}
-
 function adviceCard(a: Analysis) {
   const adv = a.advice, unit = a.goal?.unit ?? 'pts';
-  // Weapons show the tooltip DPS; the goal score adds skill levels and attack bonuses on top.
-  const worth = a.dps && a.score != null && Math.abs(a.score - a.dps.total) > a.dps.total * 0.02;
-  const score = h('div', { class: 'score' },
-    h('span', { class: 'muted' }, a.dps ? 'DPS' : tr(a.goal?.label ?? '')),
-    h('b', {}, a.dps ? num(a.dps.total) : a.score != null ? num(a.score) : '—'), a.dps ? null : h('span', { class: 'muted' }, unit),
-    a.dps ? h('span', { class: 'faint' }, t('{p} phys + {e} ele · {a} APS', { p: num(a.dps.phys), e: num(a.dps.ele), a: a.dps.aps.toFixed(2) })) : null,
-    worth ? h('span', { class: 'faint', title: t('DPS plus skill levels and attack bonuses, in DPS equivalents. Gains below use this.') }, t('· worth {n}', { n: num(a.score!) })) : null);
-  if (!adv) return h('div', { class: 'card next' }, score);
+  if (!adv) return null;
   const d = adv.doNow, w = adv.waitFor;
   return h('div', { class: 'card next' },
-    score,
-    h('div', { class: 'card-k', style: 'margin-top:8px' }, t('Next move')),
-    d ? [
-      h('div', { class: 'move' }, icons(d.items, 36), h('div', { class: 'big' }, tr(d.label))),
-      h('div', { class: 'line' },
-        h('span', { class: d.gain > 0 ? 'good' : 'bad' }, `${sign(d.gain)} ${unit}`), t(' on average · '),
-        h('span', { class: 'good' }, t('{p} better', { p: pct(d.pBetter) })), ' · ',
-        h('span', { class: d.pWorse > 0 ? 'bad' : 'muted' }, t('{p} worse', { p: pct(d.pWorse) }))),
-      h('div', { class: 'sub' }, `${t('Costs {c} · best case: {b}', { c: ex(d.cost, d.costEstimate), b: tr(d.best) })}${d.pWorse > 0 ? t(' · worst case: {w}', { w: tr(d.worst) }) : ''}`),
-    ] : h('div', { class: 'big' }, tr(adv.verdict)),
-    w ? h('div', { class: 'wait' },
-      h('div', { class: 'card-k' }, t('Worth waiting for')),
-      h('div', { class: 'move' }, icons(w.missing, 32), h('div', { class: 'big' }, t('Get {x}', { x: w.missing.join(' + ') }))),
-      h('div', { class: 'sub' }, t('Then {l}: {g} {u} on average ({p} better) for {c}.', { l: tr(w.label), g: sign(w.gain), u: unit, p: pct(w.pBetter), c: ex(w.cost, w.costEstimate) }))) : null,
+    h('div', { class: 'card-k' }, t('Next move')),
+    d ? h('div', { class: 'move', title: `${t('Costs {c} · best case: {b}', { c: ex(d.cost, d.costEstimate), b: tr(d.best) })}${d.pWorse > 0 ? t(' · worst case: {w}', { w: tr(d.worst) }) : ''}` },
+      icons(d.items, 38),
+      h('div', { class: 'move-main' },
+        h('div', { class: 'big' }, tr(d.label)),
+        h('div', { class: 'pills' },
+          h('span', { class: `pill ${d.gain > 0 ? 'good' : 'bad'}`, title: t(' on average · ').replace(/[\s·]+$/, '') }, `${sign(d.gain)} ${unit}`),
+          h('span', { class: 'pill good', title: t('{p} better', { p: pct(d.pBetter) }) }, '▲ ', pct(d.pBetter)),
+          h('span', { class: `pill ${d.pWorse > 0 ? 'bad' : 'dim'}`, title: t('{p} worse', { p: pct(d.pWorse) }) }, '▼ ', pct(d.pWorse)),
+          h('span', { class: 'pill dim' }, ex(d.cost, d.costEstimate)))))
+      : h('div', { class: 'big' }, tr(adv.verdict)),
+    w ? h('div', { class: 'wait move sm', title: t('Then {l}: {g} {u} on average ({p} better) for {c}.', { l: tr(w.label), g: sign(w.gain), u: unit, p: pct(w.pBetter), c: ex(w.cost, w.costEstimate) }) },
+      h('span', { class: 'wait-k' }, t('Worth waiting for')), icons(w.missing, 22), h('span', { class: 'wait-l' }, w.missing.join(' + ')),
+      h('span', { class: 'pill good' }, `${sign(w.gain)} ${unit}`)) : null,
     qualityLine(a));
 }
 
@@ -240,30 +301,37 @@ function adviceCard(a: Analysis) {
 function qualityLine(a: Analysis) {
   const q = a.qualityTip;
   if (!q) return null;
-  return h('div', { class: 'wait' },
-    h('div', { class: 'move' }, icons(Array(Math.min(q.uses, 1)).fill(q.currency), 28),
-      h('div', {}, h('span', { class: 'big' }, `${q.uses} × ${q.currency}`), h('div', { class: 'sub' }, t('Quality to {q}%: ', { q: q.to }), h('span', { class: 'good' }, `${sign(q.gain)} ${a.goal?.unit ?? ''}`), t(', guaranteed and cheap.')))));
+  return h('div', { class: 'wait move sm', title: `${t('Quality to {q}%: ', { q: q.to })}${sign(q.gain)} ${a.goal?.unit ?? ''}${t(', guaranteed and cheap.')}` },
+    h('span', { class: 'wait-k' }, t('Quality to {q}%: ', { q: q.to }).replace(/[\s:]+$/, '')), icons([q.currency], 22), h('span', { class: 'wait-l' }, `${q.uses} × ${q.currency}`),
+    h('span', { class: 'pill good' }, `${sign(q.gain)} ${a.goal?.unit ?? ''}`));
 }
 
-function planCard(p: PlanView | undefined, pending?: boolean) {
-  if (!p) return h('div', { class: 'card next' }, h('div', { class: 'card-k' }, t('Target plan')), h('div', { class: 'line' }, pending ? h('span', {}, h('span', { class: 'spin' }), t(' Planning the cheapest route…')) : t('No plan yet.')));
+function planCard(p: PlanView | undefined, pending?: boolean, embedded = false) {
+  const wrap = (...k: Kids[]) => h('div', { class: embedded ? 'tplan' : 'card next' }, ...k);
+  if (!p) return wrap(embedded ? null : h('div', { class: 'card-k' }, t('Target plan')), h('div', { class: 'line' }, pending ? h('span', {}, h('span', { class: 'spin' }), t(' Planning the cheapest route…')) : t('No plan yet.')));
   const updating = pending ? h('div', { class: 'sub' }, h('span', { class: 'spin' }), t(' Updating…')) : null;
-  if (p.errors.length && !isFinite(p.expected)) return h('div', { class: 'card next' }, h('div', { class: 'notice' }, p.errors.map(tr).join(' ')), altBlock(p), updating);
-  if (p.done) return h('div', { class: 'card next' }, h('div', { class: 'big good' }, t('Done: this item meets "{n}".', { n: tr(p.name) })));
+  if (p.errors.length && !isFinite(p.expected)) return wrap(h('div', { class: 'notice' }, p.errors.map(tr).join(' ')), altBlock(p), updating);
+  if (p.done) return wrap(h('div', { class: 'big good' }, t('Done: this item meets "{n}".', { n: tr(p.name) })));
   const best = p.ranked[0];
   const n = p.status.length, need = p.need ?? n;
-  return h('div', { class: 'card next' },
-    h('div', { class: 'card-k' }, t('Target: {n}', { n: tr(p.name) })),
-    h('div', { class: 'mods', style: 'margin:2px 0 6px' }, p.status.map((s) => {
+  return wrap(
+    embedded ? null : h('div', { class: 'card-k' }, t('Target: {n}', { n: tr(p.name) })),
+    embedded ? null : h('div', { class: 'mods', style: 'margin:2px 0 6px' }, p.status.map((s) => {
       const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
       return h('div', { class: 'mod', title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' }, h('span', { class: ok ? 'good' : blocked ? 'bad' : 'faint' }, ok ? '✓' : blocked ? '✕' : '·'),
         h('span', { class: 'txt', style: ok ? '' : 'color:var(--muted)' }, s.label), h('span'));
     }), need < n ? h('div', { class: 'sub' }, t('Any {k} of these {n}.', { k: need, n })) : null),
-    budgetBlock(p),
+    costBlock(p),
     best ? [
-      h('div', { class: 'card-k', style: 'margin-top:8px' }, t('Next move')),
-      h('div', { class: 'move' }, best.items.length ? icons(best.items, 36) : null, h('div', { class: 'big' }, p.restart ? t('Start over on a fresh {b}', { b: S.a?.item?.base ?? t('base') }) : tr(best.label))),
-      p.restart ? null : h('div', { class: 'line' }, t('Finishes it now: {d} · gets closer: {g} · loses progress: ', { d: oneIn(best.pDone), g: pct(best.pGain) }), h('span', { class: best.pLoss > 0 ? 'bad' : 'muted' }, pct(best.pLoss))),
+      h('div', { class: 'card-k', style: 'margin-top:10px' }, t('Next move')),
+      h('div', { class: 'move' }, best.items.length ? icons(best.items, 36) : null,
+        h('div', { class: 'move-main' },
+          h('div', { class: 'big' }, p.restart ? t('Start over on a fresh {b}', { b: S.a?.item?.base ?? t('base') }) : tr(best.label)),
+          p.restart ? null : h('div', { class: 'pills' },
+            h('span', { class: 'pill good', title: t('Finishes the target with this one use') }, '✓ ', oneIn(best.pDone)),
+            h('span', { class: 'pill good', title: t('Gets closer to the target') }, '▲ ', pct(best.pGain)),
+            h('span', { class: `pill ${best.pLoss > 0 ? 'bad' : 'dim'}`, title: t('Loses progress') }, '▼ ', pct(best.pLoss)),
+            h('span', { class: 'pill dim', title: t('Costs {c} per use', { c: ex(best.cost, best.costEstimate) }) }, ex(best.cost, best.costEstimate))))),
       p.path.length > 1 ? h('div', { class: 'sub' }, t('If it works, then: {s}', { s: `${p.path.slice(1, 4).map((s) => tr(s.action)).join(' → ')}${p.path.length > 4 ? ' …' : ''}` })) : null,
     ] : h('div', { class: 'line' }, t('No action helps from here.')),
     keepLine(p), buyLine(p), altBlock(p), updating);
@@ -274,35 +342,19 @@ const STATUS_TEXT: Record<string, string> = {
   blocked: 'Cannot roll here: item level too low, or a fractured modifier is in the way',
 };
 
-// ---------- budget ----------
-const budgetUnit = () => S.cfg.budgetUnit ?? 'ex';
+// ---------- target costs ----------
 const divEx = () => S.prices?.divineInEx || 500;
-const budgetEx = () => (budgetUnit() === 'div' ? S.cfg.budget * divEx() : S.cfg.budget);
-/** Exalts as a budget in the chosen unit, rounded up to a round number (437 -> 440, 1.23 div -> 1.3). */
-function budgetFor(exv: number, unit = budgetUnit()) {
-  const v = unit === 'div' ? exv / divEx() : exv;
-  const step = Math.max(unit === 'div' ? 0.1 : 1, 10 ** (Math.floor(Math.log10(Math.max(v, 1e-9))) - 1));
-  return Math.round(Math.ceil(v / step - 1e-9) * step * 10) / 10;
-}
-const chanceCls = (p: number) => (p >= 0.8 ? 'good' : p >= 0.5 ? 'warn' : 'bad');
-const chanceWord = (p: number) => t(p >= 0.9 ? 'Very likely within budget' : p >= 0.6 ? 'Likely within budget' : p >= 0.3 ? 'Risky with this budget' : 'Budget too low');
+/** Unit the buy price is typed in. */
+const priceUnit = () => S.cfg.budgetUnit ?? 'ex';
 
-/** Can I make it with my budget: the chance, then average, typical and unlucky costs. */
-function budgetBlock(p: PlanView) {
+/** What finishing the target costs from this item: average, typical and unlucky. */
+function costBlock(p: PlanView) {
   const s = p.sim;
-  if (!s) return null;
-  const tile = (v: string, label: string, title: string, cls = '') => h('div', { class: 'tstat', title }, h('b', { class: cls }, v), h('span', {}, label));
-  const short = s.p90 > s.budget && isFinite(s.p90);
-  return h('div', { class: 'tbudget' },
-    h('div', { class: `tverdict ${chanceCls(s.pWithinBudget)}` }, t('{w}: {p} chance to finish with {b}.', { w: chanceWord(s.pWithinBudget), p: pct(s.pWithinBudget), b: ex(s.budget) })),
-    h('div', { class: 'tstats' },
-      tile(ex(p.expected), t('average'), t('Expected cost to finish from this item, playing the plan.')),
-      tile(ex(s.p50), t('typical'), t('Half the crafts cost less than this.')),
-      tile(ex(s.p90), t('unlucky'), t(isFinite(s.p90) ? '9 crafts in 10 cost less than this.' : 'More than 1 craft in 10 never finished in the simulation.'))),
-    short ? h('div', { class: 'sub' }, t('For a 90% chance, plan on {c}. ', { c: ex(s.p90) }),
-      h('button', { class: 'linkish', onclick: () => void setConfig({ budget: budgetFor(s.p90) }) }, t('Use as budget'))) : null,
-    s.pWithinBudget < 0.3 && S.cfg.allowed != null ? h('div', { class: 'sub' }, t('Ticking more currency can make it cheaper. '),
-      h('button', { class: 'linkish', onclick: () => void openPicker() }, t('My currency'))) : null);
+  const tile = (v: string, label: string, title: string) => h('div', { class: 'tstat', title }, h('b', {}, v), h('span', {}, label));
+  return h('div', { class: 'tstats' },
+    tile(ex(p.expected), t('average'), t('Expected cost to finish from this item, playing the plan.')),
+    s ? tile(ex(s.p50), t('typical'), t('Half the crafts cost less than this.')) : null,
+    s ? tile(ex(s.p90), t('unlucky'), t(isFinite(s.p90) ? '9 crafts in 10 cost less than this.' : 'More than 1 craft in 10 never finished in the simulation.')) : null);
 }
 
 /** Keep crafting this item, or start over on a fresh base. */
@@ -323,24 +375,22 @@ function buyLine(p: PlanView) {
     : h('div', { class: 'sub' }, h('span', { class: 'warn' }, t('Buy it. ')), t('Crafting averages {a}, more than the {b} to buy.', { a: ex(p.expected), b: ex(b.price) }));
 }
 
-/** Budget too low: easier versions of the target that fit it better. */
+/** Easier versions of the target (a tier lower, one modifier less, any N-1): on demand, on their own when the target
+ *  is out of reach. Only the ones clearly cheaper are offered. */
 function altBlock(p: PlanView) {
-  const alts = p.alternatives ?? [];
-  if (!alts.length && !p.altPending) return null;
-  const now = p.sim?.pWithinBudget ?? 0;
-  const sorted = alts.filter((a) => a.pWithinBudget > now + 0.02).sort((a, b) => b.pWithinBudget - a.pWithinBudget || a.expected - b.expected);
-  const better = sorted.slice(0, 4);
-  // Always offer the lower-tier version when it helps: it keeps every modifier.
-  const tier = sorted.find((a) => a.kind === 'tier');
-  if (tier && !better.includes(tier)) better[3] = tier;
+  const reachable = isFinite(p.expected);
+  if (!p.alternatives && !p.altPending) {
+    return reachable ? h('div', { class: 'wait' }, h('button', { class: 'linkish', onclick: () => void api.findAlternatives() }, t('Find cheaper versions of this target'))) : null;
+  }
+  const alts = (p.alternatives ?? []).filter((a) => !reachable || a.expected < p.expected * 0.9).sort((a, b) => a.expected - b.expected).slice(0, 4);
   return h('div', { class: 'wait' },
-    h('div', { class: 'card-k' }, t(p.sim ? 'Fits your budget better' : 'Easier targets')),
-    better.map((a) => h('div', { class: 'talt', title: `${tr(a.label)}\n${t('Average {a} · typical {b} · unlucky {c}', { a: ex(a.expected), b: ex(a.p50), c: ex(a.p90) })}${a.truncated ? `\n${t('Rough estimate (large plan)')}` : ''}` },
+    h('div', { class: 'card-k' }, t(reachable ? 'Cheaper versions' : 'Easier targets')),
+    alts.map((a) => h('div', { class: 'talt', title: `${tr(a.label)}\n${t('Average {a} · typical {b} · unlucky {c}', { a: ex(a.expected), b: ex(a.p50), c: ex(a.p90) })}${a.truncated ? `\n${t('Rough estimate (large plan)')}` : ''}` },
       h('span', { class: 'talt-l' }, tr(a.label)),
-      h('b', { class: chanceCls(a.pWithinBudget) }, pct(a.pWithinBudget)),
-      h('span', { class: 'faint' }, t('avg {c}', { c: ex(a.expected) })),
+      h('b', {}, ex(a.expected)),
+      reachable ? h('span', { class: 'good' }, `−${Math.round((1 - a.expected / p.expected) * 100)}%`) : h('span'),
       h('button', { class: 'btn sm', onclick: () => useTarget(a.spec) }, t('Use')))),
-    !better.length && !p.altPending ? h('div', { class: 'sub' }, t('No easier version does much better. Raise the budget, or buy the item.')) : null,
+    !alts.length && !p.altPending ? h('div', { class: 'sub' }, t('No easier version is much cheaper.')) : null,
     p.altPending ? h('div', { class: 'sub' }, h('span', { class: 'spin' }), t(' Checking easier versions…')) : null);
 }
 
@@ -367,21 +417,23 @@ function modsCard(a: Analysis) {
   const other = it.other ?? [];
   const sep = () => h('div', { class: 'sep' });
   return h('div', { class: 'mods' },
-    other.length ? [...other.map((o) => h('div', { class: 'mod implicit' }, h('span', { class: 'side', title: tr(o.kind) }, o.kind === 'rune' ? 'R' : o.kind === 'enchant' ? 'E' : 'I'), h('span', { class: 'txt' }, o.label), h('span', { class: 'tags' }, h('span', { class: 'flag' }, tr(o.kind))))), sep()] : null,
+    other.length ? [...other.map((o) => h('div', { class: 'mod implicit' }, h('span', { class: 'side', title: tr(o.kind) }, o.kind === 'rune' ? 'R' : o.kind === 'enchant' ? 'E' : 'I'), h('span', { class: 'txt' }, o.label), h('span', { class: 'tags' }, h('span', { class: 'flag' }, tr(o.kind))))), pre.length || suf.length ? sep() : null] : null,
     pre.map(row), open(it.open.prefix, 'P'), pre.length || suf.length ? sep() : null, suf.map(row), open(it.open.suffix, 'S'));
 }
 
-const TABS: [Tab, string][] = [['options', 'Moves'], ['price', 'Price'], ['odds', 'Odds'], ['target', 'Target'], ['ai', 'AI coach'], ['settings', 'Settings']];
+const TABS: [Tab, string][] = [['options', 'Moves'], ['target', 'Target'], ['ai', 'AI coach'], ['settings', 'Settings']];
 function renderTabs() {
-  fill($('tabs'), TABS.map(([id, label]) => h('button', { class: S.tab === id ? 'on' : '', onclick: () => { S.tab = id; if (id === 'target') void loadLadders(); if (id === 'price' && !S.price.result && !S.price.busy) void runPrice(); render(); } }, t(label))));
+  $('craft').className = `col col-craft view-${S.tab}`;
+  fill($('tabs'), TABS.map(([id, label]) => h('button', {
+    class: `${S.tab === id ? 'on' : ''} ${id === 'settings' ? 'gear' : ''}`, title: id === 'settings' ? t(label) : null,
+    onclick: () => { S.tab = id; if (id === 'target') void loadLadders(); render(); },
+  }, id === 'settings' ? '⚙' : t(label))));
 }
 
 function renderTab() {
   const el = $('tab');
   switch (S.tab) {
     case 'options': return fill(el, optionsTab());
-    case 'price': return fill(el, priceTab());
-    case 'odds': return fill(el, oddsTab());
     case 'target': return fill(el, targetTab());
     case 'ai': return fill(el, aiTab());
     case 'settings': return fill(el, settingsTab());
@@ -416,26 +468,11 @@ function optionsTab() {
     spendBlock())];
 }
 
-function oddsTab() {
-  const odds = S.a?.odds ?? [];
-  if (!odds.length) return h('div', { class: 'hint' }, t(S.a ? 'Odds show for magic and rare items.' : 'Copy an item first.'));
-  const f = S.oddsFilter.toLowerCase();
-  const list = odds.filter((l) => !f || l.label.toLowerCase().includes(f)).sort((a, b) => b.p - a.p);
-  return [
-    h('div', { class: 'hint' }, t('Chance that one new random modifier (Exalted Orb, no omen) is this one, and of its best tier.')),
-    h('input', { type: 'text', placeholder: t('Filter (life, fire, speed…)'), value: S.oddsFilter, style: 'width:100%', oninput: (e: Event) => { S.oddsFilter = (e.target as HTMLInputElement).value; renderTabKeepFocus(); } }),
-    h('table', { style: 'margin-top:6px' },
-      h('tr', {}, h('th', {}, t('Modifier')), h('th', { class: 'num' }, t('Any tier')), h('th', { class: 'num' }, t('Best tier here'))),
-      list.slice(0, 80).map((l) => {
-        const top = l.tiers[0];
-        return h('tr', {},
-          h('td', {}, h('span', { class: 'faint' }, l.side === 'prefix' ? 'P ' : 'S '), l.label, !l.known ? h('span', { class: 'warn', title: t('Weight unknown, estimated') }, ' ?') : null,
-            h('div', { class: 'bar' }, h('i', { style: `width:${Math.min(100, l.p * 400)}%` }))),
-          h('td', { class: 'num' }, oneIn(l.p)),
-          h('td', { class: 'num' }, top ? `T${top.tier}: ${oneIn(top.p)}` : '—'));
-      })),
-  ];
+/** Odds of the next random modifier (Exalted Orb, no omen) per tier ladder, keyed like the target picker. */
+function oddsByLadder() {
+  return new Map((S.a?.odds ?? []).map((o) => [o.key, o]));
 }
+const oddsKey = (ladderKey: string) => ladderKey.replace(/\|d$/, '');
 
 async function loadLadders() {
   if (!S.a?.ok) return;
@@ -500,80 +537,122 @@ function setDraftPrice(k: 'base' | 'buy', v: number | undefined) {
   if (t) void setConfig({ target: { ...t, [k === 'base' ? 'basePrice' : 'buyPrice']: v } });
 }
 
-function draftRow(d: DraftMod, i: number, ilvl: number) {
+/** Modifier text with its value placeholders (#) dimmed. */
+const hashy = (label: string) => label.split('#').flatMap((x, i) => (i ? [h('span', { class: 'hash' }, '#'), x] : [x]));
+/** Prefix / suffix badge; a tick when the item already has the modifier. */
+const sideBadge = (side: string, ok = false) => h('span', { class: `sbadge ${ok ? 'ok' : ''}`, title: ok ? t('On the item') : t(side === 'prefix' ? 'Prefixes' : 'Suffixes') }, ok ? '✓' : side === 'prefix' ? 'P' : 'S');
+
+function draftRow(d: DraftMod, i: number, ilvl: number, status?: string) {
   const L = d.tierList.length;
   const tier = (k: number) => d.tierList[k - 1];
   const opt = (k: number) => `${k === 1 ? 'T1' : k === L ? t('Any tier') : `T1-T${k}`}${tier(k).min ? ` · ${tier(k).min}+` : ''}${tier(k).level > ilvl ? ` · ${t('ilvl {n}', { n: tier(k).level })}` : ''}`;
   const low = L > 0 && tier(d.maxTier).level > ilvl;
-  return h('div', { class: 'treq' },
-    h('span', { class: 'faint', title: tr(d.side) }, d.side === 'prefix' ? 'P' : 'S'),
-    h('span', { class: 'treq-l' }, d.match, low ? h('div', { class: 'sub bad' }, t('Needs item level {n}. This item is {i}.', { n: tier(d.maxTier).level, i: ilvl })) : null),
+  const ok = status === 'ok' || status === 'locked';
+  return h('div', { class: `treq ${ok ? 'ok' : ''}`, title: status && STATUS_TEXT[status] ? t(STATUS_TEXT[status]) : '' },
+    sideBadge(d.side, ok),
+    h('span', { class: 'treq-l' }, hashy(d.match), low ? h('div', { class: 'sub bad' }, t('Needs item level {n}. This item is {i}.', { n: tier(d.maxTier).level, i: ilvl })) : null),
     L > 1
       ? h('select', { title: t('Worst tier you accept, and its lowest roll'), onchange: (e: Event) => { d.maxTier = Number((e.target as HTMLSelectElement).value); renderTab(); } },
         Array.from({ length: L }, (_, k) => h('option', { value: k + 1, selected: k + 1 === d.maxTier }, opt(k + 1))))
-      : h('span', { class: 'faint' }, L ? 'T1' : t('any tier')),
-    h('button', { class: 'icon-btn', title: t('Remove'), onclick: () => { S.draft.splice(i, 1); renderTab(); } }, '✕'));
+      : h('span', { class: 'faint tier-one' }, L ? 'T1' : t('any tier')),
+    h('button', { class: 'icon-btn ghost', title: t('Remove'), onclick: () => { S.draft.splice(i, 1); renderTab(); } }, '✕'));
+}
+
+/** Adds the modifiers already on the item, each at its current tier or better. */
+function addFromItem() {
+  for (const m of S.a?.item?.mods ?? []) {
+    if (!m.key || m.unrevealed || S.draft.length >= 6 || S.draft.some((d) => d.key === m.key)) continue;
+    const l = S.ladders.find((x) => x.key === m.key);
+    if (!l) continue;
+    const L = l.tierList.length;
+    S.draft.push({ key: l.key, match: l.label, side: l.side, maxTier: L ? Math.min(L, m.tier ?? L) : 1, tierList: l.tierList });
+  }
+  renderTab();
 }
 
 function targetTab() {
   if (!S.a?.ok || !S.a.item) return h('div', { class: 'hint' }, t('Copy an item first: the target is built for that item class.'));
-  const it = S.a.item, tgt = S.cfg.target;
+  const a = S.a, it = a.item!, tgt = S.cfg.target;
   const f = S.ladderFilter.toLowerCase();
   const picked = new Set(S.draft.map((d) => d.key ?? d.match));
-  const avail = S.ladders.filter((l) => !picked.has(l.key) && !picked.has(l.label) && (!f || l.label.toLowerCase().includes(f)));
+  const odds = oddsByLadder();
+  let avail = S.ladders.filter((l) => !picked.has(l.key) && !picked.has(l.label) && (!S.pick.side || l.side === S.pick.side) && (!f || l.label.toLowerCase().includes(f)));
+  if (S.pick.sort === 'odds') avail = [...avail].sort((x, y) => (odds.get(oddsKey(y.key))?.p ?? -1) - (odds.get(oddsKey(x.key))?.p ?? -1));
   const cap = /jewel/i.test(it.pool) ? 2 : 3;
   const n = S.draft.length, nP = S.draft.filter((d) => d.side === 'prefix').length, nS = n - nP;
   const need = S.draftNeed && S.draftNeed < n ? S.draftNeed : n;
   const over = need === n && (nP > cap || nS > cap);
   const dirty = draftDirty();
-  const unit = budgetUnit();
-  const bex = budgetEx();
+  // Status of each modifier on this item, from the last plan (same order as the saved target).
+  const status = !dirty && tgt ? a.plan?.status ?? [] : [];
+  const unit = priceUnit();
   const numIn = (value: number | undefined, ph: string, set: (v: number | undefined) => void, step = 1) => h('input', {
     type: 'number', min: 0, step, value: value ?? '', placeholder: ph,
     onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; set(v === '' || !(Number(v) > 0) ? undefined : Number(v)); },
   });
   const buyIn = draftPrice.buy == null ? undefined : unit === 'div' ? Math.round((draftPrice.buy / divEx()) * 10) / 10 : Math.round(draftPrice.buy);
+  const fromItem = it.mods.some((m) => m.key && !m.unrevealed && !picked.has(m.key));
+  const count = (k: number, label: string, title: string) => h('span', { class: `count ${k > cap ? 'bad' : ''}`, title }, `${label} ${k}/${cap}`);
+  const segBtn = (v: '' | 'prefix' | 'suffix', label: string) => h('button', { class: S.pick.side === v ? 'on' : '', onclick: () => { S.pick.side = v; renderTab(); } }, label);
   return [
-    !n && !tgt ? h('div', { class: 'hint' }, t('Pick the modifiers your finished item needs and set a budget. Omenry finds the cheapest way and shows each click.')) : null,
     tgt?.pool && tgt.pool !== it.pool ? h('div', { class: 'notice' }, t('Your saved target is for another item type. Clear it, or copy an item of that type.')) : null,
-    h('h4', {}, t('My target · {p}/{c} prefixes · {s}/{c} suffixes', { p: nP, s: nS, c: cap })),
-    n ? h('div', { class: 'tmods' }, S.draft.map((d, i) => draftRow(d, i, it.ilvl))) : h('div', { class: 'hint' }, t('Nothing picked yet. Search below.')),
-    n >= 2 ? h('div', { class: 'row' }, h('label', {}, t('Need')),
-      h('select', { onchange: (e: Event) => { const v = Number((e.target as HTMLSelectElement).value); S.draftNeed = v >= n ? undefined : v; renderTab(); } },
-        Array.from({ length: n }, (_, k) => n - k).map((k) => h('option', { value: k, selected: k === need }, k === n ? t('All {n}', { n }) : t('Any {k} of {n}', { k, n })))),
-      h('span', { class: 'faint' }, need < n ? t('Done when any {k} are on the item.', { k: need }) : t('Done when all are on the item.'))) : null,
-    over ? h('div', { class: 'sub bad' }, t('An item has {c} prefixes and {c} suffixes at most. Remove one, or set Need to any {k}.', { c: cap, k: n - 1 })) : null,
-    h('div', { class: 'row' },
-      h('button', { class: `btn ${dirty ? 'primary' : ''}`, disabled: !n || over || !dirty, onclick: () => void setConfig({ target: draftSpec() }) }, t(tgt ? (dirty ? 'Update plan' : 'Planned') : 'Plan it')),
-      tgt || n ? h('button', { class: 'btn', onclick: clearTarget }, t(tgt ? 'Clear target' : 'Clear')) : null,
-      dirty && tgt ? h('span', { class: 'sub warn' }, t('Changes not planned yet.')) : null),
-    h('h4', {}, t('Budget')),
-    h('div', { class: 'row' },
-      numIn(S.cfg.budget, t('budget'), (v) => void setConfig({ budget: v ?? (unit === 'div' ? 1 : 500) }), unit === 'div' ? 0.1 : 10),
-      h('select', { title: t('Budget unit'), onchange: (e: Event) => { const u = (e.target as HTMLSelectElement).value as 'ex' | 'div'; void setConfig({ budgetUnit: u, budget: u === 'div' ? Math.round((bex / divEx()) * 100) / 100 : Math.round(bex) }); } },
-        h('option', { value: 'ex', selected: unit === 'ex' }, t('exalts')), h('option', { value: 'div', selected: unit === 'div' }, t('divines'))),
-      h('span', { class: 'faint' }, unit === 'div' ? `≈ ${Math.round(bex)} ex` : bex >= divEx() ? `≈ ${(bex / divEx()).toFixed(1)} div` : '')),
-    h('div', { class: 'row' },
-      h('label', { title: t('What a fresh base of this type costs you. Used when the plan says to start over.') }, t('Fresh base')),
-      numIn(draftPrice.base, '1', (v) => setDraftPrice('base', v)), h('span', { class: 'faint' }, 'ex'),
-      h('label', { title: t('What the finished item costs on trade. Optional: compares crafting with buying.'), style: 'margin-left:8px' }, t('Buy price')),
-      numIn(buyIn, t('optional'), (v) => setDraftPrice('buy', v == null ? undefined : unit === 'div' ? v * divEx() : v), unit === 'div' ? 0.1 : 10),
-      h('span', { class: 'faint' }, unit)),
-    h('div', { class: 'sub' }, S.cfg.allowed == null ? t('Plans may use any currency. ') : t('Plans use only your {n} ticked currencies. ', { n: S.cfg.allowed.length }),
-      h('button', { class: 'linkish', onclick: () => void openPicker() }, t(S.cfg.allowed == null ? 'Choose mine' : 'Change'))),
-    h('h4', {}, t('Add a modifier')),
-    h('input', { type: 'text', placeholder: t('Search (spirit, minion, life…)'), value: S.ladderFilter, style: 'width:100%', oninput: (e: Event) => { S.ladderFilter = (e.target as HTMLInputElement).value; renderTabKeepFocus(); } }),
-    h('div', { class: 'list', style: 'margin-top:6px' }, avail.slice(0, 60).map((l) => h('div', {
-      class: 'pick', onclick: () => {
-        if (S.draft.length >= 6) { toast(t('Six modifiers at most.')); return; }
-        const tl = l.tierList ?? [];
-        const first = tl.findIndex((x) => x.level <= it.ilvl) + 1; // best tier this item level can roll (0: none)
-        S.draft.push({ key: l.key, match: l.label, side: l.side, maxTier: tl.length ? Math.min(tl.length, first ? first + 1 : tl.length) : 1, tierList: tl });
-        renderTab();
-      },
-    }, h('span', {}, h('span', { class: 'faint' }, l.side === 'prefix' ? 'P ' : 'S '), l.label, l.desecrated ? h('span', { class: 'flag desecrated', style: 'margin-left:4px' }, t('desecrated')) : null),
-    h('span', { class: 'faint' }, l.tierList?.length > 1 ? t('{n} tiers', { n: l.tierList.length }) : '')))),
+    // ---- the target and its plan
+    h('div', { class: 'card next tcard' },
+      h('div', { class: 'thead' },
+        h('span', { class: 'card-k' }, t('My target')),
+        n ? [count(nP, 'P', t('Prefixes')), count(nS, 'S', t('Suffixes'))] : null,
+        h('span', { style: 'flex:1' }),
+        fromItem ? h('button', { class: 'btn sm', disabled: !S.ladders.length, title: t('Add the modifiers already on this item, at their tier or better'), onclick: addFromItem }, t('From this item')) : null,
+        tgt || n ? h('button', { class: 'btn sm ghost', onclick: clearTarget }, t('Clear')) : null),
+      n ? h('div', { class: 'tmods' }, S.draft.map((d, i) => draftRow(d, i, it.ilvl, status[i]?.status)))
+        : h('div', { class: 'tempty' }, t('Pick the modifiers your finished item needs. Omenry finds the cheapest way and shows each click.')),
+      over ? h('div', { class: 'sub bad' }, t('An item has {c} prefixes and {c} suffixes at most. Remove one, or set Need to any {k}.', { c: cap, k: n - 1 })) : null,
+      n || tgt ? h('div', { class: 'tactions' },
+        n >= 2 ? h('label', { class: 'need' }, t('Need'),
+          h('select', { onchange: (e: Event) => { const v = Number((e.target as HTMLSelectElement).value); S.draftNeed = v >= n ? undefined : v; renderTab(); } },
+            Array.from({ length: n }, (_, k) => n - k).map((k) => h('option', { value: k, selected: k === need }, k === n ? t('All {n}', { n }) : t('Any {k} of {n}', { k, n }))))) : null,
+        dirty || !tgt
+          ? h('button', { class: 'btn primary', disabled: !n || over, onclick: () => void setConfig({ target: draftSpec() }) }, t(tgt ? 'Update plan' : 'Plan it'))
+          : h('span', { class: 'pill good' }, '✓ ', t('Planned')),
+        h('span', { class: 'tcur' }, S.cfg.allowed == null ? t('Any currency. ') : t('Your {n} currencies. ', { n: S.cfg.allowed.length }),
+          h('button', { class: 'linkish', onclick: () => void openPicker() }, t(S.cfg.allowed == null ? 'Choose mine' : 'Change')))) : null,
+      tgt && !dirty ? planCard(a.plan, a.planPending, true) : null,
+      h('details', { class: 'tprices', open: S.tPrices, ontoggle: (e: Event) => { S.tPrices = (e.target as HTMLDetailsElement).open; reportRect(); } },
+        h('summary', {}, t('Prices (optional)')),
+        h('div', { class: 'tprice-grid' },
+          h('label', { title: t('What a fresh base of this type costs you. Used when the plan says to start over.') }, t('Fresh base')),
+          h('span', { class: 'tprice-in' }, numIn(draftPrice.base, '1', (v) => setDraftPrice('base', v)), h('span', { class: 'faint' }, 'ex')),
+          h('label', { title: t('What the finished item costs on trade. Optional: compares crafting with buying.') }, t('Buy price')),
+          h('span', { class: 'tprice-in' }, numIn(buyIn, t('optional'), (v) => setDraftPrice('buy', v == null ? undefined : unit === 'div' ? v * divEx() : v), unit === 'div' ? 0.1 : 10),
+            h('select', { title: t('Unit'), onchange: (e: Event) => void setConfig({ budgetUnit: (e.target as HTMLSelectElement).value as 'ex' | 'div' }) },
+              h('option', { value: 'ex', selected: unit === 'ex' }, t('exalts')), h('option', { value: 'div', selected: unit === 'div' }, t('divines'))))))),
+    // ---- every modifier this item class can get, with its odds
+    h('h4', {}, t('Add a modifier'), h('span', { class: 'h4-n' }, String(avail.length))),
+    h('div', { class: 'tpick-bar' },
+      h('input', { type: 'text', placeholder: t('Search (spirit, minion, life…)'), value: S.ladderFilter, oninput: (e: Event) => { S.ladderFilter = (e.target as HTMLInputElement).value; renderTabKeepFocus(); } }),
+      h('div', { class: 'seg' }, segBtn('', t('All')), segBtn('prefix', 'P'), segBtn('suffix', 'S')),
+      h('button', { class: `chip sm ${S.pick.sort === 'odds' ? 'on' : ''}`, title: t('Most likely first: chance the next random modifier (Exalted Orb) is this one'), onclick: () => { S.pick.sort = S.pick.sort === 'odds' ? 'az' : 'odds'; renderTab(); } }, t('Likely first'))),
+    h('div', { class: 'list' }, avail.slice(0, 80).map((l) => {
+      const o = odds.get(oddsKey(l.key)), top = o?.tiers[0];
+      return h('div', {
+        class: 'pick', onclick: () => {
+          if (S.draft.length >= 6) { toast(t('Six modifiers at most.')); return; }
+          const tl = l.tierList ?? [];
+          const first = tl.findIndex((x) => x.level <= it.ilvl) + 1; // best tier this item level can roll (0: none)
+          S.draft.push({ key: l.key, match: l.label, side: l.side, maxTier: tl.length ? Math.min(tl.length, first ? first + 1 : tl.length) : 1, tierList: tl });
+          renderTab();
+        },
+      }, sideBadge(l.side),
+      h('span', { class: 'pick-l' }, hashy(l.label), l.desecrated ? h('span', { class: 'flag desecrated' }, ` ${t('desecrated')}`) : null),
+      o ? h('span', { class: 'pick-odds', title: `${t('Chance the next random modifier (Exalted Orb, no omen) is this one')}${top ? `\n${t('Best tier here')}: T${top.tier} · ${oneIn(top.p)}` : ''}${o.known ? '' : `\n${t('Weight unknown, estimated')}`}` }, oneIn(o.p), o.known ? '' : '?') : h('span'),
+      h('span', { class: 'pick-t' }, l.tierList?.length > 1 ? t('{n} tiers', { n: l.tierList.length }) : ''),
+      h('span', { class: 'pick-add' }, '+'));
+    })),
     !S.ladders.length ? h('div', { class: 'hint' }, h('span', { class: 'spin' }), t(' Loading modifiers…')) : null,
+    // ---- the item as it is
+    h('h4', {}, t('On the item')),
+    modsCard(a),
+    a.warnings.length ? h('div', { class: 'hint' }, a.warnings.slice(0, 3).map(tr).join(' · ')) : null,
   ];
 }
 const shortName = (label: string) => label.split(' / ')[0].replace(/[#%+]/g, '').replace(/^\s*(to|of)\s+/i, '').replace(/\s+/g, ' ').trim().split(' ').slice(0, 4).join(' ');
@@ -583,14 +662,22 @@ const targetName = (labels: string[], need?: number) => `${need && need < labels
 // ---------- price check ----------
 async function runPrice(fresh = false) {
   if (!S.a?.ok) return;
-  S.price.busy = true; S.price.error = ''; rerenderPrice();
+  // Results land in this item's price state: another item copied meanwhile has its own.
+  const st = S.price;
+  st.busy = true; st.error = ''; rerenderPrice();
   try {
-    if (!S.price.filters) S.price.filters = (await api.priceFilters()) ?? undefined;
-    if (S.price.filters) { S.price.result = await api.priceCheck(S.price.filters, fresh); S.price.dirty = false; }
-  } catch (e) { S.price.error = errText(e); }
-  S.price.busy = false; rerenderPrice();
+    if (!st.filters) st.filters = (await api.priceFilters()) ?? undefined;
+    if (st.filters && S.price === st) { st.result = await api.priceCheck(st.filters, fresh); st.dirty = false; }
+  } catch (e) { st.error = errText(e); }
+  st.busy = false;
+  if (S.price === st) rerenderPrice();
 }
-function rerenderPrice() { if (S.tab === 'price') renderTabKeepFocus(); renderBody(); }
+function rerenderPrice() { renderPrice(); renderCards(); reportRect(); }
+/** Same item (name and modifiers): a re-analysis after a setting change keeps its price check. */
+function sameItemAs(a?: Analysis, b?: Analysis) {
+  return !!a?.item && !!b?.item && a.item.name === b.item.name && JSON.stringify(a.item.mods) === JSON.stringify(b.item.mods);
+}
+const autoPrice = () => S.cfg.autoPrice ?? true;
 
 const CUR_NAMES: Record<string, string> = {
   exalted: 'Exalted Orb', divine: 'Divine Orb', chaos: 'Chaos Orb', regal: 'Regal Orb', alch: 'Orb of Alchemy', annul: 'Orb of Annulment',
@@ -606,66 +693,91 @@ function exMoney(ex: number, size = 16) {
 }
 const age = (iso: string) => { const m = (Date.now() - Date.parse(iso)) / 60000; return m < 60 ? `${Math.max(1, Math.round(m))} min` : m < 1440 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} ${t('d')}`; };
 
-/** Price line for the verdict strip. */
-function priceLine() {
-  const r = S.price.result;
-  if (S.price.busy) return h('div', { class: 'v-price' }, h('span', { class: 'spin' }), t(' checking the trade site…'));
-  if (S.price.error) return h('div', { class: 'v-price bad' }, tr(S.price.error));
-  if (!r) return h('div', { class: 'v-price' }, h('button', { class: 'linkish', onclick: () => { S.tab = 'price'; render(); void runPrice(); } }, t('Price check on the trade site')));
-  return null; // the price verdict replaces the grade verdict in the title
+function renderPrice() {
+  const el = $('price');
+  if (!hasItem()) { el.hidden = true; el.replaceChildren(); return; }
+  el.hidden = false;
+  keepFocus(el, () => fill(el, priceColumn()));
 }
 
-function priceTab() {
+/** The price column: verdict, the filters the search used (editable), the cheapest listings. */
+function priceColumn() {
   const p = S.price, r = p.result, f = p.filters;
-  if (!S.a?.ok) return h('div', { class: 'hint' }, t('Copy an item first.'));
-  const changed = () => { p.dirty = true; renderTabKeepFocus(); };
-  const numIn = (x: { min?: number }, step = 1) => h('input', {
-    type: 'number', step, value: x.min ?? '', placeholder: 'min', style: 'width:64px',
+  const changed = () => { p.dirty = true; keepFocus($('price'), () => fill($('price'), priceColumn())); };
+  const numIn = (x: { min?: number }, fk: string, step = 1) => h('input', {
+    type: 'number', step, value: x.min ?? '', placeholder: 'min', 'data-fk': fk, class: 'pf-min',
     onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; x.min = v === '' ? undefined : Number(v); changed(); },
   });
-  const check = (x: { enabled: boolean }) => h('input', { type: 'checkbox', checked: x.enabled, onchange: (e: Event) => { x.enabled = (e.target as HTMLInputElement).checked; changed(); } });
-  const row = (x: { enabled: boolean }, label: Kids, tail: Child, title = '') => h('label', { class: `pf ${x.enabled ? 'on' : ''}`, title }, check(x), h('span', { class: 'pf-txt' }, label), tail ?? h('span'));
-  const statRow = (st: StatFilter) => row(st, [st.text, st.tier ? h('span', { class: `tier t${st.tier}` }, ` T${st.tier}`) : null, st.kind !== 'explicit' ? h('span', { class: 'flag' }, ` ${tr(st.kind)}`) : null], numIn(st), tr(st.note ?? ''));
-  const propRow = (pr: PropFilter) => row(pr, pr.text, numIn(pr, 0.1));
-  const rangeRow = (label: string, x: RangeToggle) => row(x, label, numIn(x));
+  const check = (x: { enabled: boolean }) => h('input', { type: 'checkbox', class: 'tgl', checked: x.enabled, onchange: (e: Event) => { x.enabled = (e.target as HTMLInputElement).checked; changed(); } });
+  const row = (x: { enabled: boolean }, label: Kids, tail: Child, title = '', cls = '') => h('label', { class: `pf ${x.enabled ? 'on' : ''} ${cls}`, title }, check(x), h('span', { class: 'pf-txt' }, label), tail ?? h('span'));
+  const KIND_SHORT: Record<string, string> = { implicit: 'imp', rune: 'rune', enchant: 'ench', pseudo: 'Σ', fractured: 'frac', desecrated: 'des', crafted: 'craft' };
+  const statRow = (st: StatFilter) => row(st,
+    [st.text, st.tier ? h('span', { class: `tier t${st.tier}` }, ` T${st.tier}`) : null, st.kind !== 'explicit' ? h('span', { class: 'kind', title: tr(st.kind) }, KIND_SHORT[st.kind] ?? tr(st.kind)) : null],
+    st.min != null || st.max == null ? numIn(st, st.id) : h('span', { class: 'faint pf-min' }, `≤ ${st.max}`), tr(st.note ?? ''), `k-${st.kind}`);
+  const rangeRow = (label: string, x: RangeToggle, fk: string) => row(x, label, numIn(x, fk));
   const conf: Record<string, string> = { high: 'high confidence', medium: 'medium confidence', low: 'low confidence' };
+  const nOn = f ? f.stats.filter((s) => s.enabled).length : 0;
+  const search = h('button', {
+    class: `btn ${p.dirty || !r ? 'primary' : ''} ${p.dirty ? 'pulse' : ''}`, disabled: p.busy, onclick: () => void runPrice(true),
+    title: t('Official trade site, read only: one search and one fetch per check, rate limits respected.'),
+  }, p.busy ? h('span', { class: 'spin' }) : null, t(p.busy ? 'Searching…' : p.dirty ? 'Search with these filters' : r ? 'Search again' : 'Check'));
   return [
-    r ? h('div', { class: `price-box p-${r.verdict.kind}` },
-      h('div', { class: 'price-main' },
-        h('div', {},
-          h('div', { class: 'big' }, tr(r.verdict.text)),
-          r.estimate
-            ? h('div', { class: 'sub' }, t('Worth '), exMoney(r.estimate.low, 14), t(' to '), exMoney(r.estimate.high, 14), ` · ${conf[r.estimate.confidence] ? t(conf[r.estimate.confidence]) : r.estimate.confidence} · ${t('{n} listed', { n: r.total.toLocaleString(loc()) })}`)
-            : h('div', { class: 'sub' }, t('{n} listed', { n: r.total.toLocaleString(loc()) }))),
-        r.verdict.listAt ? h('div', { class: 'list-at' }, h('div', { class: 'sub' }, t('List at')), money(r.verdict.listAt.amount, r.verdict.listAt.currency, 22)) : null),
-      r.verdict.loosen ? h('div', { class: 'hint' }, t('Few results: untick a filter or lower a minimum, then search again.')) : null,
-      r.warning ? h('div', { class: 'hint' }, tr(r.warning)) : null) : null,
+    h('div', { class: 'col-head' },
+      h('span', { class: 'col-title' }, t('Price')),
+      h('button', { class: `chip sm ${autoPrice() ? 'on' : ''}`, title: t('Price check as soon as an item is copied'), onclick: () => void setConfig({ autoPrice: !autoPrice() }) }, t('Auto')),
+      h('span', { style: 'flex:1' }),
+      r?.url ? h('button', { class: 'icon-btn', title: t('Open on trade site'), onclick: () => api.openExternal(r.url) }, '↗') : null,
+      search),
+    r ? h('div', { class: `price-hero p-${r.verdict.kind} ${r.verdict.loosen ? 'loosen' : ''}`, title: tr(r.verdict.text) },
+      h('div', { class: 'ph-main' },
+        h('div', { class: 'ph-k' }, t(r.verdict.listAt ? 'List at' : VERDICT_WORD[r.verdict.kind] ?? 'Price')),
+        h('div', { class: 'ph-v' }, r.verdict.listAt ? money(r.verdict.listAt.amount, r.verdict.listAt.currency, 26) : r.estimate ? exMoney(r.estimate.median, 26) : '—')),
+      h('div', { class: 'ph-stats' },
+        r.estimate ? [
+          h('div', {}, h('span', {}, t('worth')), h('b', {}, exMoney(r.estimate.median, 14))),
+          h('div', {}, h('span', {}, t('range')), h('b', { class: 'money-range' }, exMoney(r.estimate.low, 13), '–', exMoney(r.estimate.high, 13))),
+        ] : null,
+        h('div', {}, h('span', {}, t('listed')), h('b', {}, r.total.toLocaleString(loc()),
+          r.estimate ? h('i', { class: `dot c-${r.estimate.confidence}`, title: conf[r.estimate.confidence] ? t(conf[r.estimate.confidence]) : r.estimate.confidence }) : null)))) : null,
+    r?.verdict.loosen ? h('div', { class: 'hint warn' }, t('Few results: untick a filter or lower a minimum, then search again.')) : null,
+    r?.warning ? h('div', { class: 'hint' }, tr(r.warning)) : null,
     p.error ? h('div', { class: 'notice' }, tr(p.error)) : null,
-    h('div', { class: 'row' },
-      h('button', { class: `btn ${p.dirty || !r ? 'primary' : ''}`, disabled: p.busy || !f, onclick: () => void runPrice(true) }, t(p.busy ? 'Searching…' : p.dirty ? 'Search with these filters' : 'Search again')),
-      r?.url ? h('button', { class: 'btn', onclick: () => api.openExternal(r.url) }, t('Open on trade site')) : null,
-      p.busy ? h('span', { class: 'spin' }) : null),
+    !r && !p.busy && !p.error ? h('div', { class: 'hint' }, t('Press Search to price this item.')) : null,
     f ? [
-      f.stats.length ? [h('h4', {}, t('Modifiers')), h('div', { class: 'pfs' }, f.stats.map(statRow))] : null,
-      h('h4', {}, t('Item')),
-      f.summary ? h('div', { class: 'hint' }, tr(f.summary)) : null,
+      f.stats.length ? [h('h4', {}, t('Modifiers'), h('span', { class: 'h4-n' }, `${nOn}/${f.stats.length}`)), h('div', { class: 'pfs' }, f.stats.map(statRow))] : null,
+      h('h4', { title: f.summary ? tr(f.summary) : '' }, t('Search for')),
       h('div', { class: 'pfs' },
-        f.item.name ? row(f.item.name, f.item.name.value, null) : null,
-        row(f.item.baseType, t('Base: {b}', { b: f.item.baseType.value }), null),
-        f.item.category ? row(f.item.category, t('Any {c}', { c: f.item.category.label }), null) : null,
-        rangeRow(t('Item level'), f.item.ilvl), rangeRow(t('Quality'), f.item.quality), rangeRow(t('Rune sockets'), f.item.sockets),
+        f.item.name ? row(f.item.name, f.item.name.value, h('span', { class: 'pf-tag' }, t('name'))) : null,
+        f.item.category ? h('div', { class: 'pf on pf-seg' },
+          h('div', { class: 'seg wide' },
+            h('button', { class: f.item.baseType.enabled ? 'on' : '', title: t('Base: {b}', { b: f.item.baseType.value }), onclick: () => { f.item.baseType.enabled = true; f.item.category!.enabled = false; changed(); } }, f.item.baseType.value || '?'),
+            h('button', { class: f.item.category.enabled ? 'on' : '', title: t('Any base of this class'), onclick: () => { f.item.baseType.enabled = false; f.item.category!.enabled = true; changed(); } }, t('Any {c}', { c: f.item.category.label }))),
+          h('span', { class: 'pf-tag' }, t('base')))
+          : row(f.item.baseType, f.item.baseType.value || '?', h('span', { class: 'pf-tag' }, t('base')), t('Base: {b}', { b: f.item.baseType.value })),
         row(f.item.corrupted, t(f.item.corrupted.value ? 'Corrupted only' : 'Not corrupted'), null),
-        f.item.props.map(propRow)),
-    ] : p.busy ? null : h('div', { class: 'hint' }, t('Press Search to price this item.')),
-    r?.listings.length ? [
-      h('h4', {}, t('Cheapest listings ({n} of {m})', { n: r.listings.length, m: r.total.toLocaleString(loc()) })),
+        f.item.fractured ? row(f.item.fractured, t('fractured'), null) : null),
+      (() => {
+        // Item properties (DPS, defences) and ranges: the ticked ones in view, the rest folded away.
+        const rows: [{ enabled: boolean }, () => HTMLElement][] = [
+          ...f.item.props.map((pr) => [pr, () => row(pr, pr.text, numIn(pr, `prop:${pr.id}`, 0.1))] as [{ enabled: boolean }, () => HTMLElement]),
+          [f.item.ilvl, () => rangeRow(t('Item level'), f.item.ilvl, 'ilvl')], [f.item.quality, () => rangeRow(t('Quality'), f.item.quality, 'quality')],
+          [f.item.sockets, () => rangeRow(t('Rune sockets'), f.item.sockets, 'sockets')],
+        ];
+        const on = rows.filter(([x]) => x.enabled), off = rows.filter(([x]) => !x.enabled);
+        return [
+          on.length ? h('div', { class: 'pfs' }, on.map(([, el]) => el())) : null,
+          off.length ? h('details', { class: 'more-f', open: p.more, ontoggle: (e: Event) => { p.more = (e.target as HTMLDetailsElement).open; reportRect(); } },
+            h('summary', {}, t('More filters ({n})', { n: off.length })), h('div', { class: 'pfs' }, off.map(([, el]) => el()))) : null,
+        ];
+      })(),
+    ] : null,
+    r?.listings.length ? h('details', { class: 'listings', open: p.listings, ontoggle: (e: Event) => { p.listings = (e.target as HTMLDetailsElement).open; reportRect(); } },
+      h('summary', {}, t('Cheapest listings ({n} of {m})', { n: r.listings.length, m: r.total.toLocaleString(loc()) })),
       h('table', {}, r.listings.map((l) => h('tr', { class: l.ignored ? 'missing' : '', title: l.ignored ? t('Not counted: {why}', { why: tr(l.ignored) }) : (l.mods ?? []).join('\n') },
         h('td', {}, money(l.amount, l.currency, 15)),
         h('td', { class: 'num faint' }, l.ex != null ? `${num(l.ex)} ex` : ''),
         h('td', { class: 'num faint' }, age(l.indexed)),
-        h('td', { class: 'faint' }, l.ignored ? t('not counted') : l.instantBuyout ? t('instant buyout') : l.online ? t('online') : '')))),
-    ] : null,
-    h('div', { class: 'hint' }, t('Official trade site, read only: one search and one fetch per check, rate limits respected.')),
+        h('td', { class: 'faint' }, l.ignored ? t('not counted') : l.instantBuyout ? t('instant buyout') : l.online ? t('online') : ''))))) : null,
   ];
 }
 
@@ -969,14 +1081,14 @@ async function boot() {
   watchPointer();
   api.onAnalysis((a) => {
     const newItem = !S.a?.item || !a.item || S.a.item.base !== a.item.base || S.a.item.pool !== a.item.pool;
-    const sameItem = !!S.a?.item && !!a.item && S.a.item.name === a.item.name && JSON.stringify(S.a.item.mods) === JSON.stringify(a.item.mods);
+    const sameItem = sameItemAs(S.a, a);
     // While a plan is recomputed (budget or target change), keep showing the last one for this item.
     if (a.planPending && !a.plan && sameItem && S.a?.plan) a = { ...a, plan: S.a.plan };
     S.a = a; if (newItem) { S.ladders = []; if (!S.cfg.target) S.draft = []; S.spend = undefined; if (S.tab === 'target') void loadLadders(); }
-    if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false }; if (S.tab === 'price' && a.ok) void runPrice(); }
+    if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false, listings: S.price.listings, more: S.price.more }; if (a.ok && a.item && autoPrice()) queueMicrotask(() => void runPrice()); }
     if (a.ok && a.item && S.mode === 'overlay') $('panel').hidden = false;
     // Plan updates for the same item leave the target builder alone (an open tier list would close).
-    if (sameItem && S.tab === 'target') { renderHead(); renderGoals(); renderBody(); renderFoot(); reportRect(); } else render();
+    if (sameItem && S.tab === 'target') { renderHead(); renderCards(); renderGoals(); renderBody(); renderPrice(); renderFoot(); reportRect(); } else render();
   });
   api.onConfig((c) => { S.cfg = c; applyLang(); syncDraft(); render(); });
   api.onToast(toast);
@@ -992,5 +1104,6 @@ async function boot() {
   // Standalone: paste an item with Ctrl+V anywhere.
   window.addEventListener('paste', (e) => { const txt = e.clipboardData?.getData('text') ?? ''; if (/^(Item Class|Rarity):/m.test(txt)) void api.analyzeText(txt); });
   render();
+  if (hasItem() && autoPrice()) void runPrice();
 }
 void boot();

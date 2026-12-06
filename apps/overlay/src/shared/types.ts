@@ -28,12 +28,14 @@ export interface Config {
   priceOverrides: Record<string, number>;
   allowDesecration: boolean;
   allowFracture: boolean;
+  /** Price check on the trade site as soon as an item is copied (off: on demand). */
+  autoPrice: boolean;
 }
 
 export const DEFAULT_CONFIG: Config = {
   goalId: 'auto', budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
   overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
-  priceOverrides: {}, allowDesecration: true, allowFracture: true,
+  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true,
 };
 
 export interface ModView {
@@ -50,6 +52,8 @@ export interface ModView {
   value?: number;
   /** Target requirement this mod satisfies. */
   req?: number;
+  /** Tier ladder of the mod (as the target picker lists it), to start a target from this item. */
+  key?: string;
 }
 
 export interface OptionView {

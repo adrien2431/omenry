@@ -15,6 +15,8 @@ export interface ParsedMod {
   lines: string[];         // stat lines, annotations stripped
   values: number[];        // rolled values, in line order
   ranges: [number, number][]; // tier range per value when shown "v(min-max)"
+  /** The same ranges, per line (a line with a fixed value and one with a range stay apart). */
+  lineRanges?: [number, number][][];
 }
 
 export interface ParsedItem {
@@ -182,13 +184,16 @@ function addLine(m: ParsedMod, l: string) {
     if (ann[1] === 'crafted') m.crafted = true;
     line = line.slice(0, ann.index);
   }
+  const lr: [number, number][] = [];
   for (const n of line.matchAll(NUM)) {
     m.values.push(Number(n.groups!.value));
     if (n.groups!.min !== undefined) {
       const a = Number(n.groups!.min), b = n.groups!.max !== undefined ? Number(n.groups!.max) : a;
       m.ranges.push([Math.min(a, b), Math.max(a, b)]);
+      lr.push([Math.min(a, b), Math.max(a, b)]);
     }
   }
+  (m.lineRanges ??= []).push(lr);
   // Template form: "+# to maximum Life" (ranges removed)
   m.lines.push(line.replace(/\((-?[\d.]+)(?:-(-?[\d.]+))?\)/g, ''));
 }

@@ -153,11 +153,12 @@ async function analyze(text: string, show = false) {
   }
 }
 
-/** Budget too low (or target out of reach): plan easier versions of the target, one per worker call so a new copy
- *  only waits for the one in progress, and show each as it lands. */
-async function alternatives(text: string, full: Analysis, seq: number) {
+/** Easier versions of the target, planned one per worker call so a new copy only waits for the one in progress, and
+ *  shown as each lands. On their own only when the target is out of reach; else when the player asks (they cost
+ *  seconds of planning each). */
+async function alternatives(text: string, full: Analysis, seq: number, asked = false) {
   const p = full.plan;
-  if (!p || p.done || (p.sim && p.sim.pWithinBudget >= 0.5) || (!p.sim && isFinite(p.expected))) return;
+  if (!p || p.done || (!asked && isFinite(p.expected))) return;
   const alts: AltView[] = [];
   const push = (pending: boolean) => { lastAnalysis = { ...full, plan: { ...p, alternatives: [...alts], altPending: pending } }; send('analysis', lastAnalysis); };
   push(true);
@@ -292,7 +293,7 @@ function watchPanel(w: BrowserWindow) {
 function createWindow() {
   const webPreferences = { preload: join(DIST, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false };
   if (STANDALONE) {
-    win = new BrowserWindow({ width: 470, height: 900, title: 'Omenry', backgroundColor: '#14110d', autoHideMenuBar: true, webPreferences });
+    win = new BrowserWindow({ width: 900, height: 860, title: 'Omenry', backgroundColor: '#14110d', autoHideMenuBar: true, webPreferences });
     win.loadFile(join(DIST, 'renderer', 'index.html'), { query: { mode: 'standalone' } });
     win.on('closed', () => app.quit());
     watchPanel(win);
@@ -398,6 +399,7 @@ function ipc() {
   ipcMain.handle('spend', () => (currentText ? rpc({ type: 'spend', text: currentText, config }) : null));
   ipcMain.handle('refresh-prices', () => refreshPrices(true));
   ipcMain.handle('price-filters', () => priceFilters());
+  ipcMain.handle('find-alternatives', () => (currentText && lastAnalysis?.plan ? alternatives(currentText, lastAnalysis, analyzeSeq, true) : undefined));
   ipcMain.handle('price-check', (_e, filters: PriceCheckFilters, fresh?: boolean) => priceCheck(filters, fresh));
   ipcMain.on('focus-game', () => setInteractive(false));
   ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });

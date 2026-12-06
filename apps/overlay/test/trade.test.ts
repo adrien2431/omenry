@@ -39,6 +39,43 @@ Item Level: 82
 When you kill a Rare monster, you gain its Modifiers for 20 seconds
 `;
 
+const UNIQUE_STAFF = `Item Class: Quarterstaves
+Rarity: Unique
+Duality
+Runemastered Warding Quarterstaff
+--------
+Quarterstaff
+Physical Damage: 120-250
+Critical Hit Chance: 10.00%
+Attacks per Second: 1.86
+--------
+Requires: Level 78
+--------
+Sockets: S S S
+--------
+Item Level: 84
+--------
+20% increased Physical Damage (rune)
+50% increased Attack Damage against Rare or Unique Enemies (rune)
+Gain 5% of Damage as Extra Damage of all Elements (rune)
+--------
+{ Implicit Modifier }
++50(40-60) to maximum Runic Ward
+--------
+{ Unique Modifier — Damage, Physical, Attack }
+294(250-300)% increased Physical Damage
+{ Unique Modifier — Damage, Critical }
++28(20-30)% to Critical Damage Bonus
+{ Unique Modifier — Attack, Speed }
+16(10-20)% increased Attack Speed
+{ Unique Modifier }
+Gain Finality for 0.5 seconds per Combo expended when using Skills
+{ Unique Modifier }
+Gain 936(800-1000) Guard for 0.5 seconds per Combo expended when using Skills
+--------
+Corrupted
+`;
+
 const CURRENCY = `Item Class: Stackable Currency
 Rarity: Currency
 Divine Orb
@@ -190,12 +227,28 @@ describe('default filters', () => {
     expect(f.item.props.every((p) => !p.enabled)).toBe(true);
   });
 
-  it('unique: by name, rolled stats off', () => {
+  it('unique: by name, good rolls on (min from the range width), low and fixed rolls off', () => {
     const f = defaultFilters(parseItemText(UNIQUE_BELT), { data });
     expect(f.item.name).toEqual({ value: 'Headhunter', enabled: true });
     expect(f.item.rarity).toEqual({ value: 'unique', enabled: true });
-    expect(on(f)).toEqual([]);
-    expect(f.stats.find((s) => s.text === '+48 to Strength')).toMatchObject({ statId: 'explicit.stat_4080418644', min: 43 });
+    const st = (t: string) => f.stats.find((s) => s.text === t)!;
+    expect(st('+48 to Strength')).toMatchObject({ statId: 'explicit.stat_4080418644', enabled: true, min: 46, note: 'unique roll 53%' });
+    expect(st('+56 to maximum Life')).toMatchObject({ enabled: true, min: 55 });
+    expect(st('+44 to Dexterity').enabled).toBe(false); // 27% of its range: prices like any copy
+    expect(st('20% increased Stun Threshold').enabled).toBe(false); // worst roll
+  });
+
+  it('unique weapon: the best rolls on, three at most, runes and fixed lines off', () => {
+    // Hand-written in the Ctrl+Alt+C format; the ranges are illustrative.
+    const f = defaultFilters(parseItemText(UNIQUE_STAFF), { data });
+    const st = (t: string) => f.stats.find((s) => s.text === t)!;
+    expect(f.item.props.every((p) => !p.enabled)).toBe(true);
+    expect(st('294% increased Physical Damage')).toMatchObject({ enabled: true, min: 289 });
+    expect(st('+28% to Critical Damage Bonus')).toMatchObject({ enabled: true });
+    expect(st('16% increased Attack Speed')).toMatchObject({ enabled: true, min: 15 });
+    expect(st('Gain 936 Guard for 0.5 seconds per Combo expended when using Skills').enabled).toBe(false); // 4th: over the cap
+    expect(st('20% increased Physical Damage').enabled).toBe(false); // rune
+    expect(on(f)).toHaveLength(3);
   });
 
   it('min is about 90% of the roll (EE2 rounding)', () => {

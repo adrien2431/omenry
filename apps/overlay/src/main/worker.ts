@@ -98,7 +98,7 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     const md = game!.mod(m.id);
     const t = game!.tier(state.pool, m.id);
     return {
-      side: m.side, label: labelWithValues(md.text, m.values), affix: md.affix, tier: t?.tier, of: t?.of,
+      side: m.side, label: labelWithValues(md.text, m.values), affix: md.affix, tier: t?.tier, of: t?.of, key: Game.ladderKey(md) + (md.domain === 'desecrated' ? '|d' : ''),
       fractured: m.fractured, desecrated: m.desecrated, crafted: m.crafted, value: modScore(game!, state, m.id, goal), req: reqOf.get(k),
     };
   });
@@ -107,7 +107,7 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), maxItemValue: cfg.maxItemValue,
   });
   const adv = advisor.advise(state);
-  const odds: LadderView[] = state.rarity === 'normal' ? [] : ladderOdds(game, { ...state, rarity: 'rare' }).map((l) => ({
+  const odds: LadderView[] = ladderOdds(game, { ...state, rarity: 'rare' }).map((l) => ({
     key: l.key, side: l.side, label: l.label, p: l.p, known: l.known,
     tiers: l.tiers.map((x) => ({ tier: x.tier, p: x.p, level: x.level })), maxTier: game!.ladder(state.pool, l.key).length,
   }));

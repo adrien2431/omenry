@@ -528,9 +528,9 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
     const kind = kindOfMod(mod);
     // Values per line (ranges from the advanced text, to rate the roll).
     let vi = 0;
-    for (const line of mod.lines) {
+    for (const [li, line] of mod.lines.entries()) {
       const nums = lineNumbers(line);
-      const ranges = mod.ranges.slice(vi, vi + nums.length);
+      const ranges = mod.lineRanges?.[li] ?? mod.ranges.slice(vi, vi + nums.length);
       vi += nums.length;
       const m = matchStat(index, line, kind, parsed.itemClass);
       if (!m) continue;
@@ -547,10 +547,14 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
         f.min = minFor(m.value, pct);
       }
       const isExplicit = mod.kind === 'prefix' || mod.kind === 'suffix';
-      if (unique) {
-        f.note = 'unique roll';
-        // Unique rolls: off by default, min = the roll minus 10% when the roll has a range.
-        if (!ranges.length || ranges.every(([a, b]) => a === b)) { delete f.min; delete f.max; }
+      if (unique && kind !== 'rune' && kind !== 'enchant') {
+        weight.set(f, decideUniqueRoll(f, tpl, nums, ranges, mod, m.negated, pct));
+      } else if (unique) {
+        f.note = kind === 'rune' ? 'rune: can be changed' : kind;
+        delete f.min; delete f.max;
+      } else if (mod.kind === 'corruption' && KEY_RE.some((re) => re.test(tpl))) {
+        f.enabled = true; f.note = 'corrupted: key stat';
+        weight.set(f, 3);
       } else if (isExplicit && base) {
         f.note = 'crafting base: searched by base and item level';
       } else if (isExplicit) {
@@ -597,13 +601,55 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
   // most valuable stats win (key stats, then valuable stats by tier).
   const on = stats.filter((f) => f.enabled && f.kind !== 'pseudo');
   const fixedOn = stats.filter((f) => f.enabled && f.kind === 'pseudo').length + item.props.filter((p) => p.enabled).length;
-  const room = Math.max(1, maxEnabled - fixedOn);
+  // Uniques: the name already narrows the search, a few good rolls are enough.
+  const room = Math.max(1, (unique ? Math.min(maxEnabled, 3) : maxEnabled) - fixedOn);
   if (on.length > room) {
     on.sort((a, b) => (weight.get(b) ?? 0) - (weight.get(a) ?? 0) || (a.tier ?? 3) - (b.tier ?? 3));
     for (const f of on.slice(room)) { f.enabled = false; f.note = `${f.note ? `${f.note}, ` : ''}off: fewer filters find more items`; }
   }
 
   return { item, stats, summary: summarize(parsed, item, stats) };
+}
+
+/**
+ * A unique's roll: on when it is a good roll of its range (a low roll prices like any copy), min = the roll minus pct%
+ * of the range width (EE2), the roll itself when perfect. Fixed values are not searched. Returns its weight for the cap.
+ */
+function decideUniqueRoll(f: StatFilter, tpl: string, nums: number[], ranges: [number, number][], mod: ParsedMod, negated: boolean, pct: number): number {
+  const varying = ranges.filter(([a, b]) => b > a);
+  const key = KEY_RE.some((re) => re.test(tpl));
+  if (!varying.length || ranges.length !== nums.length) {
+    delete f.min; delete f.max;
+    // A corruption implicit like +1 to all skills: fixed, but it is what the copy sells for.
+    if (mod.kind === 'corruption' && key) { f.enabled = true; f.note = 'corrupted: key stat'; return 3; }
+    f.note = mod.kind === 'corruption' ? 'corrupted' : 'fixed value';
+    return 0;
+  }
+  // How good the roll is: 0 = worst of the range, 1 = best (mean over the numbers of the line).
+  const pos = ranges.map(([a, b], i) => (b > a ? Math.min(1, Math.max(0, (nums[i] - a) / (b - a))) : 1));
+  const roll = pos.reduce((t, x) => t + x, 0) / pos.length;
+  const width = ranges.reduce((t, [a, b]) => t + (b - a), 0) / ranges.length;
+  const low = ranges.reduce((t, [a]) => t + a, 0) / ranges.length;
+  const pctText = `${Math.round(roll * 100)}%`;
+  if (negated) {
+    // "reduced" on a unique can be a drawback or a perk: searched as it is, never ticked.
+    f.note = `unique roll ${pctText}`;
+    return 0;
+  }
+  if (typeof f.min === 'number') f.min = roll >= 1 ? f.value : Math.max(low, minByWidth(f.value, width, pct));
+  f.note = `unique roll ${pctText}`;
+  const valuable = key || VALUE_RE.some((re) => re.test(tpl));
+  if (roll < 0.3 && !key) return 0;
+  f.enabled = true;
+  return (key ? 3 : valuable ? 2 : 1) + roll;
+}
+
+/** The roll minus pct% of the range width, floored like minFor. */
+function minByWidth(value: number, width: number, pct: number): number {
+  const res = value - (width * pct) / 100;
+  const dp = Math.abs(value) >= 10 ? 0 : Math.abs(value) < 2.3 ? 2 : 1;
+  const r = 10 ** dp;
+  return Math.floor((res + Number.EPSILON) * r) / r;
 }
 
 /** Turns the filter on when the stat drives the price; returns how much it does (0 = not at all, 3 = key stat). */
