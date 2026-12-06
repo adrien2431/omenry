@@ -1,7 +1,7 @@
 {
   "name": "omenry",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Omenry: in-game item companion for Path of Exile 2. Crafting moves with real odds, grades, price checks, a target planner and an AI coach",
   "scripts": {
     "build": "pnpm --filter @omenry/overlay build",
