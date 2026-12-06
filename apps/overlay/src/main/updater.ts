@@ -38,6 +38,7 @@ export function startUpdater(opts: { log: (...p: unknown[]) => void; onChange: (
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.allowPrerelease = false;
   autoUpdater.allowDowngrade = false;
+  autoUpdater.disableWebInstaller = true; // the NSIS installer is a full one, not a web stub
 
   autoUpdater.on('checking-for-update', () => { if (state.status !== 'ready') set({ status: 'checking', error: undefined }); });
   autoUpdater.on('update-not-available', () => set({ status: 'latest', next: undefined, checkedAt: Date.now() }));
