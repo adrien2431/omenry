@@ -350,7 +350,7 @@ const DEFENCE_FLAT_RE = /^# to (armour|evasion rating)$/;
 const KEY_RE = [/^# to level of all .*skills$/, /^# to spirit$/, /^#% increased movement speed$/];
 const LOW_VALUE_RE = [
   /light radius/, /stun threshold/, /mana regeneration/, /life regeneration/, /accuracy rating/, /reduced .*duration/, /thorns/, /item rarity/,
-  /^gain # (life|mana) per enemy killed/, /flask|charm/, /attribute requirements/, /leeche?s?/, /^hits against you/, /critical damage bonus against you/,
+  /^gain # (life|mana) per enemy killed/, /flask|charm/, /attribute requirements/, /leech(?!.*physical damage as life)/,/^hits against you/, /critical damage bonus against you/,
   /on you$/, /knockback/, /^#% (increased|reduced) (freeze|ignite|shock|chill|stun|poison|bleed)/, /pierce/, /life recovery from flasks/,
 ];
 

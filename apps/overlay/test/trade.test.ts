@@ -149,6 +149,10 @@ describe('default filters', () => {
     expect(f.stats.find((s) => s.text === 'Adds 24 to 51 Physical Damage')?.enabled).toBe(false);
     expect(f.stats.find((s) => s.text === '109% increased Elemental Damage with Attacks')?.enabled).toBe(true);
     expect(f.stats.find((s) => s.kind === 'rune')?.enabled).toBe(false);
+    // Physical leech as life still drives the price: only the other leech stats are low value.
+    const life = defaultFilters(parseItemText(RARE_CROSSBOW.replace('of Physical Damage as Mana', 'of Physical Damage as Life')), { data });
+    const leech = life.stats.find((s) => s.text === 'Leeches 7.59% of Physical Damage as Life');
+    expect(leech?.note ?? 'missing').toMatch(/^T1/);
   });
 
   it('rare body armour: any body armour with that armour value, instead of the armour mods', () => {

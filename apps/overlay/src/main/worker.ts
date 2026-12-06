@@ -215,7 +215,8 @@ function alternative(text: string, cfg: Config, index: number): { total: number;
   const st = costStats(res.costs, budgetEx(cfg));
   return {
     total: all.length,
-    alt: { kind: r.kind, label: r.label, spec: r.spec, expected: res.expected, pWithinBudget: res.costs.length ? st.pWithinBudget : 1, p50: st.p50, p90: st.p90, truncated: res.truncated },
+    // The saved version keeps only what the user set: the base and item level come from the item copied later.
+    alt: { kind: r.kind, label: r.label, spec: { ...r.spec, pool: cfg.target!.pool, base: cfg.target!.base, ilvl: cfg.target!.ilvl }, expected: res.expected, pWithinBudget: res.costs.length ? st.pWithinBudget : 1, p50: st.p50, p90: st.p90, truncated: res.truncated },
   };
 }
 

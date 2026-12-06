@@ -162,7 +162,10 @@ async function alternatives(text: string, full: Analysis, seq: number) {
   const push = (pending: boolean) => { lastAnalysis = { ...full, plan: { ...p, alternatives: [...alts], altPending: pending } }; send('analysis', lastAnalysis); };
   push(true);
   for (let i = 0; ; i++) {
-    const r = await rpc<{ total: number; alt?: AltView }>({ type: 'alternative', text, config, index: i });
+    let r: { total: number; alt?: AltView };
+    // One easier version that fails to plan ends the list, it never leaves the spinner on or breaks the analysis.
+    try { r = await rpc({ type: 'alternative', text, config, index: i }); }
+    catch (err) { log('alternative', String(err)); if (seq === analyzeSeq) push(false); return; }
     if (seq !== analyzeSeq) return;
     if (r.alt) alts.push(r.alt);
     const more = i + 1 < r.total;
@@ -182,15 +185,14 @@ function watchCopyKey() {
   // Ctrl is tracked from its own key events: the hook's ctrlKey flag can miss it.
   const CTRL = new Set<number>([UiohookKey.Ctrl, UiohookKey.CtrlRight]);
   let ctrl = false, armed = false;
+  // Ctrl is tracked even while our own Ctrl+Alt+C is on its way: the user may let go of Ctrl meanwhile.
   uIOhook.on('keydown', (e) => {
-    if (injecting) return;
     if (CTRL.has(e.keycode)) ctrl = true;
-    else if (e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) armed = STANDALONE || gameActive;
+    else if (!injecting && e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) armed = STANDALONE || gameActive;
   });
   uIOhook.on('keyup', (e) => {
-    if (injecting) return;
     if (CTRL.has(e.keycode)) { ctrl = false; return; }
-    if (e.keycode !== UiohookKey.C || !armed) return;
+    if (injecting || e.keycode !== UiohookKey.C || !armed) return;
     armed = false;
     setTimeout(readItemFromClipboard, 60);
   });
@@ -221,18 +223,26 @@ function showPanel() {
 function setInteractive(v: boolean) {
   if (STANDALONE || v === interactive) return;
   interactive = v;
-  if (!v) hold = false;
+  // Esc or the overlay key with the cursor on the panel: it stays with the game until the cursor leaves the panel.
+  if (!v) { hold = false; waitLeave = true; }
   if (v) OverlayController.activateOverlay(); else OverlayController.focusTarget();
   send('interactive', v);
 }
 
 // The panel follows the mouse, like Exiled Exchange 2: resting on it hands it the mouse, leaving it hands the mouse
-// back to the game, so the inventory stays usable without pressing Esc. The hook only listens to mouse moves.
+// back to the game, so the inventory stays usable without pressing Esc. The hook only listens, it never sends input.
 const DWELL_MS = 250, LEAVE_PAD = 6;
 let hold = false; // the panel keeps the mouse while it is being dragged or a dropdown is open
+let holdAt = 0, waitLeave = false;
+function setHold(v: boolean) { hold = v; holdAt = Date.now(); }
 function trackMouse() {
   if (STANDALONE) return;
   let dwell: NodeJS.Timeout | undefined, entered = false;
+  // A dropdown closed without a change keeps its focus and sends nothing: the next click or Esc ends the hold.
+  // The click that opened it reaches the hook before the panel's message, hence the delay.
+  const release = () => { if (hold && Date.now() - holdAt > 100) hold = false; };
+  uIOhook.on('mousedown', release);
+  uIOhook.on('keydown', (e) => { if (e.keycode === UiohookKey.Escape) release(); });
   const onPanel = (p: Electron.Point, pad = 0) => {
     if (!win || !panelRect) return false;
     const b = win.getContentBounds(), x = b.x + panelRect.x, y = b.y + panelRect.y;
@@ -246,11 +256,12 @@ function trackMouse() {
       stopDwell();
       // Shift+Space can activate the panel with the mouse elsewhere: wait until it has been on the panel once.
       if (onPanel(p)) entered = true;
-      else if (entered && !hold && !onPanel(p, LEAVE_PAD)) setInteractive(false);
+      else if (entered && !hold && !onPanel(p, LEAVE_PAD)) { setInteractive(false); waitLeave = false; } // already left
       return;
     }
     entered = false;
-    if (!gameActive || !onPanel(p)) { stopDwell(); return; }
+    if (!onPanel(p)) waitLeave = false;
+    if (!gameActive || waitLeave || !onPanel(p)) { stopDwell(); return; }
     dwell ??= setTimeout(() => {
       dwell = undefined;
       if (gameActive && !interactive && onPanel(screen.getCursorScreenPoint())) { entered = true; setInteractive(true); }
@@ -390,7 +401,7 @@ function ipc() {
   ipcMain.handle('price-check', (_e, filters: PriceCheckFilters, fresh?: boolean) => priceCheck(filters, fresh));
   ipcMain.on('focus-game', () => setInteractive(false));
   ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });
-  ipcMain.on('panel-hold', (_e, v: boolean) => { hold = v === true; });
+  ipcMain.on('panel-hold', (_e, v: boolean) => { setHold(v === true); });
   // Only known PoE sites: the panel can never make the app open an arbitrary URL.
   ipcMain.on('open-external', (_e, url: string) => { if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/omenry)/.test(url)) void shell.openExternal(url); });
   ipcMain.handle('ai-goal', async (_e, wish: string) => aiGoal(wish));
