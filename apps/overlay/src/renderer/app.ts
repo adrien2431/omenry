@@ -68,7 +68,7 @@ const S = {
   spending: false,
   ai: { out: '', status: '', busy: false, note: '', wish: '', q: '' },
   /** Target picker: side shown (all, prefix, suffix) and order (A-Z or most likely first). */
-  pick: { side: '' as '' | 'prefix' | 'suffix', sort: 'az' as 'az' | 'odds' },
+  pick: { side: '' as '' | 'prefix' | 'suffix', sort: 'az' as 'az' | 'odds', all: false },
   /** Target tab: the optional prices section is open. */
   tPrices: false,
   allMoves: false,
@@ -160,9 +160,13 @@ function renderHead() {
   const it = S.a?.item;
   $('drag').className = `head ${it ? `r-${it.rarity}` : ''}`;
   $('item-name').textContent = it ? it.name || it.base : 'Omenry';
-  $('item-sub').textContent = it
-    ? `${it.name && it.name !== it.base ? `${it.base} · ` : ''}${t('item level {n}', { n: it.ilvl })}${it.quality ? ` · ${t('quality {n}%', { n: it.quality })}` : ''}${it.corrupted ? ` · ${t('corrupted')}` : ''}`
-    : t('Hover an item in game and press {k}', { k: copyKey() });
+  if (it) {
+    fill($('item-sub'),
+      it.name && it.name !== it.base ? h('span', { class: 'sub-base' }, it.base) : null,
+      h('span', { class: 'prop' }, `${t('Item level')} `, h('b', {}, String(it.ilvl))),
+      it.quality ? h('span', { class: 'prop' }, `${t('Quality')} `, h('b', {}, `+${pctS(String(it.quality))}`)) : null,
+      it.corrupted ? h('span', { class: 'prop corrupted' }, t('corrupted')) : null);
+  } else $('item-sub').textContent = t('Hover an item in game and press {k}', { k: copyKey() });
   const n = S.cfg.allowed?.length;
   fill($('btn-cur'), icon('Exalted Orb', 16), h('span', {}, n == null ? t('Currency') : t('{n} currencies', { n })));
   $('btn-cur').title = t('My crafting currency');
@@ -172,15 +176,15 @@ const copyKey = () => S.cfg.copyKey || 'Ctrl+Alt+C';
 
 // ---------- at a glance: tier, price, DPS, target ----------
 const TIER_TEXT: Record<string, string> = { S: 'Top item', A: 'Strong item', B: 'Decent item', C: 'Weak item' };
-/** What to do with the item, from the grade verdict: glyph, word, hint, colour. */
-const VERDICT_CARD: Record<string, [string, string, string, string]> = {
-  'Valuable: price check it': ['★', 'Valuable', 'price check it', 'top'],
-  'Unique: price check it': ['★', 'Unique', 'price check it', 'top'],
-  'Good to use or sell': ['✓', 'Good', 'use or sell', 'good'],
-  'Good crafting base': ['⚒', 'Craft it', 'good base', 'craft'],
-  'Usable while leveling': ['↑', 'Leveling', 'usable while leveling', 'ok'],
-  'Usable: sell cheap or use it': ['~', 'Usable', 'sell cheap or use it', 'ok'],
-  'Vendor it': ['✕', 'Weak', 'vendor it', 'weak'],
+/** What to do with the item, from the grade verdict: word, hint, colour. */
+const VERDICT_CARD: Record<string, [string, string, string]> = {
+  'Valuable: price check it': ['Valuable', 'price check it', 'top'],
+  'Unique: price check it': ['Unique', 'price check it', 'top'],
+  'Good to use or sell': ['Good', 'use or sell', 'good'],
+  'Good crafting base': ['Craft it', 'good base', 'craft'],
+  'Usable while leveling': ['Leveling', 'usable while leveling', 'ok'],
+  'Usable: sell cheap or use it': ['Usable', 'sell cheap or use it', 'ok'],
+  'Vendor it': ['Weak', 'vendor it', 'weak'],
 };
 function renderCards() {
   const el = $('cards'), a = S.a;
@@ -199,7 +203,7 @@ function renderCards() {
   const vc = g && VERDICT_CARD[g.verdict];
   if (g) {
     kids.push(vc
-      ? card(`verdict v-${vc[3]}`, t('Verdict'), [h('span', { class: 'vglyph' }, vc[0]), t(vc[1])], t(vc[2]), tr(g.verdict))
+      ? card(`verdict v-${vc[2]}`, t('Verdict'), t(vc[0]), t(vc[1]), tr(g.verdict))
       : card('verdict', t('Verdict'), tr(g.verdict), '', tr(g.verdict)));
   }
   kids.push(priceCard());
@@ -632,7 +636,7 @@ function targetTab() {
       h('input', { type: 'text', placeholder: t('Search (spirit, minion, life…)'), value: S.ladderFilter, oninput: (e: Event) => { S.ladderFilter = (e.target as HTMLInputElement).value; renderTabKeepFocus(); } }),
       h('div', { class: 'seg' }, segBtn('', t('All')), segBtn('prefix', 'P'), segBtn('suffix', 'S')),
       h('button', { class: `chip sm ${S.pick.sort === 'odds' ? 'on' : ''}`, title: t('Most likely first: chance the next random modifier (Exalted Orb) is this one'), onclick: () => { S.pick.sort = S.pick.sort === 'odds' ? 'az' : 'odds'; renderTab(); } }, t('Likely first'))),
-    h('div', { class: 'list' }, avail.slice(0, 80).map((l) => {
+    h('div', { class: 'list' }, (S.pick.all ? avail : avail.slice(0, f ? 80 : 3)).map((l) => {
       const o = odds.get(oddsKey(l.key)), top = o?.tiers[0];
       return h('div', {
         class: 'pick', onclick: () => {
@@ -648,10 +652,9 @@ function targetTab() {
       h('span', { class: 'pick-t' }, l.tierList?.length > 1 ? t('{n} tiers', { n: l.tierList.length }) : ''),
       h('span', { class: 'pick-add' }, '+'));
     })),
+    !f && (S.pick.all || avail.length > 3) ? h('button', { class: 'more', onclick: () => { S.pick.all = !S.pick.all; renderTab(); } },
+      S.pick.all ? t('Show fewer') : t('Show {n} more', { n: avail.length - 3 })) : null,
     !S.ladders.length ? h('div', { class: 'hint' }, h('span', { class: 'spin' }), t(' Loading modifiers…')) : null,
-    // ---- the item as it is
-    h('h4', {}, t('On the item')),
-    modsCard(a),
     a.warnings.length ? h('div', { class: 'hint' }, a.warnings.slice(0, 3).map(tr).join(' · ')) : null,
   ];
 }
