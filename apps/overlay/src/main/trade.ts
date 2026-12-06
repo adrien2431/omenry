@@ -633,6 +633,8 @@ function decideEnabled(f: StatFilter, tpl: string, mod: ParsedMod, totals: Pseud
     return 0;
   }
   if (minor && tier !== undefined && tier <= 2) { f.enabled = true; f.note = `T${tier}`; return 1; }
+  // A top roll of a stat no list knows (new league mods...): on, but the first to go when there is no room.
+  if (tier !== undefined && tier <= 2) { f.enabled = true; f.note = `T${tier}`; return 0.5; }
   f.note = tier ? `T${tier}: minor stat` : 'minor stat';
   return 0;
 }

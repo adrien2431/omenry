@@ -155,6 +155,17 @@ describe('default filters', () => {
     expect(leech?.note ?? 'missing').toMatch(/^T1/);
   });
 
+  it('a top roll of a stat no list knows is on, last in line', () => {
+    const txt = RARE_RING.replace('{ Suffix Modifier "of the Penguin"', '{ Prefix Modifier "Regal" (Tier: 1) — Aura }\n30(25-30)% increased Presence Area of Effect\n'
+      + '{ Prefix Modifier "Mystic" (Tier: 1) — Caster }\n80(75-89)% increased Spell Damage\n{ Suffix Modifier "of the Penguin"');
+    const f = defaultFilters(parseItemText(txt), { data });
+    expect(f.stats.find((s) => s.text === '30% increased Presence Area of Effect')).toMatchObject({ enabled: true, note: 'T1' });
+    // Room for one stat besides the resistance total: the known valuable stat wins.
+    const few = defaultFilters(parseItemText(txt), { data, maxEnabled: 2 });
+    expect(few.stats.find((s) => s.text === '80% increased Spell Damage')?.enabled).toBe(true);
+    expect(few.stats.find((s) => s.text === '30% increased Presence Area of Effect')?.enabled).toBe(false);
+  });
+
   it('rare body armour: any body armour with that armour value, instead of the armour mods', () => {
     const f = defaultFilters(parseItemText(RARE_BODY), { data });
     expect(f.item.baseType.enabled).toBe(false);
