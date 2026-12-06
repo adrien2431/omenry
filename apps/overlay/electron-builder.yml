@@ -1,6 +1,9 @@
 # Windows installer (NSIS) and auto-update feed. Docs: https://www.electron.build
 appId: io.github.adrien2431.omenry
 productName: Omenry
+# The workspace package is @omenry/overlay; the installed app is plain "omenry" (install folder, app name).
+extraMetadata:
+  name: omenry
 copyright: Copyright © 2026 adrien2431
 
 directories:
