@@ -11,11 +11,14 @@ onlyBuiltDependencies:
 
 # Supply-chain safety: never install a version published less than 7 days ago (same delay as Dependabot).
 minimumReleaseAge: 10080
+# Except this security fix (Dependabot alert), by the package's own author.
+minimumReleaseAgeExclude:
+  - minimatch@11.0.10
 
 # Build-time tools pulled in by electron-builder, forced past their security fixes (Dependabot alerts).
 overrides:
   tar: ^8.0.2
-  minimatch@>=7.0.0 <11.0.8: ^11.0.8
+  minimatch@>=7.0.0 <11.0.10: ^11.0.10
 
 # Squirrel installer tooling pulled in by electron-builder; the app ships an NSIS installer instead.
 ignoredBuiltDependencies:
