@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@omenry/engine": "workspace:*",
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.11",
     "electron": "42.11.18",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.1",
