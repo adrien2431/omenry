@@ -26,7 +26,7 @@
     "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.9"
+    "vitest": "^4.1.11"
   },
   "author": "adrien2431",
   "homepage": "https://github.com/adrien2431/omenry"
