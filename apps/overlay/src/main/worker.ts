@@ -180,7 +180,7 @@ function spend(text: string, cfg: Config): SpendView {
   if (!state) throw new Error('Unknown item.');
   const goal = goalOf(cfg, state);
   const a = new Advisor(game!, goal, { prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), maxItemValue: cfg.maxItemValue });
-  const r = a.spend(state, {}, 100, cfg.spendBudget);
+  const r = a.spend(state, undefined, 100, cfg.spendBudget);
   return { ...r, from: a.score(state), unit: goal.unit };
 }
 

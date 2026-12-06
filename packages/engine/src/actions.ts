@@ -174,6 +174,7 @@ export interface ApplyOptions {
 export function apply(game: Game, s: ItemState, a: Action, opt: ApplyOptions = {}): ApplyResult {
   if (s.corrupted) return illegal('Corrupted items cannot be modified.');
   if (s.sanctified) return illegal('Sanctified items cannot be modified.');
+  if (s.unique) return illegal('Unique items cannot be crafted with currency.');
   const open = openSlots(s);
   switch (a.kind) {
     case 'transmute': {
@@ -425,27 +426,28 @@ export function enumerateOffers(rc: RC, group: (m: ModDef) => string): { picks: 
 function sampleOffer(rc: NonNullable<ReturnType<typeof revealCandidates>>, rng: () => number): ModDef[] {
   const picks: ModDef[] = [];
   const used = new Set<string>();
-  const fam = (m: ModDef) => m.families.join('+');
+  const free = (m: ModDef) => !m.families.some((f) => used.has(f));
+  const take = (m: ModDef) => { picks.push(m); m.families.forEach((f) => used.add(f)); };
   let nDes = rng() < DESECRATED_COUNT[0] ? 1 : rng() < DESECRATED_COUNT[1] / (1 - DESECRATED_COUNT[0]) ? 2 : 3;
   if (!rc.exclusive.length) nDes = 0;
   const lich = rc.veil?.lich;
   if (lich) {
     const l = rc.exclusive.filter((m) => m.lich === lich);
-    if (l.length) { const m = l[Math.floor(rng() * l.length)]; picks.push(m); used.add(fam(m)); nDes = Math.max(0, nDes - 1); }
+    if (l.length) { take(l[Math.floor(rng() * l.length)]); nDes = Math.max(0, nDes - 1); }
   }
   for (let i = 0; i < nDes; i++) {
-    const c = rc.exclusive.filter((m) => !used.has(fam(m)));
+    const c = rc.exclusive.filter(free);
     if (!c.length) break;
-    const m = c[Math.floor(rng() * c.length)]; picks.push(m); used.add(fam(m));
+    take(c[Math.floor(rng() * c.length)]);
   }
   while (picks.length < 3) {
-    const c = rc.normal.filter((x) => !used.has(fam(x.mod)));
+    const c = rc.normal.filter((x) => free(x.mod));
     const W = totalWeight(c);
     if (!W) break;
     let r = rng() * W;
     let chosen = c[c.length - 1].mod;
     for (const x of c) { r -= x.w; if (r <= 0) { chosen = x.mod; break; } }
-    picks.push(chosen); used.add(fam(chosen));
+    take(chosen);
   }
   return picks;
 }

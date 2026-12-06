@@ -137,11 +137,17 @@ export class Planner {
     }
     const flags = [
       s.mods.some((m) => m.crafted) ? 'c' : '', s.mods.some((m) => m.desecrated) ? 'd' : '', s.mods.some((m) => m.fractured) ? 'f' : '',
+      // What changes the moves an item allows must split nodes: a corrupted, sanctified or unique start would otherwise
+      // swallow the fresh base and every state the restart route reaches, and a catalysed start would lend the fresh
+      // base its catalysing exaltation.
+      s.corrupted ? 'x' : '', s.sanctified ? 'z' : '', s.unique ? 'u' : '', s.catalyst?.length && s.quality ? 'k' : '',
+      s.extraCaps ? `e${s.extraCaps.prefix}${s.extraCaps.suffix}` : '',
     ].join('');
     const need = this.target.need ?? this.target.requirements.length;
     const possible = ev.status.filter((x) => x !== 'blocked').length;
-    const dead = !!s.corrupted || !!s.sanctified || possible < need;
-    const key = `${s.rarity}|${ev.status.map((x) => x[0]).join('')}|${j.p}${j.s}${j.fp}${j.fs}${j.dp}${j.ds}|${veil}|${flags}`;
+    const dead = !!s.corrupted || !!s.sanctified || !!s.unique || possible < need;
+    // Base and item level too: the fresh base is the target's, which may differ from the item's.
+    const key = `${s.base}@${s.ilvl}|${s.rarity}|${ev.status.map((x) => x[0]).join('')}|${j.p}${j.s}${j.fp}${j.fs}${j.dp}${j.ds}|${veil}|${flags}`;
     return { key, done: ev.done, dead, status: ev.status };
   }
 
@@ -190,6 +196,7 @@ export class Planner {
     };
     if (s.rarity === 'normal') {
       for (const k of st) push({ kind: 'transmute', strength: k, omens: [] });
+      for (const oms of [[], ['sinistral-alchemy'], ['dextral-alchemy']] as OmenId[][]) push({ kind: 'alchemy', omens: oms });
     } else if (s.rarity === 'magic') {
       for (const k of st) push({ kind: 'augment', strength: k, omens: [] });
       for (const k of st) push({ kind: 'regal', strength: k, omens: [] });
@@ -273,8 +280,8 @@ export class Planner {
     const rng = mulberry32(this.o.seed ?? 12345);
     this.startIdx = this.node(clone(start));
     const fresh: ItemState = {
+      // A bought base: no quality, no catalyst.
       base: this.target.base ?? start.base, pool: this.target.pool, ilvl: this.target.ilvl ?? start.ilvl, rarity: 'normal', mods: [],
-      quality: start.quality, catalyst: start.catalyst,
     };
     this.freshIdx = this.node(fresh);
     const queue = [this.startIdx, this.freshIdx];
@@ -407,7 +414,8 @@ export class Planner {
     for (const t of n.trans) {
       const items = actionItems(t.action, n.rep);
       const pr = this.price(items);
-      const expected = this.q(n, t, i);
+      // Cost of doing this once, then following the plan (a repeat of it included only if the plan would repeat it).
+      const expected = t.offers ? this.q(n, t, i) : t.outs.reduce((a, [j, p]) => a + p * this.V[j], t.cost);
       let pDone = 0, pGain = 0, pLoss = 0;
       const outs: OutcomeSummary[] = [];
       const addOut = (j: number, p: number) => {

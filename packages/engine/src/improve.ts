@@ -77,7 +77,7 @@ export function improveActions(game: Game, s: ItemState, allowLegacy = false): A
   const push = (a: Action) => { if (ok(a.omens)) out.push(a); };
   const st: Strength[] = ['normal', 'greater', 'perfect'];
   const ess = (perfect: boolean) => [...new Set(game.pool(s.pool).essences.filter((e) => e.perfect === perfect).map((e) => e.essence))];
-  if (s.corrupted || s.sanctified) return out;
+  if (s.corrupted || s.sanctified || s.unique) return out;
   if (s.mods.some((m) => m.unrevealed)) { push({ kind: 'reveal', omens: [] }); return out; }
   if (s.rarity === 'normal') {
     for (const k of st) push({ kind: 'transmute', strength: k, omens: [] });
@@ -244,13 +244,14 @@ export class Advisor {
    * Simulates spending greedily (best affordable action until nothing helps).
    * With `budget` (exalts) the allowed currencies are unlimited but the total spent stays under the budget.
    */
-  spend(s: ItemState, inv: Inventory, runs = 150, budget = Infinity): SpendResult {
+  /** `inv`: what the player holds, spent down as the runs go; left out, every currency counts as available. */
+  spend(s: ItemState, inv?: Inventory, runs = 150, budget = Infinity): SpendResult {
     const finals: number[] = [];
     const used: Record<string, number> = {};
     const first = new Map<string, number>();
     for (let r = 0; r < runs; r++) {
       let st = s;
-      const left = { ...inv };
+      const left = inv && { ...inv };
       let spent = 0;
       for (let step = 0; step < 30; step++) {
         const o = this.options(st, this.allowedSet ? undefined : left).filter((x) => x.have && !x.valuable && x.gain > 1e-6 && spent + x.cost <= budget);
@@ -259,7 +260,7 @@ export class Advisor {
         const a = o.filter((x) => x.gain >= top * 0.9).sort((x, y) => x.cost - y.cost)[0];
         if (step === 0) first.set(a.label, (first.get(a.label) ?? 0) + 1);
         spent += a.cost;
-        for (const n of a.items) { left[n] = (left[n] ?? 0) - 1; used[n] = (used[n] ?? 0) + 1 / runs; }
+        for (const n of a.items) { if (left) left[n] = (left[n] ?? 0) - 1; used[n] = (used[n] ?? 0) + 1 / runs; }
         const res = apply(this.game, st, a.action, { samples: 60, rng: this.rng });
         if (res.offers) {
           const off = pickP(res.offers.map((x) => [x, x.p] as const), this.rng);
