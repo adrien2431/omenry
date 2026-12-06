@@ -69,8 +69,13 @@ function extractModsView(html: string): Record<string, any> | null {
   }
   return null;
 }
-const stripHtml = (s: string) => s.replace(/<span class="ndash">—<\/span>/g, '-').replace(/<[^>]+>/g, '').replace(/&ndash;|—/g, '-')
-  .replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+const ENTITIES: Record<string, string> = { '&amp;': '&', '&#39;': "'", '&quot;': '"', '&ndash;': '-' };
+/** Plain text of a poe2db cell: tags removed until none is left, then entities decoded in one pass (no double decoding). */
+function stripHtml(s: string): string {
+  let t = s.replace(/<span class="ndash">—<\/span>/g, '-'), prev: string;
+  do { prev = t; t = t.replace(/<[^<>]*>/g, ''); } while (t !== prev);
+  return t.replace(/[<>]/g, '').replace(/&(?:amp|#39|quot|ndash);/g, (e) => ENTITIES[e]).replace(/—/g, '-').replace(/\s+/g, ' ').trim();
+}
 const numbersOf = (s: string) => (s.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
 
 function sideOf(gen: string): Side | null {

@@ -38,7 +38,26 @@ export interface ParsedItem {
 }
 
 const SEP = /^-{8}$/;
-const HEADER = /^\{\s*(?<kind>[^"}—]+?)(?:\s+"(?<name>[^"]*)")?(?:\s*\(Tier:\s*(?<tier>\d+)\))?(?:\s*\(Rank:\s*\d+\))?\s*(?:—\s*(?<tags>[^}—]*))?(?:—[^}]*)?\}$/;
+/**
+ * Mod header of an advanced copy: { Prefix Modifier "Hale" (Tier: 1) — Life }. Parsed by hand: a single regex for it
+ * backtracks badly on long runs of spaces (the clipboard is untrusted input).
+ */
+function parseHeader(l: string): { kind: string; name?: string; tier?: number; tags: string[] } {
+  const body = l.slice(1, -1);
+  const dash = body.indexOf('—');
+  const head = dash < 0 ? body : body.slice(0, dash);
+  const q1 = head.indexOf('"'), q2 = q1 < 0 ? -1 : head.indexOf('"', q1 + 1);
+  const paren = head.indexOf('(');
+  const kindEnd = Math.min(q1 < 0 ? head.length : q1, paren < 0 ? head.length : paren);
+  const tier = /\(Tier: ?(\d+)\)/.exec(head)?.[1];
+  const tags = dash < 0 ? '' : body.slice(dash + 1).split('—')[0];
+  return {
+    kind: head.slice(0, kindEnd).trim(),
+    name: q2 > q1 ? head.slice(q1 + 1, q2) : undefined,
+    tier: tier ? Number(tier) : undefined,
+    tags: tags.split(',').map((s) => s.trim()).filter(Boolean),
+  };
+}
 const NUM = /(?<value>(?<![\d)])[+-]?\d+(?:\.\d+)?)(?:\((?<min>-?[\d.]+)(?:-(?<max>-?[\d.]+))?\))?/g;
 
 export function isItemText(text: string): boolean {
@@ -64,8 +83,8 @@ export function parseItemText(text: string): ParsedItem {
   const plate = sections[0] ?? [];
   const rest: string[] = [];
   for (const l of plate) {
-    const m = /^Item Class:\s*(.+)$/.exec(l); if (m) { item.itemClass = m[1]; continue; }
-    const r = /^Rarity:\s*(.+)$/.exec(l); if (r) { item.rarity = r[1]; continue; }
+    const m = /^Item Class:\s*(\S.*)$/.exec(l); if (m) { item.itemClass = m[1]; continue; }
+    const r = /^Rarity:\s*(\S.*)$/.exec(l); if (r) { item.rarity = r[1]; continue; }
     rest.push(stripMarkup(l));
   }
   if (item.rarity === 'Rare' || item.rarity === 'Unique') { item.name = rest[0] ?? ''; item.baseType = rest[1] ?? rest[0] ?? ''; }
@@ -85,7 +104,7 @@ export function parseItemText(text: string): ParsedItem {
     if (il) { item.ilvl = Number(il[1]); continue; }
     const q = sec.map((l) => /^Quality(?: \(([^)]*)\))?:\s*\+?(\d+)%/.exec(l)).find(Boolean);
     if (q) { item.quality = Number(q[2]); if (q[1]) item.qualityTags = catalystTags(q[1]); }
-    const so = sec.map((l) => /^Sockets:\s*(.+)$/.exec(l)).find(Boolean);
+    const so = sec.map((l) => /^Sockets:\s*(\S.*)$/.exec(l)).find(Boolean);
     if (so) { item.sockets = so[1].trim().split(/\s+/).length; continue; }
 
     if (sec.some((l) => l.startsWith('{'))) {
@@ -117,13 +136,13 @@ function parseModSection(sec: string[], item: ParsedItem) {
   for (const l of sec) {
     if (l.startsWith('{') && l.endsWith('}')) {
       flush();
-      const h = HEADER.exec(l);
-      const kindText = (h?.groups?.kind ?? l.slice(1, -1)).trim();
+      const h = parseHeader(l);
+      const kindText = h.kind;
       cur = {
         kind: kindOf(kindText),
-        affix: h?.groups?.name,
-        tier: h?.groups?.tier ? Number(h.groups.tier) : undefined,
-        tags: (h?.groups?.tags ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+        affix: h.name,
+        tier: h.tier,
+        tags: h.tags,
         fractured: /Fractured/.test(kindText),
         desecrated: /Desecrated/.test(kindText),
         crafted: /Crafted/.test(kindText),
@@ -185,7 +204,8 @@ function catalystTags(label: string): string[] {
 }
 
 export function stripMarkup(s: string): string {
-  return s.replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1');
+  // No '[' inside the brackets: a run of '[' would make each start rescan the line.
+  return s.replace(/\[([^\][|]+)\|([^\][]+)\]/g, '$2').replace(/\[([^\][]+)\]/g, '$1');
 }
 
 /** Turns a stat line into a template with '#' for numbers, for matching against mod texts. */
@@ -195,14 +215,14 @@ export function templateOf(line: string): string {
 
 /** "Stack Size: 12/40" on a currency / omen / essence / bone: returns the name and count (for the inventory). */
 export function parseCurrencyStack(text: string): { name: string; count: number; itemClass: string } | undefined {
-  const t = text.replace(/\r/g, '');
-  const rarity = /^Rarity:\s*(.+)$/m.exec(t)?.[1];
-  if (rarity !== 'Currency') return undefined;
-  const cls = /^Item Class:\s*(.+)$/m.exec(t)?.[1] ?? '';
-  const lines = t.split('\n').map((l) => l.trim());
+  const lines = text.replace(/\r/g, '').split('\n').map((l) => l.trim());
+  const field = (key: string) => lines.find((l) => l.startsWith(key))?.slice(key.length).trim();
+  if (field('Rarity:') !== 'Currency') return undefined;
+  const cls = field('Item Class:') ?? '';
   const ri = lines.findIndex((l) => l.startsWith('Rarity:'));
   const name = stripMarkup(lines[ri + 1] ?? '');
-  const st = /^Stack Size:\s*([\d,. ]+)\s*\/\s*[\d,. ]+/m.exec(t);
-  const count = st ? Number(st[1].replace(/[^\d]/g, '')) : 1;
+  const st = lines.find((l) => l.startsWith('Stack Size:'));
+  const slash = st ? st.indexOf('/') : -1;
+  const count = st && slash > 0 ? Number(st.slice(11, slash).replace(/[^\d]/g, '')) || 1 : 1;
   return name ? { name, count, itemClass: cls } : undefined;
 }
