@@ -1,5 +1,5 @@
 // Messages shared by the main process, the engine worker and the panel.
-import type { Goal, TargetSpec } from '@poe2c/engine';
+import type { Goal, TargetSpec } from '@omenry/engine';
 
 export interface Config {
   /** Goal id from GOALS, or 'custom' (customGoal), or 'target' (target spec). */

@@ -1,25 +1,25 @@
 {
-  "name": "poe2-crafter",
+  "name": "omenry",
   "private": true,
   "version": "0.1.0",
-  "description": "PoE2 Crafter: in-game crafting overlay for Path of Exile 2, with odds, a planner, price checks and an AI coach",
+  "description": "Omenry: in-game item companion for Path of Exile 2. Crafting moves with real odds, grades, price checks, a target planner and an AI coach",
   "scripts": {
-    "build": "pnpm --filter @poe2c/overlay build",
-    "start": "pnpm --filter @poe2c/overlay start",
-    "dev": "pnpm --filter @poe2c/overlay dev",
-    "dist:dir": "pnpm --filter @poe2c/overlay dist:dir",
-    "dist": "pnpm --filter @poe2c/overlay dist",
+    "build": "pnpm --filter @omenry/overlay build",
+    "start": "pnpm --filter @omenry/overlay start",
+    "dev": "pnpm --filter @omenry/overlay dev",
+    "dist:dir": "pnpm --filter @omenry/overlay dist:dir",
+    "dist": "pnpm --filter @omenry/overlay dist",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "data:fetch": "pnpm --filter @poe2c/data pull",
-    "data:build": "pnpm --filter @poe2c/data build",
-    "data:icons": "pnpm --filter @poe2c/data icons",
+    "data:fetch": "pnpm --filter @omenry/data pull",
+    "data:build": "pnpm --filter @omenry/data build",
+    "data:icons": "pnpm --filter @omenry/data icons",
     "release": "node scripts/release.mjs"
   },
   "packageManager": "pnpm@10.29.1",
   "repository": {
     "type": "git",
-    "url": "https://github.com/adrien2431/poe2-crafter.git"
+    "url": "https://github.com/adrien2431/omenry.git"
   },
   "engines": {
     "node": ">=22"

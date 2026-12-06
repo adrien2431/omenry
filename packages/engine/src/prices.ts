@@ -10,7 +10,7 @@ export interface PriceTable {
 }
 
 export const NINJA_TYPES = ['Currency', 'Essences', 'Ritual', 'Abyss', 'Delirium', 'Runes', 'SoulCores', 'Breach', 'Expedition', 'Verisium', 'Fragments'];
-const UA = 'poe2-crafter/0.1 (personal crafting assistant; non-commercial)';
+const UA = 'omenry/0.1 (personal crafting assistant; non-commercial)';
 
 /** Rough fallbacks (exalts) used when an item has no market line. Flagged as estimates in the UI. */
 export const FALLBACK_EX: Record<string, number> = {

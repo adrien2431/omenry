@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { priceOf, type ParsedItem, type ParsedMod, type PriceTable } from '@poe2c/engine';
+import { priceOf, type ParsedItem, type ParsedMod, type PriceTable } from '@omenry/engine';
 import type {
   DefaultFilterOptions, ItemFilters, Listing, PriceCheckFilters, PriceCheckResult, PriceEstimate, PropFilter, PropId,
   StatFilter, TradeRarity, TradeStatKind, TradeStatus, Verdict,
@@ -34,7 +34,7 @@ export interface TradeData {
 }
 
 export const TRADE_SITE = 'https://www.pathofexile.com';
-export const DEFAULT_UA = 'poe2-crafter/0.1 (price check)';
+export const DEFAULT_UA = 'omenry/0.1 (price check)';
 const DATA_MAX_AGE = 24 * 3600_000;
 const RESULT_TTL = 5 * 60_000;
 /** Listings fetched per check: the fetch endpoint takes at most 10 ids. */

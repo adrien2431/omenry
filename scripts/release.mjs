@@ -32,9 +32,9 @@ for (const file of [APP, ROOT]) {
 }
 git('add', APP, ROOT);
 git('commit', '--quiet', '-m', `chore(release): ${tag}`);
-git('tag', '--annotate', tag, '-m', `PoE2 Crafter ${next}`);
+git('tag', '--annotate', tag, '-m', `Omenry ${next}`);
 git('push', '--atomic', 'origin', 'main', tag);
-console.log(`Released ${tag}: https://github.com/adrien2431/poe2-crafter/actions/workflows/release.yml`);
+console.log(`Released ${tag}: https://github.com/adrien2431/omenry/actions/workflows/release.yml`);
 
 function bump(v, how) {
   const [ma, mi, pa] = v.split('.').map(Number);

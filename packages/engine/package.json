@@ -1,5 +1,5 @@
 {
-  "name": "@poe2c/engine",
+  "name": "@omenry/engine",
   "private": true,
   "type": "module",
   "main": "src/index.ts",

@@ -1,4 +1,4 @@
-// PoE2 Crafter Assistant - Electron main process.
+// Omenry - Electron main process.
 // In game: a transparent click-through overlay attached to the "Path of Exile 2" window (electron-overlay-window,
 // the same model as Exiled Exchange 2). It reacts when YOU copy an item with Ctrl+Alt+C: a passive key listener sees
 // the key press and we read the clipboard once for it (GGG: one read per manual key press). We never send keys or
@@ -8,7 +8,7 @@ import { Worker } from 'node:worker_threads';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OverlayController, OVERLAY_WINDOW_OPTS } from 'electron-overlay-window';
-import { fetchNinjaPrices, emptyPrices, isItemText, parseItemText, GOALS, type PriceTable, type TargetSpec } from '@poe2c/engine';
+import { fetchNinjaPrices, emptyPrices, isItemText, parseItemText, GOALS, type PriceTable, type TargetSpec } from '@omenry/engine';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
 import { TradeClient } from './trade.ts';
 import { startUpdater, type Updater } from './updater.ts';
@@ -213,7 +213,7 @@ function watchPanel(w: BrowserWindow) {
 function createWindow() {
   const webPreferences = { preload: join(DIST, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false };
   if (STANDALONE) {
-    win = new BrowserWindow({ width: 470, height: 900, title: 'PoE2 Crafter', backgroundColor: '#14110d', autoHideMenuBar: true, webPreferences });
+    win = new BrowserWindow({ width: 470, height: 900, title: 'Omenry', backgroundColor: '#14110d', autoHideMenuBar: true, webPreferences });
     win.loadFile(join(DIST, 'renderer', 'index.html'), { query: { mode: 'standalone' } });
     win.on('closed', () => app.quit());
     watchPanel(win);
@@ -228,7 +228,7 @@ function createWindow() {
   });
   OverlayController.events.on('attach', (ev: { hasAccess?: boolean }) => {
     if (ev.hasAccess === false) {
-      dialog.showErrorBox('PoE2 window - no access', 'Path of Exile 2 runs with administrator rights.\nRestart PoE2 Crafter as administrator.');
+      dialog.showErrorBox('PoE2 window - no access', 'Path of Exile 2 runs with administrator rights.\nRestart Omenry as administrator.');
     }
     // The library treats the game as focused on attach, but sends no 'focus' event for it.
     gameActive = true;
@@ -249,7 +249,7 @@ function trayIcon() {
 
 function createTray() {
   tray = new Tray(trayIcon());
-  tray.setToolTip(`PoE2 Crafter ${app.getVersion()}`);
+  tray.setToolTip(`Omenry ${app.getVersion()}`);
   refreshTray();
 }
 
@@ -261,7 +261,7 @@ function refreshTray() {
     : u.status === 'downloading' ? [{ label: `Downloading ${u.next}…`, enabled: false }]
     : [{ label: 'Check for updates', click: () => void updater?.check().then(announce) }];
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: `PoE2 Crafter ${app.getVersion()}`, enabled: false },
+    { label: `Omenry ${app.getVersion()}`, enabled: false },
     { type: 'separator' },
     { label: 'Show panel', click: () => { send('panel', { visible: true }); setInteractive(true); } },
     { label: 'Refresh prices', click: () => void refreshPrices(true) },
@@ -321,7 +321,7 @@ function ipc() {
   ipcMain.on('focus-game', () => setInteractive(false));
   ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });
   // Only known PoE sites: the panel can never make the app open an arbitrary URL.
-  ipcMain.on('open-external', (_e, url: string) => { if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/poe2-crafter)/.test(url)) void shell.openExternal(url); });
+  ipcMain.on('open-external', (_e, url: string) => { if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/omenry)/.test(url)) void shell.openExternal(url); });
   ipcMain.handle('ai-goal', async (_e, wish: string) => aiGoal(wish));
   ipcMain.handle('ai-explain', async (_e, question: string) => aiExplain(question));
   ipcMain.on('ai-cancel', () => cancelAll());

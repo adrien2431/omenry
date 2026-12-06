@@ -4,7 +4,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { emptyPrices, parseItemText, type PriceTable } from '@poe2c/engine';
+import { emptyPrices, parseItemText, type PriceTable } from '@omenry/engine';
 import { MAGIC_MACE, RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
 import {
   buildQuery, currencyCheck, defaultFilters, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
@@ -337,7 +337,7 @@ describe('price check (recorded trade2 answers)', () => {
       throw new Error(`unexpected ${url}`);
     };
     let t = Date.parse('2026-12-06T12:00:00Z');
-    const client = new TradeClient({ fetch, cacheDir: mkdtempSync(join(tmpdir(), 'poe2c-trade-')), now: () => t, sleep: async (ms) => { t += ms; } });
+    const client = new TradeClient({ fetch, cacheDir: mkdtempSync(join(tmpdir(), 'omenry-trade-')), now: () => t, sleep: async (ms) => { t += ms; } });
     return { client, calls };
   }
 
@@ -373,7 +373,7 @@ describe('price check (recorded trade2 answers)', () => {
       if (/\/data\/(\w+)$/.test(url)) return { ok: true, status: 200, headers: { get: () => null }, json: async () => fx(`data-${/\/data\/(\w+)$/.exec(url)![1]}.json`), text: async () => '' };
       return { ok: false, status: 429, headers: { get: (k: string) => (k.toLowerCase() === 'retry-after' ? '42' : null) }, json: async () => ({ error: { code: 3, message: 'Rate limit exceeded' } }), text: async () => '' };
     };
-    const client = new TradeClient({ fetch, cacheDir: mkdtempSync(join(tmpdir(), 'poe2c-trade-')) });
+    const client = new TradeClient({ fetch, cacheDir: mkdtempSync(join(tmpdir(), 'omenry-trade-')) });
     const parsed = parseItemText(RARE_RING);
     await expect(client.priceCheck(parsed, await client.defaultFilters(parsed), { prices })).rejects.toThrow('Rate limited, retry in 42s');
     // The limiter now blocks: the next check fails at once, without a request.

@@ -5,7 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fetchNinjaPrices, parseItemText } from '@poe2c/engine';
+import { fetchNinjaPrices, parseItemText } from '@omenry/engine';
 import { RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
 import { TradeClient, type FetchLike } from '../src/main/trade.ts';
 
@@ -27,10 +27,10 @@ const recording: FetchLike = async (url, init) => {
 };
 
 // poe.ninja's default league can lag behind (it picks the "indexed" one): use the trade site's current league.
-const probe = new TradeClient({ fetch: recording, cacheDir: join(tmpdir(), 'poe2c-trade-cache') });
+const probe = new TradeClient({ fetch: recording, cacheDir: join(tmpdir(), 'omenry-trade-cache') });
 const prices = await fetchNinjaPrices(await probe.league());
 console.log(`poe.ninja: league ${prices.league}, 1 div = ${Math.round(prices.divineInEx)} ex`);
-const client = new TradeClient({ fetch: recording, cacheDir: join(tmpdir(), 'poe2c-trade-cache'), log: console.log });
+const client = new TradeClient({ fetch: recording, cacheDir: join(tmpdir(), 'omenry-trade-cache'), log: console.log });
 const league = await client.league();
 console.log('trade league:', league);
 

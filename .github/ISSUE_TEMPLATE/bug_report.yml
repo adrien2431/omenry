@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in PoE2 Crafter does not work as it should.
+description: Something in Omenry does not work as it should.
 labels: [bug]
 body:
   - type: input

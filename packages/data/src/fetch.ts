@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const CACHE = join(HERE, '..', 'cache');
-const UA = 'poe2-crafter/0.1 (personal crafting assistant; non-commercial)';
+const UA = 'omenry/0.1 (personal crafting assistant; non-commercial)';
 const force = process.argv.includes('--force');
 const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7);
 

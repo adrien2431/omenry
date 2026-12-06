@@ -125,7 +125,7 @@ function render() {
 function renderHead() {
   const it = S.a?.item;
   $('drag').className = `head ${it ? `r-${it.rarity}` : ''}`;
-  $('item-name').textContent = it ? it.name || it.base : 'PoE2 Crafter';
+  $('item-name').textContent = it ? it.name || it.base : 'Omenry';
   $('item-sub').textContent = it
     ? `${it.name && it.name !== it.base ? `${it.base} · ` : ''}item level ${it.ilvl}${it.quality ? ` · quality ${it.quality}%` : ''}${it.corrupted ? ' · corrupted' : ''}`
     : 'Hover an item in game and press Ctrl+Alt+C';
@@ -657,7 +657,7 @@ function toast(t: string) {
 }
 
 // ---------- panel position (overlay) ----------
-const POS_KEY = 'poe2c.panelPos';
+const POS_KEY = 'omenry.panelPos';
 function placePanel() {
   if (S.mode !== 'overlay') return;
   const p = $('panel');

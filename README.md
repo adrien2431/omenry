@@ -1,9 +1,11 @@
-# PoE2 Crafter
+# Omenry
 
-[![CI](https://github.com/adrien2431/poe2-crafter/actions/workflows/ci.yml/badge.svg)](https://github.com/adrien2431/poe2-crafter/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/adrien2431/poe2-crafter?label=download)](https://github.com/adrien2431/poe2-crafter/releases/latest)
+[![CI](https://github.com/adrien2431/omenry/actions/workflows/ci.yml/badge.svg)](https://github.com/adrien2431/omenry/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/adrien2431/omenry?label=download)](https://github.com/adrien2431/omenry/releases/latest)
 
-An in-game crafting overlay for **Path of Exile 2**. Copy an item with Ctrl+Alt+C, and a panel next to it tells you
+*Omenry: the art of reading omens.*
+
+An in-game item companion for **Path of Exile 2**. Copy an item with Ctrl+Alt+C, and a panel next to it tells you
 what the item is worth, whether to keep or sell it, and which currency to use next, with the real odds.
 
 <img src="docs/panel.png" alt="The panel on a rare ring: grade, next move, odds and the item's modifiers" width="380" align="right">
@@ -26,14 +28,14 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
 
 ## Install
 
-1. Download `poe2-crafter-setup-X.Y.Z.exe` from the
-   [latest release](https://github.com/adrien2431/poe2-crafter/releases/latest) and run it.
+1. Download `omenry-setup-X.Y.Z.exe` from the
+   [latest release](https://github.com/adrien2431/omenry/releases/latest) and run it.
    It installs for your Windows account only: no administrator rights, nothing to configure.
 2. The installer is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Click
    **More info**, then **Run anyway**.
 3. Start Path of Exile 2. The app sits in the tray, and the panel appears when you copy an item.
 
-If Path of Exile 2 runs as administrator, run PoE2 Crafter as administrator too, or it cannot attach to the game
+If Path of Exile 2 runs as administrator, run Omenry as administrator too, or it cannot attach to the game
 window.
 
 ### Updates
@@ -65,7 +67,7 @@ Everything) tick common sets in one click.
 
 ## Fair play
 
-PoE2 Crafter follows Grinding Gear Games'
+Omenry follows Grinding Gear Games'
 [rules for third-party tools](https://www.pathofexile.com/developer/docs): one action of yours, one result.
 
 - It reads the clipboard **once per copy key you press** in the game, through a passive keyboard listener that never
@@ -124,7 +126,7 @@ GitHub-hosted runner, signs a build provenance attestation and publishes the Git
 
 | File | Purpose |
 | --- | --- |
-| `poe2-crafter-setup-X.Y.Z.exe` | Installer |
+| `omenry-setup-X.Y.Z.exe` | Installer |
 | `latest.yml` | Update feed read by installed apps (version, SHA-512) |
 | `*.exe.blockmap` | Lets updates download only the changed parts |
 | `SHA256SUMS.txt` | Checksums |
@@ -132,7 +134,7 @@ GitHub-hosted runner, signs a build provenance attestation and publishes the Git
 Verify a download came from this repository's workflow:
 
 ```sh
-gh attestation verify poe2-crafter-setup-X.Y.Z.exe --repo adrien2431/poe2-crafter
+gh attestation verify omenry-setup-X.Y.Z.exe --repo adrien2431/omenry
 ```
 
 ### CI

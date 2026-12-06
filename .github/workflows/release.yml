@@ -52,11 +52,11 @@ jobs:
 
       - name: Write checksums
         working-directory: apps/overlay/release
-        run: sha256sum poe2-crafter-setup-*.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: sha256sum omenry-setup-*.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: apps/overlay/release/poe2-crafter-setup-*.exe
+          subject-path: apps/overlay/release/omenry-setup-*.exe
 
       - name: Publish the GitHub release
         working-directory: apps/overlay/release
@@ -67,8 +67,8 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --generate-notes \
-            --title "PoE2 Crafter ${GITHUB_REF_NAME#v}" \
-            poe2-crafter-setup-*.exe \
-            poe2-crafter-setup-*.exe.blockmap \
+            --title "Omenry ${GITHUB_REF_NAME#v}" \
+            omenry-setup-*.exe \
+            omenry-setup-*.exe.blockmap \
             latest.yml \
             SHA256SUMS.txt

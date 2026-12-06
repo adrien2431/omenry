@@ -1,5 +1,5 @@
 // Downloads one icon per craftable currency (poe.ninja images, served by the official PoE CDN) into dist/icons/,
-// so the overlay shows them offline. Run: pnpm --filter @poe2c/data icons
+// so the overlay shows them offline. Run: pnpm --filter @omenry/data icons
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { Game, currencyCatalog, NINJA_TYPES } from '../../engine/src/index.ts';
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, '../dist/icons');
 mkdirSync(out, { recursive: true });
-const UA = 'poe2-crafter/0.1 (personal crafting assistant; non-commercial)';
+const UA = 'omenry/0.1 (personal crafting assistant; non-commercial)';
 const game = new Game(JSON.parse(readFileSync(join(here, '../dist/game-data.json'), 'utf8')));
 const wanted = new Set(currencyCatalog(game, true).flatMap((g) => g.items));
 // Quality currency (quality tips) and anything else shown in the panel.

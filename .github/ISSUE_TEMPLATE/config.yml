@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security issue
-    url: https://github.com/adrien2431/poe2-crafter/security/advisories/new
+    url: https://github.com/adrien2431/omenry/security/advisories/new
     about: Report a vulnerability privately, not in a public issue.

@@ -24,7 +24,7 @@ if (!existsSync(data)) throw new Error('Game data missing: run "pnpm data:build"
 copyFileSync(data, join(dist, 'game-data.json'));
 const icons = join(here, '../../packages/data/dist/icons');
 if (existsSync(icons)) cpSync(icons, join(dist, 'renderer/icons'), { recursive: true });
-else console.warn('No currency icons: run "pnpm --filter @poe2c/data icons" for them.');
+else console.warn('No currency icons: run "pnpm --filter @omenry/data icons" for them.');
 const recipes = join(here, '../../research/04-strategies.md');
 if (existsSync(recipes)) copyFileSync(recipes, join(dist, 'recipes.md'));
 copyFileSync(join(here, 'build/icon.png'), join(dist, 'icon.png'));

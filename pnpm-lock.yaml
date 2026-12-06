@@ -20,7 +20,7 @@ importers:
         specifier: ^1.5.5
         version: 1.5.5
     devDependencies:
-      '@poe2c/engine':
+      '@omenry/engine':
         specifier: workspace:*
         version: link:../../packages/engine
       '@types/node':

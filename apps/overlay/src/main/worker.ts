@@ -5,7 +5,7 @@ import {
   Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds,
   resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, qualityTip,
   type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction,
-} from '@poe2c/engine';
+} from '@omenry/engine';
 import type { Analysis, Config, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
 
 let game: Game | undefined;

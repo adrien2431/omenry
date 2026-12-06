@@ -1,6 +1,6 @@
 # Windows installer (NSIS) and auto-update feed. Docs: https://www.electron.build
-appId: io.github.adrien2431.poe2crafter
-productName: PoE2 Crafter
+appId: io.github.adrien2431.omenry
+productName: Omenry
 copyright: Copyright © 2026 adrien2431
 
 directories:
@@ -29,7 +29,7 @@ win:
       arch: [x64]
   icon: build/icon.png
   # File names without spaces: the update feed (latest.yml) points at them.
-  artifactName: poe2-crafter-setup-${version}.${ext}
+  artifactName: omenry-setup-${version}.${ext}
 
 nsis:
   # One click, per user: no admin prompt, and updates install silently.
@@ -38,12 +38,12 @@ nsis:
   deleteAppDataOnUninstall: false
   createDesktopShortcut: always
   createStartMenuShortcut: true
-  shortcutName: PoE2 Crafter
+  shortcutName: Omenry
   runAfterFinish: true
 
 publish:
   provider: github
   owner: adrien2431
-  repo: poe2-crafter
+  repo: omenry
   releaseType: release
-  updaterCacheDirName: poe2-crafter-updater
+  updaterCacheDirName: omenry-updater
