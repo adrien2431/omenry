@@ -25,7 +25,7 @@ describe('allowed currencies', () => {
     const r = a.spend(mace, {}, 40, 3);
     expect(Object.values(r.used).reduce((x, v) => x + v, 0)).toBeGreaterThan(0);
     expect(r.p50).toBeGreaterThanOrEqual(a.score(mace) - 1e-9);
-  });
+  }, 20_000); // simulation: about 1 s here, up to 6 s on a CI runner
 
   it('planner only uses allowed currencies and survives an unreachable target', () => {
     const ring = resolveItem(game, parseItemText(RARE_RING)).state!;
