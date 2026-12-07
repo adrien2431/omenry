@@ -158,6 +158,11 @@ export const FR: Record<string, string> = {
   'Target: {n}': 'Cible : {n}',
   'my item': 'mon objet',
   'Planning toward your target item': 'Plan vers votre objet cible',
+  '"{g}" does not fit this item: Auto is used here, your goal comes back on items it fits.':
+    '« {g} » ne convient pas à cet objet : Auto est utilisé ici, votre objectif revient sur les objets qui lui conviennent.',
+  'Your AI goal, for {c}.': 'Votre objectif IA, pour {c}.',
+  'Your AI goal.': 'Votre objectif IA.',
+  'Delete this goal': 'Supprimer cet objectif',
   Ready: 'Prêt',
   '1. In game, hover the item you want to craft and press {k}.': '1. En jeu, survolez l’objet à crafter et appuyez sur {k}.',
   '2. Read the next move here, use it in game, then {k} again.': '2. Lisez ici le prochain coup, faites-le en jeu, puis {k} à nouveau.',

@@ -243,22 +243,38 @@ function priceCard() {
 }
 
 function renderGoals() {
-  const cur = S.cfg.target ? 'target' : S.cfg.goalId;
   const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
-  // Only the goals that fit this item (a belt has no "Weapon" or "Flask" chip), plus the one chosen.
-  const fit = S.a?.ok && S.a.goals?.length ? new Set([...S.a.goals, cur]) : undefined;
+  const custom = S.cfg.customGoal;
+  const labelOf = (id: string) => (id === 'custom' ? custom?.label ?? '' : short[id] ? t(short[id]) : tr(S.goals.find((g) => g.id === id)?.label ?? id));
+  // The chip in effect: a chosen goal that does not fit this item (a weapon goal on a ring) gives way to Auto, as in
+  // the worker's goalChip.
+  const chosen = S.cfg.goalId === 'custom' && !custom ? 'auto' : S.cfg.goalId;
+  const fits = S.a?.ok && S.a.goals?.length ? S.a.goals : undefined;
+  const setAside = chosen !== 'auto' && fits && !fits.includes(chosen) ? chosen : undefined;
+  const cur = S.cfg.target ? 'target' : setAside ? 'auto' : chosen;
+  // Only the goals that fit this item (a belt has no "Weapon" or "Flask" chip), plus the one in effect.
+  const fit = fits ? new Set([...fits, cur]) : undefined;
   const shown = S.goals.filter((g) => !fit || fit.has(g.id));
-  const chips: [string, string][] = [['auto', t('Auto')], ...shown.map((g) => [g.id, short[g.id] ? t(short[g.id]) : tr(g.label)] as [string, string])];
-  if (S.cfg.customGoal) chips.push(['custom', S.cfg.customGoal.label]);
+  const chips: [string, string][] = [['auto', t('Auto')], ...shown.map((g) => [g.id, labelOf(g.id)] as [string, string])];
+  if (custom && (!fit || fit.has('custom'))) chips.push(['custom', custom.label]);
   if (S.cfg.target) chips.push(['target', t('Target: {n}', { n: S.cfg.target.name ? tr(S.cfg.target.name) : t('my item') })]);
+  const title = (id: string) => {
+    if (id === 'target') return t('Planning toward your target item');
+    if (id === 'auto') return setAside && !S.cfg.target ? t('"{g}" does not fit this item: Auto is used here, your goal comes back on items it fits.', { g: labelOf(setAside) }) : '';
+    if (id === 'custom') return [custom?.description ? `“${custom.description}”` : '', custom?.pool && S.a?.item ? t('Your AI goal, for {c}.', { c: S.a.item.poolLabel }) : t('Your AI goal.')].filter(Boolean).join('\n');
+    return tr(S.goals.find((g) => g.id === id)?.description ?? '');
+  };
   fill($('goals'), chips.map(([id, label]) => h('button', {
-    class: `chip ${cur === id ? 'on' : ''}`,
-    title: id === 'target' ? t('Planning toward your target item') : tr(S.goals.find((g) => g.id === id)?.description ?? ''),
+    class: `chip ${cur === id ? 'on' : ''} ${id === 'custom' ? 'custom' : ''}`,
+    title: title(id),
     onclick: () => {
       if (id === 'target') { openTab('target'); return; }
       void setConfig({ goalId: id, target: undefined });
     },
-  }, label)));
+  }, label, id === 'custom' ? h('span', {
+    class: 'chip-x', role: 'button', title: t('Delete this goal'),
+    onclick: (e: Event) => { e.stopPropagation(); void setConfig({ customGoal: undefined, ...(S.cfg.goalId === 'custom' ? { goalId: 'auto' } : {}) }); },
+  }, '×') : null)));
 }
 
 function renderBody() {

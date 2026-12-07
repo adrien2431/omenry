@@ -1,7 +1,7 @@
 // Grades of real-ish items. Thresholds: GRADE_CUTS in src/grade.ts.
 import { describe, expect, it } from 'vitest';
 import { game } from './load.ts';
-import { parseItemText, resolveItem, gradeItem, type Grade } from '../src/index.ts';
+import { parseItemText, resolveItem, gradeItem, gradeGoals, customGoalFits, GOALS, type Goal, type Grade } from '../src/index.ts';
 import * as S from './samples.ts';
 
 const grade = (txt: string) => gradeItem(game, resolveItem(game, parseItemText(txt)).state!);
@@ -63,6 +63,23 @@ describe('grade', () => {
     const g = grade(S.UNIQUE_RING); show('unique ring', g);
     expect(g.potential).toBe(0);
     expect(g.verdict).toBe('Unique: price check it');
+  });
+
+  it('custom goal: only on the item kind it was made for; an older one without it, where its stats roll', () => {
+    const st = (txt: string) => resolveItem(game, parseItemText(txt)).state!;
+    const ring = st(S.LIFE_RES_RING), amulet = st(S.RARE_AMULET), bow = st(S.RARE_CROSSBOW), body = st(S.RARE_BODY);
+    // An AI goal made on a ring: added attack damage, attack speed, accuracy.
+    const g: Goal = {
+      id: 'custom', label: 'Attack DPS', kind: 'weights', unit: 'pts',
+      weights: { attack_minimum_added_physical_damage: 2, attack_maximum_added_physical_damage: 1, attack_minimum_added_fire_damage: 1.5, 'attack_speed_+%': 4, accuracy_rating: 0.05 },
+    };
+    const ids = (s: typeof ring, goal: Goal) => gradeGoals(game, s, [...GOALS, goal]).map((x) => x.id);
+    expect(ids(ring, { ...g, pool: ring.pool })).toContain('custom');
+    for (const s of [amulet, bow, body]) expect(ids(s, { ...g, pool: ring.pool })).not.toContain('custom');
+    // Saved before goals kept their item kind: fits where most of its stats can roll.
+    expect(customGoalFits(game, ring, g)).toBe(true);
+    expect(customGoalFits(game, bow, g)).toBe(false);
+    expect(customGoalFits(game, body, g)).toBe(false);
   });
 
   it('fast: < 30 ms per item, cold caches included', () => {

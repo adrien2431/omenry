@@ -36,7 +36,17 @@ const cacheOf = (game: Game) => {
   return c;
 };
 
-/** Goals that make sense for the item class (custom goals passed in are always kept). */
+/** Does a custom goal fit this item? One made for a pool fits only that pool. An older one, saved without its pool,
+ *  fits where at least half of its weighted stats can roll. */
+export function customGoalFits(game: Game, s: ItemState, g: Goal): boolean {
+  if (g.pool) return g.pool === s.pool;
+  const keys = Object.keys(g.weights);
+  if (!keys.length) return false;
+  const stats = new Set(game.pool(s.pool).normal.flatMap((e) => game.mod(e.mod).stats.map((x) => x.id)));
+  return keys.filter((k) => stats.has(k)).length * 2 >= keys.length;
+}
+
+/** Goals that make sense for the item class (custom goals passed in are kept where they fit, see customGoalFits). */
 export function gradeGoals(game: Game, s: ItemState, goals: Goal[] = GOALS): Goal[] {
   const b = game.base(s.base), cls = b?.itemClass ?? '';
   const want = new Set<string>();
@@ -61,7 +71,7 @@ export function gradeGoals(game: Game, s: ItemState, goals: Goal[] = GOALS): Goa
     }
   }
   const std = new Set(GOALS.map((g) => g.id));
-  const out = goals.filter((g) => want.has(g.id) || !std.has(g.id));
+  const out = goals.filter((g) => want.has(g.id) || (!std.has(g.id) && customGoalFits(game, s, g)));
   return out.length ? out : goals.slice(0, 1);
 }
 

@@ -17,6 +17,8 @@ export interface Goal {
    *  hit at the item's level, times this. */
   addedAttack?: number;
   description?: string;
+  /** Custom goals: the item pool the goal was made for. It applies only to items of that pool. */
+  pool?: string;
 }
 
 const RES = { base_fire_damage_resistance_: 1.2, base_cold_damage_resistance_: 1.2, base_lightning_damage_resistance_: 1.2 };

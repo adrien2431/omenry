@@ -483,7 +483,8 @@ async function aiGoal(wish: string): Promise<{ note: string; kind: string; error
       const known = new Set(ladders.flatMap((l) => l.stats));
       const weights = Object.fromEntries(Object.entries(j.goal?.weights ?? {}).filter(([k, v]) => known.has(k) && typeof v === 'number')) as Record<string, number>;
       if (!Object.keys(weights).length) throw new Error('The AI goal used no known stat. Try rephrasing.');
-      config.customGoal = { id: 'custom', label: String(j.goal.label ?? 'My goal').slice(0, 40), kind: 'weights', unit: String(j.goal.unit ?? 'pts').slice(0, 8), weights, description: wish };
+      // Made from this item's mod ladders: it applies to items of the same kind only (customGoalFits).
+      config.customGoal = { id: 'custom', label: String(j.goal.label ?? 'My goal').slice(0, 40), kind: 'weights', unit: String(j.goal.unit ?? 'pts').slice(0, 8), weights, description: wish, pool };
       config.goalId = 'custom';
       config.target = undefined;
     }

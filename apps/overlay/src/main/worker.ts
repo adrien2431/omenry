@@ -36,11 +36,23 @@ function targetSpecFor(cfg: Config, state: ItemState): TargetSpec | undefined {
 }
 const withBase = (t: Target): Target => ({ ...t, basePrice: t.basePrice ?? 1 });
 
-function goalOf(cfg: Config, s: ItemState): Goal {
-  if (cfg.goalId === 'custom' && cfg.customGoal) return cfg.customGoal;
+/** Ids of the goals that fit this item: the presets for its class, and the custom goal where it fits. */
+const fittingGoals = (cfg: Config, s: ItemState) =>
+  safe(() => gradeGoals(game!, s, cfg.customGoal ? [...GOALS, cfg.customGoal] : GOALS).map((g) => g.id));
+
+/** The goal chip in effect: the chosen goal on the items it fits, Auto on the others (the choice is kept for later items).
+ *  The panel lights its chips the same way (renderGoals). */
+function goalChip(cfg: Config, s: ItemState): string {
+  if (cfg.goalId === 'auto' || (cfg.goalId === 'custom' && !cfg.customGoal)) return 'auto';
+  const fits = fittingGoals(cfg, s);
+  return !fits || fits.includes(cfg.goalId) ? cfg.goalId : 'auto';
+}
+
+function goalOf(cfg: Config, s: ItemState, chip = goalChip(cfg, s)): Goal {
+  if (chip === 'custom' && cfg.customGoal) return cfg.customGoal;
   // Auto: the goal this item is best at (same as its grade), so advice and grade agree.
-  const best = cfg.goalId === 'auto' ? safe(() => gradeItem(game!, s).goal.id) : undefined;
-  return GOALS.find((g) => g.id === cfg.goalId) ?? GOALS.find((g) => g.id === best) ?? defaultGoal(game!, s);
+  const best = chip === 'auto' ? safe(() => gradeItem(game!, s).goal.id) : undefined;
+  return GOALS.find((g) => g.id === chip) ?? GOALS.find((g) => g.id === best) ?? defaultGoal(game!, s);
 }
 
 /** Until the player ticks currencies, every move counts as available. */
@@ -160,7 +172,7 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     score: advisor.score(state),
     dps: d && { phys: d.phys, ele: d.ele, aps: d.aps, total: d.total },
     advice: { verdict: adv.verdict, doNow: adv.doNow && optView(adv.doNow), waitFor: adv.waitFor && optView(adv.waitFor), options: adv.options.slice(0, 30).map(optView) },
-    grade: safe(() => gradeItem(game!, state)), goals: safe(() => gradeGoals(game!, state).map((g) => g.id)), qualityTip: safe(() => qualityTip(game!, state, goal)),
+    grade: safe(() => gradeItem(game!, state)), goals: fittingGoals(cfg, state), qualityTip: safe(() => qualityTip(game!, state, goal)),
     odds, plan: planView, tracking: tracking(cfg), ms: Date.now() - t0,
   };
 }
