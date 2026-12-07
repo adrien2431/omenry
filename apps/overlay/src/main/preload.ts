@@ -37,4 +37,5 @@ contextBridge.exposeInMainWorld('api', {
   onAiDelta: on('ai-delta'),
   onAiStatus: on('ai-status'),
   onUpdate: on('update'),
+  onEscape: on('escape'),
 });

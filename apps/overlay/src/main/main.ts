@@ -5,17 +5,17 @@
 // clicks to the game, never read its memory, files or screen.
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, screen, shell, Tray } from 'electron';
 import { Worker } from 'node:worker_threads';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OverlayController, OVERLAY_WINDOW_OPTS } from 'electron-overlay-window';
-import { fetchNinjaPrices, emptyPrices, isItemText, parseItemText, GOALS, type PriceTable, type TargetSpec } from '@omenry/engine';
+import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, GOALS, type PriceTable, type TargetSpec } from '@omenry/engine';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
 import { TradeClient } from './trade.ts';
 import { startUpdater, type Updater } from './updater.ts';
 import { getLang, pickLang, setLang, t } from '../shared/i18n.ts';
 import type { PriceCheckFilters } from '../shared/trade-types.ts';
 import { DEFAULT_CONFIG, type Analysis, type AltView, type Config, type AiContext, type UpdateStatus } from '../shared/types.ts';
-import { ask, cancelAll, GOAL_SYSTEM, goalPrompt, parseJsonAnswer, strategySystem, strategyPrompt, type LadderBrief } from './ai.ts';
+import { ask, cancelAll, cleanAiDir, GOAL_SYSTEM, goalPrompt, parseJsonAnswer, strategySystem, strategyPrompt, type LadderBrief } from './ai.ts';
 
 const STANDALONE = process.argv.includes('--no-overlay') || process.argv.includes('--standalone');
 const DIST = __dirname;
@@ -44,6 +44,9 @@ let panelRect: { x: number; y: number; width: number; height: number } | null = 
 let currentText = '';
 let lastAnalysis: Analysis | undefined;
 let analyzeSeq = 0;
+/** The analysis run `lastAnalysis` belongs to: a newer one may be on its way. */
+let lastSeq = 0;
+let quitting = false;
 
 // Panel errors and crashes go to userData/log.txt (Tray > Open settings folder).
 function log(...parts: unknown[]) {
@@ -62,7 +65,11 @@ function migrateSettings() {
 }
 function loadConfig() {
   migrateSettings();
-  try { config = { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(CONFIG_FILE, 'utf8')) }; } catch { config = { ...DEFAULT_CONFIG }; }
+  try { config = { ...DEFAULT_CONFIG, ...JSON.parse(readFileSync(CONFIG_FILE, 'utf8')) }; } catch (e) {
+    config = { ...DEFAULT_CONFIG };
+    // A damaged file is kept aside before the next save replaces it.
+    if (existsSync(CONFIG_FILE)) { log('config unreadable, kept as config.bad.json:', (e as Error).message); try { copyFileSync(CONFIG_FILE, join(USER, 'config.bad.json')); } catch { /* ignore */ } }
+  }
   // Older configs counted stacks (inventory); the currency picker replaced that.
   delete (config as Partial<Config> & { inventory?: unknown; useInventory?: unknown }).inventory;
   delete (config as Partial<Config> & { useInventory?: unknown }).useInventory;
@@ -72,7 +79,10 @@ function loadConfig() {
 function applyLang() { setLang(pickLang(config.lang, app.getPreferredSystemLanguages())); }
 function saveConfig() {
   mkdirSync(USER, { recursive: true });
-  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+  // Written beside, then renamed over: a crash mid-write never leaves a half file.
+  const tmp = `${CONFIG_FILE}.tmp`;
+  writeFileSync(tmp, JSON.stringify(config, null, 2));
+  renameSync(tmp, CONFIG_FILE);
 }
 
 // ---------------- engine worker ----------------
@@ -82,15 +92,30 @@ function rpc<T = any>(msg: Record<string, unknown>): Promise<T> {
   const id = ++rpcId;
   return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ ...msg, id }); });
 }
+const GAME_DATA = join(DIST, 'game-data.json');
+let workerRestarts = 0;
 function startWorker() {
-  worker = new Worker(join(DIST, 'worker.js'));
-  worker.on('message', (m: { id: number; result?: unknown; error?: string }) => {
+  const w = new Worker(join(DIST, 'worker.js'));
+  worker = w;
+  w.on('message', (m: { id: number; result?: unknown; error?: string }) => {
     const p = pending.get(m.id);
     if (!p) return;
     pending.delete(m.id);
-    if (m.error) p.reject(new Error(m.error)); else p.resolve(m.result);
+    // The worker sends the stack: the log keeps it, the panel shows its first line.
+    if (m.error) { log('worker', m.error); p.reject(new Error(m.error.split('\n')[0].replace(/^\w*Error: /, ''))); } else p.resolve(m.result);
   });
-  worker.on('error', (e) => log('worker error', e.stack ?? e));
+  w.on('error', (e) => log('worker error', e.stack ?? e));
+  // A crashed engine (out of memory on a huge plan...) fails what was waiting on it, then comes back, a few times.
+  w.on('exit', (code) => {
+    if (quitting || worker !== w) return;
+    log('worker exit', code);
+    for (const p of pending.values()) p.reject(new Error('The engine stopped.'));
+    pending.clear();
+    if (++workerRestarts > 3) { send('toast', t('The engine stopped. Restart Omenry.')); return; }
+    send('toast', t('The engine stopped and was restarted. Copy the item again.'));
+    startWorker();
+    rpc({ type: 'init', dataPath: GAME_DATA }).then(() => rpc({ type: 'prices', table: prices })).catch((e) => log('worker restart', String(e)));
+  });
 }
 
 // ---------------- prices ----------------
@@ -100,8 +125,13 @@ async function refreshPrices(force = false) {
     const league = config.league || (await trade().league().catch(() => undefined));
     if (!force && existsSync(PRICES_FILE)) {
       const cached = JSON.parse(readFileSync(PRICES_FILE, 'utf8')) as PriceTable;
-      prices = cached;
-      await rpc({ type: 'prices', table: prices });
+      if (cached.updated !== prices.updated || cached.league !== prices.league) {
+        prices = cached;
+        await rpc({ type: 'prices', table: prices });
+        // The panel may have asked for the state, or an item been copied, before the cache was read.
+        send('prices', priceInfo());
+        reanalyze();
+      }
       if (Date.now() - Date.parse(cached.updated) < 30 * 60_000 && (!league || cached.league === league)) return;
     }
     const t = await fetchNinjaPrices(league);
@@ -109,13 +139,15 @@ async function refreshPrices(force = false) {
       prices = t;
       writeFileSync(PRICES_FILE, JSON.stringify(t));
       await rpc({ type: 'prices', table: prices });
-      send('prices', { league: prices.league, updated: prices.updated, divineInEx: prices.divineInEx, count: Object.keys(prices.ex).length });
-      if (currentText) void analyze(currentText);
+      send('prices', priceInfo());
+      reanalyze();
     }
   } catch (e) {
     send('toast', t('Prices: {e} (using cached or estimated prices)', { e: (e as Error).message }));
   }
 }
+
+const priceInfo = () => ({ league: prices.league, updated: prices.updated, divineInEx: prices.divineInEx, count: Object.keys(prices.ex).length });
 
 // ---------------- price check (official trade site, read-only searches) ----------------
 let tradeClient: TradeClient | undefined;
@@ -136,21 +168,32 @@ async function priceCheck(filters: PriceCheckFilters, fresh = false) {
 function send(channel: string, payload: unknown) { win?.webContents.send(channel, payload); }
 
 async function analyze(text: string, show = false) {
+  // A currency stack is not an item to craft: it must not cancel the item's analysis in progress either.
+  if (parseCurrencyStack(text)) return;
   const seq = ++analyzeSeq;
   const quick = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: false });
   if (seq !== analyzeSeq) return;
-  if (!quick.ok && quick.error === 'currency') return; // a currency stack, not an item to craft
+  if (!quick.ok && quick.error === 'currency') return;
   currentText = text;
-  lastAnalysis = quick;
+  lastAnalysis = quick; lastSeq = seq;
   send('analysis', { ...quick, planPending: !!config.target });
   if (show) showPanel();
   if (config.target && quick.ok) {
-    const full = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: true });
+    let full: Analysis;
+    try { full = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: true }); } catch (err) {
+      // The quick analysis stays, without the "planning" spinner.
+      if (seq === analyzeSeq) { send('analysis', quick); send('toast', t('Planning failed: {e}', { e: (err as Error).message })); }
+      return;
+    }
     if (seq !== analyzeSeq) return;
     lastAnalysis = full;
     send('analysis', full);
     await alternatives(text, full, seq);
   }
+}
+/** The copied item again, after a setting or prices changed. */
+function reanalyze() {
+  if (currentText) void analyze(currentText).catch((err) => send('toast', String(err.message ?? err)));
 }
 
 /** Easier versions of the target, planned one per worker call so a new copy only waits for the one in progress, and
@@ -304,7 +347,7 @@ function createWindow() {
   win.setMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { role: 'reload' }, { role: 'toggleDevTools' }]));
   win.loadFile(join(DIST, 'renderer', 'index.html'), { query: { mode: 'overlay' } });
   win.webContents.on('before-input-event', (e, input) => {
-    if (input.type === 'keyDown' && input.key === 'Escape') { e.preventDefault(); setInteractive(false); }
+    if (input.type === 'keyDown' && input.key === 'Escape') { e.preventDefault(); send('escape', true); setInteractive(false); }
   });
   OverlayController.events.on('attach', (ev: { hasAccess?: boolean }) => {
     if (ev.hasAccess === false) {
@@ -378,7 +421,7 @@ function announce(s: UpdateStatus) {
 function ipc() {
   ipcMain.handle('get-state', () => ({
     config, analysis: lastAnalysis, mode: STANDALONE ? 'standalone' : 'overlay', goals: GOALS.map((g) => ({ id: g.id, label: g.label, unit: g.unit, description: g.description })),
-    prices: { league: prices.league, updated: prices.updated, divineInEx: prices.divineInEx, count: Object.keys(prices.ex).length },
+    prices: priceInfo(),
     interactive, attached, icons: loadIcons(), update: updater?.status(),
   }));
   ipcMain.handle('update-check', async () => { const s = await updater?.check(); if (s) announce(s); return s; });
@@ -392,7 +435,7 @@ function ipc() {
     if (keyChanged && gameActive) registerShortcuts();
     if (patch.lang !== undefined) { applyLang(); refreshTray(); }
     if (leagueChanged) void refreshPrices(true);
-    if (currentText) void analyze(currentText);
+    reanalyze();
     return config;
   });
   ipcMain.handle('analyze-text', (_e, text: string) => analyze(text, true));
@@ -400,7 +443,8 @@ function ipc() {
   ipcMain.handle('spend', () => (currentText ? rpc({ type: 'spend', text: currentText, config }) : null));
   ipcMain.handle('refresh-prices', () => refreshPrices(true));
   ipcMain.handle('price-filters', () => priceFilters());
-  ipcMain.handle('find-alternatives', () => (currentText && lastAnalysis?.plan ? alternatives(currentText, lastAnalysis, analyzeSeq, true) : undefined));
+  // Only on the plan of the latest analysis: one still on its way would be overwritten by these.
+  ipcMain.handle('find-alternatives', () => (currentText && lastAnalysis?.plan && lastSeq === analyzeSeq ? alternatives(currentText, lastAnalysis, analyzeSeq, true) : undefined));
   ipcMain.handle('price-check', (_e, filters: PriceCheckFilters, fresh?: boolean) => priceCheck(filters, fresh));
   ipcMain.on('focus-game', () => setInteractive(false));
   ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });
@@ -424,11 +468,14 @@ const aiOpts = () => ({ claudePath: config.claudePath || undefined, model: confi
 
 async function aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }> {
   if (!currentText) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
-  const ladders = await rpc<LadderBrief[]>({ type: 'ladders', text: currentText });
+  // The answer takes seconds: it applies to this item, not to one copied meanwhile.
+  const forText = currentText, pool = lastAnalysis?.item?.pool;
+  const ladders = await rpc<LadderBrief[]>({ type: 'ladders', text: forText });
   const it = lastAnalysis?.item;
   const item = it && { class: it.itemClass, base: it.base, itemLevel: it.ilvl, rarity: it.rarity, mods: it.mods.map((m) => `${m.side}: ${m.label}${m.tier ? ` (T${m.tier})` : ''}`) };
   send('ai-status', t('Thinking…'));
   const text = await ask(goalPrompt(wish, item, ladders) + aiLangNote('Write "note" and the goal label in French. Keep "match" words in English, as in the ladder labels.'), GOAL_SYSTEM, aiOpts(), { onStatus: (s) => send('ai-status', s) });
+  if (currentText !== forText) throw new Error('Another item was copied meanwhile. Ask again.');
   const j = parseJsonAnswer(text);
   if (j.mode === 'improve') {
     if (j.preset && GOALS.some((g) => g.id === j.preset)) { config.goalId = j.preset; config.target = undefined; }
@@ -440,15 +487,15 @@ async function aiGoal(wish: string): Promise<{ note: string; kind: string; error
       config.goalId = 'custom';
       config.target = undefined;
     }
-    saveConfig(); send('config', config); void analyze(currentText);
+    saveConfig(); send('config', config); reanalyze();
     return { note: String(j.note ?? ''), kind: 'improve' };
   }
   if (j.mode === 'target') {
-    const spec: TargetSpec = { name: String(j.target?.name ?? wish).slice(0, 60), pool: lastAnalysis?.item?.pool, mods: (j.target?.mods ?? []).map((m: any) => ({ match: String(m.match), maxTier: Number(m.maxTier) || undefined })), need: j.target?.need };
+    const spec: TargetSpec = { name: String(j.target?.name ?? wish).slice(0, 60), pool, mods: (j.target?.mods ?? []).map((m: any) => ({ match: String(m.match), maxTier: Number(m.maxTier) || undefined })), need: j.target?.need };
     const r = await rpc<{ target?: unknown; errors: string[] }>({ type: 'resolveTarget', spec });
     if (!r.target) throw new Error(r.errors.join(' '));
     config.target = spec;
-    saveConfig(); send('config', config); void analyze(currentText);
+    saveConfig(); send('config', config); reanalyze();
     return { note: String(j.note ?? ''), kind: 'target', errors: r.errors };
   }
   throw new Error('Unexpected AI answer.');
@@ -472,8 +519,9 @@ async function aiExplain(question: string): Promise<string> {
 // ---------------- start ----------------
 app.whenReady().then(async () => {
   loadConfig();
+  cleanAiDir(join(USER, 'ai'));
   startWorker();
-  await rpc({ type: 'init', dataPath: join(DIST, 'game-data.json') });
+  await rpc({ type: 'init', dataPath: GAME_DATA });
   ipc();
   createWindow();
   if (!STANDALONE) createTray();
@@ -483,4 +531,5 @@ app.whenReady().then(async () => {
   void refreshPrices();
   setInterval(() => void refreshPrices(), 30 * 60_000);
 });
-app.on('will-quit', () => { globalShortcut.unregisterAll(); uIOhook.stop(); cancelAll(); });
+app.on('before-quit', () => { quitting = true; });
+app.on('will-quit', () => { quitting = true; globalShortcut.unregisterAll(); uIOhook.stop(); cancelAll(); });

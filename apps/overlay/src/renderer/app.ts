@@ -34,6 +34,7 @@ interface Api {
   onAiDelta(cb: (t: string) => void): void;
   onAiStatus(cb: (s: string) => void): void;
   onUpdate(cb: (s: UpdateStatus) => void): void;
+  onEscape(cb: () => void): void;
 }
 interface GoalInfo { id: string; label: string; unit: string; description?: string }
 interface PriceInfo { league: string; updated: string; divineInEx: number; count: number }
@@ -220,7 +221,7 @@ function renderCards() {
     const need = pl.need ?? pl.status.length;
     const on = pl.status.filter((x) => x.status === 'ok' || x.status === 'locked').length;
     kids.push(card(`target ${pl.done ? 'done' : ''}`, t('Target'), pl.done ? '✓' : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
-      pl.done ? '' : t('Expected cost to finish from this item, playing the plan.'), () => { S.tab = 'target'; void loadLadders(); render(); }));
+      pl.done ? '' : t('Expected cost to finish from this item, playing the plan.'), () => openTab('target')));
   }
   fill(el, kids);
 }
@@ -254,7 +255,7 @@ function renderGoals() {
     class: `chip ${cur === id ? 'on' : ''}`,
     title: id === 'target' ? t('Planning toward your target item') : tr(S.goals.find((g) => g.id === id)?.description ?? ''),
     onclick: () => {
-      if (id === 'target') { S.tab = 'target'; render(); return; }
+      if (id === 'target') { openTab('target'); return; }
       void setConfig({ goalId: id, target: undefined });
     },
   }, label)));
@@ -433,8 +434,14 @@ function renderTabs() {
   $('craft').className = `col col-craft view-${S.tab}`;
   fill($('tabs'), TABS.map(([id, label]) => h('button', {
     class: `${S.tab === id ? 'on' : ''} ${id === 'settings' ? 'gear' : ''}`, title: id === 'settings' ? t(label) : null,
-    onclick: () => { S.tab = id; if (id === 'target') void loadLadders(); render(); },
+    onclick: () => openTab(id),
   }, id === 'settings' ? '⚙' : t(label))));
+}
+/** Every way into the Target tab loads this item's modifiers: the picker and the draft need them. */
+function openTab(id: Tab) {
+  S.tab = id;
+  if (id === 'target') void loadLadders();
+  render();
 }
 
 function renderTab() {
@@ -532,8 +539,12 @@ function draftSpec(): TargetSpec {
 }
 const draftDirty = () => (S.cfg.target ? draftKey(draftSpec()) !== S.draftBase : S.draft.length > 0);
 
-function clearTarget() {
+/** Forgets the draft, its prices and the target it came from: nothing carries over to the next target. */
+function resetDraft() {
   S.draft = []; S.draftNeed = undefined; S.draftOf = ''; S.draftBase = ''; draftPrice = {};
+}
+function clearTarget() {
+  resetDraft();
   if (S.cfg.target) void setConfig({ target: undefined }); else renderTab();
 }
 
@@ -679,9 +690,12 @@ async function runPrice(fresh = false) {
   if (S.price === st) rerenderPrice();
 }
 function rerenderPrice() { renderPrice(); renderCards(); reportRect(); }
-/** Same item (name and modifiers): a re-analysis after a setting change keeps its price check. */
+/** Same item (name, base, item level, quality, state and modifiers): a re-analysis after a setting change keeps its
+ *  price check. White bases all share their name and have no modifiers, hence the rest. */
 function sameItemAs(a?: Analysis, b?: Analysis) {
-  return !!a?.item && !!b?.item && a.item.name === b.item.name && JSON.stringify(a.item.mods) === JSON.stringify(b.item.mods);
+  const x = a?.item, y = b?.item;
+  return !!x && !!y && x.name === y.name && x.base === y.base && x.ilvl === y.ilvl && x.quality === y.quality && x.corrupted === y.corrupted
+    && x.rarity === y.rarity && JSON.stringify(x.mods) === JSON.stringify(y.mods);
 }
 const autoPrice = () => S.cfg.autoPrice ?? true;
 
@@ -823,13 +837,23 @@ async function openPicker() {
   if (!S.catalog) { try { S.catalog = await api.catalog(); } catch (e) { toast(errText(e)); S.picker.open = false; return; } }
   renderPicker();
 }
-function closePicker() { S.picker.open = false; renderPicker(); }
-let saveTimer = 0;
+function closePicker() { saveAllowed(); S.picker.open = false; renderPicker(); }
+// Ticks are saved 350 ms after the last one; until then a config from main must not undo them.
+let saveTimer = 0, unsavedAllowed: string[] | undefined;
+function saveAllowed() {
+  clearTimeout(saveTimer);
+  const allowed = unsavedAllowed;
+  if (!allowed) return;
+  unsavedAllowed = undefined;
+  void setConfig({ allowed });
+}
+const keepUnsaved = (c: Config): Config => (unsavedAllowed ? { ...c, allowed: unsavedAllowed } : c);
 function setAllowed(next: Set<string>) {
-  S.cfg = { ...S.cfg, allowed: [...next] };
+  unsavedAllowed = [...next];
+  S.cfg = { ...S.cfg, allowed: unsavedAllowed };
   renderPicker(); renderHead();
   clearTimeout(saveTimer);
-  saveTimer = window.setTimeout(() => void setConfig({ allowed: S.cfg.allowed }), 350);
+  saveTimer = window.setTimeout(saveAllowed, 350);
 }
 function renderPicker() {
   const m = $('modal');
@@ -901,7 +925,7 @@ function aiTab() {
 async function doAiGoal(wish: string) {
   if (!wish.trim()) return;
   S.ai = { ...S.ai, busy: true, status: 'starting', note: '' }; renderTab();
-  try { const r = await api.aiGoal(wish); S.ai.note = `${r.kind === 'target' ? t('Target set') : t('Goal set')}: ${r.note}${r.errors?.length ? ` (${r.errors.map(tr).join(' ')})` : ''}`; if (r.kind === 'target') { S.draft = []; void loadLadders(); } } catch (e) { S.ai.note = ''; toast(errText(e)); }
+  try { const r = await api.aiGoal(wish); S.ai.note = `${r.kind === 'target' ? t('Target set') : t('Goal set')}: ${r.note}${r.errors?.length ? ` (${r.errors.map(tr).join(' ')})` : ''}`; if (r.kind === 'target') { S.draftOf = ''; void loadLadders(); } } catch (e) { S.ai.note = ''; toast(errText(e)); }
   S.ai.busy = false; renderTab();
 }
 async function doAiExplain(q: string) {
@@ -1007,13 +1031,24 @@ function renderTabKeepFocus() {
   if (ph) { const el = $('tab').querySelector<HTMLInputElement>(`[placeholder="${CSS.escape(ph)}"]`); if (el) { el.focus(); if (pos != null) el.setSelectionRange(pos, pos); } }
 }
 
+/** A new plan for the same item, on the Target tab: redraw the tab so the plan and the ticks show. While one of its
+ *  fields has focus (an open tier list, a price being typed), redrawing would close or reset it, so only the plan
+ *  block is swapped. */
+function refreshTargetPlan() {
+  const tab = $('tab'), act = document.activeElement;
+  if (!(act instanceof HTMLSelectElement || act instanceof HTMLInputElement) || !tab.contains(act)) { renderTab(); return; }
+  const old = tab.querySelector('.tplan');
+  if (old && S.cfg.target && S.a) old.replaceWith(planCard(S.a.plan, S.a.planPending, true));
+}
+
 // ---------- actions ----------
 async function setConfig(p: Partial<Config>) {
-  try { S.cfg = await api.setConfig(p); } catch (e) { toast(errText(e)); }
+  const hadTarget = !!S.cfg.target;
+  try { S.cfg = keepUnsaved(await api.setConfig(p)); } catch (e) { toast(errText(e)); }
   if ('lang' in p) applyLang();
+  if (hadTarget && !S.cfg.target) resetDraft(); // a goal chip replaced the target
   syncDraft();
-  if ('target' in p) S.tab = p.target ? 'target' : S.tab;
-  render();
+  if ('target' in p && p.target && S.tab !== 'target') openTab('target'); else render();
 }
 const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 let toastTimer = 0;
@@ -1098,18 +1133,22 @@ async function boot() {
     const sameItem = sameItemAs(S.a, a);
     // While a plan is recomputed (budget or target change), keep showing the last one for this item.
     if (a.planPending && !a.plan && sameItem && S.a?.plan) a = { ...a, plan: S.a.plan };
-    S.a = a; if (newItem) { S.ladders = []; if (!S.cfg.target) S.draft = []; S.spend = undefined; if (S.tab === 'target') void loadLadders(); }
+    S.a = a; if (newItem) { S.ladders = []; if (!S.cfg.target) resetDraft(); if (S.tab === 'target') void loadLadders(); }
+    // Another item, even on the same base: its simulation and coach answer belong to the old one.
+    if (!sameItem) { S.spend = undefined; if (!S.ai.busy) { S.ai.out = ''; S.ai.note = ''; } }
     if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false, listings: S.price.listings, more: S.price.more }; if (a.ok && a.item && autoPrice()) queueMicrotask(() => void runPrice()); }
     if (a.ok && a.item && S.mode === 'overlay') $('panel').hidden = false;
-    // Plan updates for the same item leave the target builder alone (an open tier list would close).
-    if (sameItem && S.tab === 'target') { renderHead(); renderCards(); renderGoals(); renderBody(); renderPrice(); renderFoot(); reportRect(); } else render();
+    if (sameItem && S.tab === 'target') { renderHead(); renderCards(); renderGoals(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else render();
   });
-  api.onConfig((c) => { S.cfg = c; applyLang(); syncDraft(); render(); });
+  api.onConfig((c) => { const had = !!S.cfg.target; S.cfg = keepUnsaved(c); applyLang(); if (had && !c.target) resetDraft(); syncDraft(); render(); });
   api.onToast(toast);
   api.onPanel((p) => { setVisible(p.visible); render(); });
   api.onInteractive((v) => { S.interactive = v; render(); });
   api.onAttached((v) => { S.attached = v; renderFoot(); });
-  api.onPrices((p) => { S.prices = p; S.catalog = undefined; render(); });
+  // New prices: an open currency picker swaps its catalog in place, else it would close on the next tick.
+  api.onPrices((p) => { S.prices = p; if (S.picker.open) void api.catalog().then((c) => { S.catalog = c; renderPicker(); }, () => undefined); else S.catalog = undefined; render(); });
+  // Overlay: main keeps Esc (it hands the mouse back to the game), and tells the panel so the picker closes too.
+  api.onEscape(() => { if (S.picker.open) closePicker(); });
   api.onAiDelta((d) => { S.ai.out += d; const el = document.getElementById('ai-out'); if (el) el.textContent = S.ai.out; else if (S.tab === 'ai') renderTab(); });
   api.onUpdate((u) => { S.update = u; renderFoot(); if (S.tab === 'settings') renderTab(); });
   api.onAiStatus((s) => { S.ai.status = s; if (S.tab === 'ai' && S.ai.busy) renderTabKeepFocus(); });

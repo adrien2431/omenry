@@ -29,6 +29,10 @@ describe('i18n', () => {
     expect(tr('Valuable: ~200 div. List at 178 div.')).toBe('Précieux : ~200 div. Mettez en vente à 178 div.');
     expect(tr('Worth under 1 ex: vendor it. Few results: loosen filters to check.'))
       .toBe('Vaut moins de 1 ex : à vendre au marchand. Peu de résultats : élargissez les filtres pour vérifier.');
+    expect(tr('12 similar listed, none with a known price (priced in mirror): open the search to check.'))
+      .toBe('12 en vente, aucun à un prix connu (prix en mirror) : ouvrez la recherche pour vérifier.');
+    expect(tr('3 similar listed, none with a known price: open the search to check.'))
+      .toBe('3 en vente, aucun à un prix connu : ouvrez la recherche pour vérifier.');
     expect(tr('T1: key stat')).toBe('T1 : stat clé');
     expect(tr('T3: minor stat, off: fewer filters find more items')).toBe('T3 : stat mineure, décoché : moins de filtres trouvent plus d’objets');
     expect(tr('covered by DPS')).toBe('compté dans le DPS');

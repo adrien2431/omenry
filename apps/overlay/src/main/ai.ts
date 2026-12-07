@@ -1,7 +1,7 @@
 // AI strategist: runs the user's own `claude -p` (no API key, no paid API), like the YT Brief host.
 // Two jobs: (1) turn a sentence into a goal or a target the engine understands, (2) explain the engine's numbers.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,6 +10,7 @@ export interface AiOptions { claudePath?: string; model?: string; workDir: strin
 export interface AiStream { onDelta?: (t: string) => void; onStatus?: (s: string) => void }
 
 const running = new Set<ChildProcess>();
+let askSeq = 0;
 
 export function claudeBin(custom?: string): string {
   if (custom && existsSync(custom)) return custom;
@@ -23,6 +24,11 @@ function userSettingsEnv(): Record<string, string> {
     const env = JSON.parse(readFileSync(join(homedir(), '.claude', 'settings.json'), 'utf8')).env ?? {};
     return Object.fromEntries(Object.entries(env).filter(([, v]) => typeof v === 'string')) as Record<string, string>;
   } catch { return {}; }
+}
+
+/** System prompt files left by a run the app quit during (its 'close' never came): removed at startup. */
+export function cleanAiDir(workDir: string) {
+  try { for (const f of readdirSync(workDir)) if (/^system-\d+-\d+\.md$/.test(f)) rmSync(join(workDir, f), { force: true }); } catch { /* no folder yet */ }
 }
 
 export function cancelAll() {
@@ -41,17 +47,21 @@ export function ask(prompt: string, system: string, o: AiOptions, s: AiStream = 
   mkdirSync(o.workDir, { recursive: true });
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--setting-sources', ''];
   if (o.model && /^(haiku|sonnet|opus)$/.test(o.model)) args.push('--model', o.model);
-  args.push('--system-prompt', system);
+  // Through a file, never argv: with the recipes the system prompt is ~50 KB, past Windows' 32 KB command line (ENAMETOOLONG).
+  const sysFile = join(o.workDir, `system-${process.pid}-${++askSeq}.md`);
+  writeFileSync(sysFile, system, 'utf8');
+  const dropSysFile = () => { try { rmSync(sysFile, { force: true }); } catch { /* ignore */ } };
+  args.push('--system-prompt-file', sysFile);
   const env = { ...process.env } as Record<string, string>;
   delete env.ANTHROPIC_API_KEY; // never turn this into paid API usage
   Object.assign(env, userSettingsEnv());
   const bin = claudeBin(o.claudePath);
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
-    try { child = spawn(bin, args, { cwd: o.workDir, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { reject(new Error(`Cannot start claude (${bin}): ${(e as Error).message}`)); return; }
+    try { child = spawn(bin, args, { cwd: o.workDir, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { dropSysFile(); reject(new Error(`Cannot start claude (${bin}): ${(e as Error).message}`)); return; }
     running.add(child);
     let text = '', stderr = '', result: string | undefined, failed: string | undefined;
-    child.on('error', (e) => reject(new Error(`Cannot start claude (${bin}): ${e.message}`)));
+    child.on('error', (e) => { dropSysFile(); reject(new Error(`Cannot start claude (${bin}): ${e.message}`)); });
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (d) => { stderr = (stderr + d).slice(-3000); });
     child.stdout!.setEncoding('utf8');
@@ -71,6 +81,7 @@ export function ask(prompt: string, system: string, o: AiOptions, s: AiStream = 
     });
     child.on('close', (code) => {
       running.delete(child);
+      dropSysFile();
       if (result !== undefined) resolve(result);
       else reject(new Error(failed ?? (stderr.trim() || `claude exited (code ${code}).`)));
     });
