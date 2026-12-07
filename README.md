@@ -8,23 +8,27 @@
 An in-game item companion for **Path of Exile 2**. Copy an item with Ctrl+Alt+C, and a panel next to it tells you
 what the item is worth, whether to keep or sell it, and which currency to use next, with the real odds.
 
-<img src="docs/panel.png" alt="The panel on a rare ring: grade, next move, odds and the item's modifiers" width="380" align="right">
+<p align="center">
+  <img src="docs/panel.png" alt="The panel on a rare ring: tier, verdict and price at the top, the next move and every currency move on the left, the trade search on the right" width="760">
+</p>
 
 - **Next move.** The best currency to use now, with the average gain, the chance it gets better or worse, and the
   cost. It also says when a move is worth waiting for, such as an omen you do not have yet.
-- **Grade S / A / B / C.** Compares any item, crafted or not, with the best it could roll for its build goal, so you
+- **Tier S / A / B / C.** Compares any item, crafted or not, with the best it could roll for its build goal, so you
   know at a glance whether to keep, sell or vendor it.
-- **Price check.** Searches the official trade site like Exiled Exchange 2 does. You tick the modifiers to match,
-  and you get a price range, a suggested listing price, or a plain "vendor it".
-- **Odds.** The chance of each modifier and tier for this item level, from the game's spawn weights.
-- **Target planner.** Pick the modifiers you want; the planner finds the cheapest sequence of currency to get
-  there and simulates the budget it takes.
+- **Price check.** Searches the official trade site like Exiled Exchange 2 does, right beside the moves. You tick
+  the modifiers to match, and you get a price range, a suggested listing price, or a plain "vendor it".
+- **Target planner.** Pick the modifiers you want, sorted by how likely they are to roll at this item level (from
+  the game's spawn weights); the planner finds the cheapest sequence of currency to get there and simulates the
+  budget it takes.
 - **Your currency.** Tick the currencies you are willing to use, with their icons, and every suggestion sticks to
   them.
 - **AI coach (optional).** Ask questions in plain words. It runs the `claude` command line already installed on your
   PC.
 
-<br clear="right">
+<p align="center">
+  <img src="docs/panel-target.png" alt="The Target tab: the ring's three modifiers plus maximum Mana, the average cost, the next move with its odds, and the modifiers to add sorted by likelihood" width="400">
+</p>
 
 ## Install
 
@@ -53,14 +57,18 @@ in Settings or in the tray menu. Your settings are kept.
 | Rest the mouse on the panel | Lets you click it without a key |
 | Move the mouse off the panel, or **Esc** | Back to the game: hover your items as usual, the panel stays visible |
 
+The top of the panel sums up the item: its tier, a verdict (price check it, use or sell, craft it...), its price
+and its score for the build goal. Below it, the tabs sit on the left and the price check on the right.
+
 | Tab | What you find there |
 | --- | --- |
-| Moves | Every currency move for this item, the best first, with its odds and cost |
-| Price | Trade search with the modifiers you tick, price range, listings, suggested price |
-| Odds | Chance of each modifier and tier on the next roll |
-| Target | The modifiers you aim for (all of them, or any N), your budget, the chance to finish within it, the cheapest plan, and easier versions when the budget is short |
+| Moves | The next move, the item's modifiers with their tiers, and every currency move, the best first, with its odds and cost. The build goal (Auto, Spell, Life & res, Attack) changes what counts as better |
+| Target | The modifiers you aim for (all of them, or any N), the cheapest plan and its cost, the next move, and easier versions of the target. Modifiers to add are listed with their odds at this item level |
 | AI coach | Questions in plain words, answered for this item |
-| Settings | Language, league, keys, AI model, prices, version and updates |
+| Settings (gear) | Language, league, keys, AI model, prices, version and updates |
+
+The price column on the right searches the trade site with the modifiers you tick and shows the listing price,
+worth, range and cheapest listings.
 
 The button with the currency icon (top right) opens the currency picker. Presets (Leveling, Essences, All orbs,
 Everything) tick common sets in one click.
@@ -94,6 +102,10 @@ pnpm typecheck
 pnpm dist         # Windows installer in apps/overlay/release/
 ```
 
+The README screenshots come from the real panel: `pnpm build && node scripts/screenshots.mjs` opens it on sample
+items from `packages/engine/test/samples.ts` and writes `docs/panel.png` and `docs/panel-target.png`. The price
+column queries the live trade site, so its numbers change between runs.
+
 ### Layout
 
 ```text
@@ -105,6 +117,7 @@ packages/engine/    crafting engine: item parser, mod pools, odds, advisor, plan
 packages/data/      builds game-data.json and currency icons from RePoE, poe2db and poe.ninja
 research/           notes on crafting mechanics and strategies (the AI coach reads 04-strategies.md)
 scripts/release.mjs cuts a release
+scripts/screenshots.mjs  README screenshots
 ```
 
 ### Game data after a patch
