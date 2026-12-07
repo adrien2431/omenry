@@ -30,7 +30,7 @@ win:
   target:
     - target: nsis
       arch: [x64]
-  icon: build/icon.png
+  icon: build/icon.ico
   # File names without spaces: the update feed (latest.yml) points at them.
   artifactName: omenry-setup-${version}.${ext}
 

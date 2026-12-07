@@ -323,8 +323,9 @@ function createWindow() {
 }
 
 function trayIcon() {
-  const file = join(DIST, 'icon.png');
-  if (existsSync(file)) return nativeImage.createFromPath(file).resize({ width: 16, height: 16, quality: 'best' });
+  // tray.png is drawn for 16 px; Electron loads tray@1.25x.png ... tray@2x.png beside it for scaled displays.
+  const file = join(DIST, 'tray.png');
+  if (existsSync(file)) return nativeImage.createFromPath(file);
   return nativeImage.createEmpty();
 }
 

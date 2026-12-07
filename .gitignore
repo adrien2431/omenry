@@ -22,3 +22,10 @@ vendor/
 Thumbs.db
 .vscode/
 .idea/
+
+# Logo exploration: only the scripts, the final marks and the chosen render (with its prompt) are versioned.
+docs/brand/explore/*
+!docs/brand/explore/j-1.png
+!docs/brand/explore/j.txt
+docs/brand/thumbs/
+docs/brand/board.html

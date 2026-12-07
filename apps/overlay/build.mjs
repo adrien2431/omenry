@@ -27,5 +27,6 @@ if (existsSync(icons)) cpSync(icons, join(dist, 'renderer/icons'), { recursive: 
 else console.warn('No currency icons: run "pnpm --filter @omenry/data icons" for them.');
 const recipes = join(here, '../../research/04-strategies.md');
 if (existsSync(recipes)) copyFileSync(recipes, join(dist, 'recipes.md'));
-copyFileSync(join(here, 'build/icon.png'), join(dist, 'icon.png'));
+// Tray icon: 16 px plus the scaled variants Electron picks by display scale (tray@1.25x.png, tray@2x.png...).
+for (const f of ['tray.png', 'tray@1.25x.png', 'tray@1.5x.png', 'tray@2x.png']) copyFileSync(join(here, 'build', f), join(dist, f));
 console.log('Built to', dist);
