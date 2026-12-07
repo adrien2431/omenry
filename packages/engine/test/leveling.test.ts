@@ -67,7 +67,8 @@ describe('leveling', () => {
     const g = gradeItem(game, low);
     expect(g.goal.id).toBe('flask');
     expect(g.verdict).toBe('Usable while leveling');
-    const top = gradeItem(game, stateOf('Transcendent Life Flask', 'Magic', 82, [['prefix', /Instant/i], ['suffix', /Charges per use/]]));
+    // The best flask prefix is the plain "% increased Amount Recovered" (Instant Recovery halves the amount).
+    const top = gradeItem(game, stateOf('Transcendent Life Flask', 'Magic', 82, [['prefix', /^\(\d+-\d+\)% increased Amount Recovered$/], ['suffix', /Charges per use/]]));
     expect(top.tier).toBe('S');
     const charm = stateOf('Thawing Charm', 'Magic', 20, [['prefix', /Duration/]]);
     expect(gradeItem(game, charm).goal.id).toBe('charm');

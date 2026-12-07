@@ -72,7 +72,11 @@ export interface Plan {
   costs(runs?: number): number[];
 }
 
-export interface Simulation { runs: number; mean: number; p50: number; p90: number; pWithinBudget: number; avgSteps: number }
+export interface Simulation {
+  runs: number; mean: number; p50: number; p90: number; pWithinBudget: number; avgSteps: number;
+  /** Runs stopped by the safety caps before finishing: counted at what they had spent (a lower bound). */
+  capped: number;
+}
 
 interface Trans {
   action: Action;
@@ -509,28 +513,53 @@ export class Planner {
   }
 
   simulate(budget: number, runs = 2000, seed = 7): Simulation {
-    const r = this.run(runs, seed, budget * 20 + 1e4);
+    const r = this.run(runs, seed, Math.max(budget * 20 + 1e4, this.costCap()));
     const st = costStats(r.costs, budget);
-    return { runs, mean: st.mean, p50: st.p50, p90: st.p90, pWithinBudget: st.pWithinBudget, avgSteps: r.steps / runs };
+    return { runs, mean: st.mean, p50: st.p50, p90: st.p90, pWithinBudget: st.pWithinBudget, avgSteps: r.steps / runs, capped: r.capped };
   }
 
   /** Sorted costs of simulated crafts, for budget questions that come later (any budget, no re-run). */
   costs(runs = 1500, seed = 7): number[] {
-    const v = this.V[this.startIdx];
-    return this.run(runs, seed, Math.max(2e4, 60 * (Number.isFinite(v) ? Math.min(v, 1e9) : 0))).costs;
+    return this.run(runs, seed, this.costCap()).costs;
   }
 
-  /** Plays the optimal policy `runs` times. A run that spends more than `cap` counts as never finished. */
-  private run(runs: number, seed: number, cap: number): { costs: number[]; steps: number } {
+  /** Spending past 60x the expected cost is so unlikely that a run stopped there loses almost nothing. */
+  private costCap() {
+    const v = this.V[this.startIdx];
+    return Math.max(2e4, 60 * (Number.isFinite(v) ? Math.min(v, 1e9) : 0));
+  }
+
+  private policy: (Trans | null | undefined)[] = [];
+  /** bestTrans, memoised: values do not change once solved. */
+  private act(i: number): Trans | null {
+    let t = this.policy[i];
+    if (t === undefined) t = this.policy[i] = this.bestTrans(i) ?? null;
+    return t;
+  }
+
+  /**
+   * Plays the optimal policy `runs` times. Infinity: the run cannot finish (a dead end with no way to start over).
+   * A run stopped by the safety caps (`cap` exalts, MAX_ACTIONS currency uses) keeps what it spent so far, a lower bound,
+   * so long runs weigh in the mean and percentiles instead of passing for "never finished". Starting over is not a
+   * step: cheap bases restarted thousands of times must not exhaust the step budget.
+   */
+  private run(runs: number, seed: number, cap: number): { costs: number[]; steps: number; capped: number } {
+    const MAX_ACTIONS = 200_000, MAX_RESTARTS = 1_000_000;
     const rng = mulberry32(seed);
     const costs: number[] = [];
-    let steps = 0;
+    let steps = 0, capped = 0;
     for (let r = 0; r < runs; r++) {
-      let i = this.startIdx, c = 0, k = 0;
-      while (!this.nodes[i].done && k < 5000 && c < cap) {
+      let i = this.startIdx, c = 0, k = 0, restarts = 0, stopped = false;
+      while (!this.nodes[i].done) {
+        if (k >= MAX_ACTIONS || c >= cap || restarts >= MAX_RESTARTS) { stopped = true; break; }
+        const t = this.act(i);
+        if (!t) {
+          // Nothing to do here: start over, unless this is already the fresh base or starting over is off.
+          if (i === this.freshIdx || !this.o.restart) break;
+          c += this.target.basePrice ?? 0; i = this.freshIdx; restarts++;
+          continue;
+        }
         k++;
-        const t = this.bestTrans(i);
-        if (!t) { c += this.target.basePrice ?? 0; i = this.freshIdx; if (!this.nodes[i].trans.length) break; continue; }
         c += t.cost;
         if (t.offers) {
           const o = pick(t.offers.map((x) => [x, x.p] as const), rng);
@@ -540,12 +569,13 @@ export class Planner {
             if (this.V[j] > t.echo + e) { c += t.echo; const o2 = pick(t.offers.map((x) => [x, x.p] as const), rng); j = o2.opts.reduce((a, b) => (this.V[b] < this.V[a] ? b : a)); }
           }
           i = j;
-        } else i = pick(t.outs.map(([j, p]) => [j, p] as const), rng);
+        } else i = pick(t.outs, rng);
       }
-      costs.push(this.nodes[i].done ? c : Infinity);
+      if (stopped) capped++;
+      costs.push(this.nodes[i].done || stopped ? c : Infinity);
       steps += k;
     }
-    return { costs: costs.sort((a, b) => a - b), steps };
+    return { costs: costs.sort((a, b) => a - b), steps, capped };
   }
 
   get stateCount() { return this.nodes.length; }

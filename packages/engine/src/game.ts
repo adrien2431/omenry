@@ -47,8 +47,10 @@ export class Game {
   }
   isEssenceMod(poolKey: string, modId: string) { return this.essenceModSet.get(poolKey)?.has(modId) ?? false; }
 
-  /** Ladder key: one tier ladder per (side, family set) inside a pool. */
-  static ladderKey(m: ModDef) { return `${m.side}|${[...m.families].sort().join('+')}`; }
+  /** Ladder key: one tier ladder per (side, family set, mod type) inside a pool. The type matters: on wands the fire,
+   *  cold, lightning, chaos and plain "+# to Level of all Spell Skills" mods share one family (one per item) but are
+   *  separate tier ladders in game, as are bleed / poison / burn duration and others (44 such families in 0.5). */
+  static ladderKey(m: ModDef) { return `${m.side}|${[...m.families].sort().join('+')}|${m.type}`; }
 
   /** Tier of a mod inside its ladder for this pool (1 = best), like the game's "(Tier: N)". */
   tier(poolKey: string, modId: string): { tier: number; of: number; key: string } | undefined {

@@ -465,14 +465,27 @@ function sampleOffer(rc: NonNullable<ReturnType<typeof revealCandidates>>, rng: 
 }
 
 function sampleAlchemy(game: Game, s: ItemState, a: Extract<Action, { kind: 'alchemy' }>, opt: ApplyOptions): ApplyResult {
+  const forced = sideOmen(a.omens, 'sinistral-alchemy', 'dextral-alchemy');
+  const sidesFor = (st: ItemState) => (forced && count(st, forced[0]) < caps(st)[forced[0]] ? forced : undefined);
+  if (opt.group) {
+    // Exact at the level of outcome groups: 4 sequential draws, each over what is still eligible (a few hundred
+    // leaves at most). A handful of random samples would misprice rare hits by several times.
+    let outs: Outcome[] = [{ state: { ...clone(s), rarity: 'rare', mods: [] }, p: 1 }];
+    for (let k = 0; k < 4; k++) {
+      outs = merge(outs.flatMap((o) => {
+        const adds = addOne(game, o.state, { sides: sidesFor(o.state) }, o.p, opt.group);
+        return adds.length ? adds : [o];
+      }));
+    }
+    return { legal: true, outcomes: outs };
+  }
   const rng = opt.rng ?? Math.random;
   const n = opt.samples ?? 2000;
   const res = new Map<string, Outcome>();
   for (let i = 0; i < n; i++) {
     let st: ItemState = { ...clone(s), rarity: 'rare', mods: [] };
-    const forced = sideOmen(a.omens, 'sinistral-alchemy', 'dextral-alchemy');
     for (let k = 0; k < 4; k++) {
-      const sides = forced && count(st, forced[0]) < caps(st)[forced[0]] ? forced : undefined;
+      const sides = sidesFor(st);
       const c = eligible(game, st, { sides });
       const W = totalWeight(c);
       if (!W) break;

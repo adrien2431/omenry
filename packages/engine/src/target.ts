@@ -84,11 +84,34 @@ export function findLadders(game: Game, poolKey: string, query: string, side?: S
   return ladders(game, poolKey).filter((l) => (!side || l.side === side) && words.every((w) => l.label.toLowerCase().includes(w)));
 }
 
-/** Requirement "tier <= maxTier" on a ladder. Tier numbering follows the normal pool (the game's "(Tier: N)"). */
-export function requirementFromLadder(game: Game, poolKey: string, l: LadderInfo, maxTier = 99): Requirement {
-  const mods = l.tiers.filter((m) => (game.tier(poolKey, m.id)?.tier ?? 1) <= maxTier).map((m) => m.id);
-  const of = l.tiers.length;
-  return { label: `${l.label}${maxTier < of ? ` (T1-T${maxTier})` : ''}`, mods };
+/** Requirement "tier <= maxTier" on a ladder. Tier numbering follows the normal pool (the game's "(Tier: N)").
+ *  A modifier without a normal tier (essence, alloy, desecrated twin) counts only when it shows the same text as the
+ *  ladder and its values reach the minimum of the `maxTier` tier: "+2 to Level of all Attack Skills" (same family)
+ *  does not satisfy "+# to Level of all Projectile Skills", nor does a +327-427 Accuracy alloy satisfy T1-T2 Accuracy
+ *  (451+). `ref`: the ladder whose normal tiers set the cutoff, for a twin ladder that has none of its own. */
+export function requirementFromLadder(game: Game, poolKey: string, l: LadderInfo, maxTier = 99, ref: LadderInfo = l): Requirement {
+  const normal = game.ladder(poolKey, ref.key);
+  const of = normal.length;
+  const cut = maxTier < of ? normal[Math.max(0, maxTier - 1)] : undefined;
+  const mods = l.tiers.filter((m) => {
+    const t = game.tier(poolKey, m.id);
+    if (t) return t.tier <= maxTier;
+    if (!of) return true; // no normal tiers to compare with (desecrated-only ladder)
+    if (labelOf(m) !== labelOf(normal[0])) return false;
+    return !cut || reaches(m, cut);
+  }).map((m) => m.id);
+  return { label: `${ref.label}${maxTier < of ? (maxTier <= 1 ? ' (T1)' : ` (T1-T${maxTier})`) : ''}`, mods };
+}
+
+/** Does `m` roll at least as high as the bottom of tier `cut`? Compared stat by stat on the stats they share
+ *  (top of m's range against the bottom of cut's, in absolute value); by modifier level when they share none. */
+function reaches(m: ModDef, cut: ModDef): boolean {
+  const shared = cut.stats.filter((c) => m.stats.some((s) => s.id === c.id));
+  if (!shared.length) return m.level >= cut.level;
+  return shared.every((c) => {
+    const s = m.stats.find((x) => x.id === c.id)!;
+    return Math.max(Math.abs(s.min), Math.abs(s.max)) >= Math.min(Math.abs(c.min), Math.abs(c.max));
+  });
 }
 
 /** Ladders a target modifier accepts: its exact ladder (by key) or the best text match, plus same-text twins
@@ -119,8 +142,10 @@ export function resolveTarget(game: Game, spec: TargetSpec): { target?: Target; 
     if (r.ids?.length) { reqs.push({ label: r.match, mods: r.ids.filter((id) => game.hasMod(id)) }); continue; }
     const best = targetLadders(game, pool, r);
     if (!best.length) { errors.push(`No modifier matches "${r.match}" on ${game.pool(pool).label}.`); continue; }
-    const req = best.map((l) => requirementFromLadder(game, pool, l, r.maxTier));
-    reqs.push({ label: req[0].label, mods: [...new Set(req.flatMap((x) => x.mods))] });
+    // Twins without normal tiers (an essence-only or desecrated version) take their tier cutoff from the normal ladder.
+    const ref = best.find((l) => normalTiers(game, pool, l) > 0) ?? best[0];
+    const req = best.map((l) => requirementFromLadder(game, pool, l, r.maxTier, normalTiers(game, pool, l) ? l : ref));
+    reqs.push({ label: requirementFromLadder(game, pool, ref, r.maxTier).label, mods: [...new Set(req.flatMap((x) => x.mods))] });
   }
   return {
     target: { pool, base: base?.id, ilvl: spec.ilvl, requirements: reqs, need: spec.need, basePrice: spec.basePrice, name: spec.name },
@@ -142,7 +167,8 @@ export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStat
     if (status[i] !== 'missing') return;
     const j = s.mods.findIndex((m, k) => !used.has(k) && m.id !== VEILED && game.mod(m.id).families.some((f) => fams[i].has(f)));
     if (j >= 0) status[i] = s.mods[j].fractured ? 'blocked' : 'wrong';
-    else if (t.requirements[i].mods.every((id) => game.mod(id).level > s.ilvl)) status[i] = 'blocked';
+    // Item level gates random rolls, not essences: an essence modifier stays reachable on a low item level.
+    else if (t.requirements[i].mods.every((id) => game.mod(id).level > s.ilvl && !game.isEssenceMod(s.pool, id))) status[i] = 'blocked';
   });
   const met = status.filter((x) => x === 'ok' || x === 'locked').length;
   const junk = s.mods.map((_, k) => k).filter((k) => !used.has(k));
