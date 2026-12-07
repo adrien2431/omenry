@@ -2,6 +2,7 @@
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
 import { type ItemState, VEILED } from './state.ts';
+import { spawnable } from './pool.ts';
 
 export interface Requirement {
   /** Display label, e.g. "+# to maximum Life (T1-T2)". */
@@ -52,7 +53,14 @@ export function ladders(game: Game, poolKey: string): LadderInfo[] {
   const p = game.pool(poolKey);
   const all = new Map<string, ModDef>();
   for (const e of [...p.normal, ...p.desecrated, ...p.otherworldly]) all.set(e.mod, game.mod(e.mod));
-  for (const e of p.essences) all.set(e.mod, game.mod(e.mod));
+  // Essence mods made for another base type (Enhancement's "% increased Armour" in an evasion pool) are left out.
+  const tagSets = p.bases.map((n) => new Set(game.base(n)?.tags ?? []));
+  const byEssence = new Map<string, ModDef[]>();
+  for (const e of p.essences) (byEssence.get(e.essence) ?? byEssence.set(e.essence, []).get(e.essence)!).push(game.mod(e.mod));
+  for (const ms of byEssence.values()) {
+    const own = ms.length < 2 ? ms : ms.filter((m) => tagSets.some((t) => spawnable(m.spawn, t)));
+    for (const m of own.length ? own : ms) all.set(m.id, m);
+  }
   const groups = new Map<string, ModDef[]>();
   for (const m of all.values()) {
     if (m.side === 'corrupted') continue;

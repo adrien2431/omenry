@@ -1,8 +1,8 @@
 // Crafting actions and their exact outcome distributions (PoE2 0.5.x rules, see research/01).
 import type { Side, ModDef } from './data-types.ts';
 import { Game } from './game.ts';
-import { eligible, totalWeight, type PoolOptions } from './pool.ts';
-import { type ItemState, type ItemMod, type Bone, clone, count, caps, openSlots, stateKey, VEILED, isJewelPool } from './state.ts';
+import { eligible, spawnable, totalWeight, type PoolOptions } from './pool.ts';
+import { type ItemState, type ItemMod, type Bone, clone, count, caps, openSlots, stateKey, VEILED, isJewelPool, isFlaskPool } from './state.ts';
 
 export type Strength = 'normal' | 'greater' | 'perfect';
 
@@ -175,6 +175,7 @@ export function apply(game: Game, s: ItemState, a: Action, opt: ApplyOptions = {
   if (s.corrupted) return illegal('Corrupted items cannot be modified.');
   if (s.sanctified) return illegal('Sanctified items cannot be modified.');
   if (s.unique) return illegal('Unique items cannot be crafted with currency.');
+  if (isFlaskPool(s.pool) && (a.kind === 'regal' || a.kind === 'alchemy' || a.kind === 'essence')) return illegal('Flasks and charms cannot be Rare.');
   const open = openSlots(s);
   switch (a.kind) {
     case 'transmute': {
@@ -274,7 +275,7 @@ function applyEssence(game: Game, s: ItemState, a: Extract<Action, { kind: 'esse
   if (!entries.length) return illegal(`${a.essence} cannot be used on this item class.`);
   const present = new Set(s.mods.filter((m) => m.id !== VEILED).flatMap((m) => game.mod(m.id).families));
   // Essences with several possible modifiers (Infinite, Enhancement...) pick one uniformly among those that fit.
-  const fits = entries.map((e) => game.mod(e.mod)).filter((m) => !m.families.some((f) => present.has(f)));
+  const fits = essenceMods(game, s, a.essence).filter((m) => !m.families.some((f) => present.has(f)));
   if (!fits.length) return illegal('The item already has a modifier of this type.');
   const perfect = entries[0].perfect;
   const outs: Outcome[] = [];
@@ -290,6 +291,17 @@ function applyEssence(game: Game, s: ItemState, a: Extract<Action, { kind: 'esse
     legal: true, outcomes: merge(outs.map((o) => ({ ...o, p: o.p / tot }))),
     approx: fits.length > 1 ? ['Essence modifier assumed uniform among its possible modifiers.'] : undefined,
   };
+}
+
+/** The modifiers an essence can add to this base. An essence listing several (Enhancement: armour, evasion, energy
+ *  shield and the hybrids) gives the one made for the base: evasion boots get "% increased Evasion Rating", never
+ *  "% increased Armour". The base's spawn tags tell which; essence-only mods without such tags are all kept. */
+export function essenceMods(game: Game, s: ItemState, essence: string): ModDef[] {
+  const all = game.pool(s.pool).essences.filter((e) => e.essence === essence).map((e) => game.mod(e.mod));
+  if (all.length < 2) return all;
+  const tags = new Set(game.base(s.base)?.tags ?? []);
+  const own = all.filter((m) => spawnable(m.spawn, tags));
+  return own.length ? own : all;
 }
 
 function essenceOne(game: Game, s: ItemState, mod: ModDef, perfect: boolean, omens: OmenId[]): Outcome[] | string {

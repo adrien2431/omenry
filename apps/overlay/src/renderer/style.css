@@ -311,6 +311,7 @@ details[open] > summary::before { content: "▾ "; }
 .move.sm { gap: 6px; color: var(--currency); }
 .uses { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
 .banner { display: flex; align-items: center; gap: 10px; justify-content: space-between; border-color: var(--frame-2); }
+.banner .row { margin: 0; flex-shrink: 0; flex-wrap: nowrap; }
 .cur-btn { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--currency); }
 .linkish { background: none; border: 0; color: var(--title); font-size: 12.5px; padding: 0; }
 .linkish:hover { color: var(--gold-2); text-decoration: underline; }

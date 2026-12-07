@@ -48,8 +48,12 @@ export interface BaseDef {
   implicits: string[];
   dropLevel: number;
   reqLevel: number;
-  /** Base numbers: physMin/physMax/aps/crit (weapons), armour/evasion/es (armour). */
-  props?: { physMin?: number; physMax?: number; aps?: number; crit?: number; reload?: number; armour?: number; evasion?: number; es?: number; moveSpeed?: number };
+  /** Base numbers: physMin/physMax/aps/crit (weapons), armour/evasion/es (armour), recovery, charges and duration
+   *  in seconds (flasks and charms). */
+  props?: {
+    physMin?: number; physMax?: number; aps?: number; crit?: number; reload?: number; armour?: number; evasion?: number; es?: number; moveSpeed?: number;
+    lifePerUse?: number; manaPerUse?: number; charges?: number; chargesPerUse?: number; duration?: number;
+  };
 }
 
 export interface EssenceDef {

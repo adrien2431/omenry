@@ -127,6 +127,8 @@ export interface Analysis {
     other?: { kind: string; label: string }[];
   };
   /** Keep / sell grade, also for uncrafted items. */
+  /** Ids of the preset goals that fit this item's class (the goal chips). */
+  goals?: string[];
   grade?: { tier: 'S' | 'A' | 'B' | 'C'; verdict: string; goal: { id: string; label: string }; score: number; levelScore: number; potential: number; reasons: string[] };
   /** Raise quality to 20% with quality currency. */
   qualityTip?: { currency: string; uses: number; gain: number; to: number };

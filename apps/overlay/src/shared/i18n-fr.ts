@@ -58,6 +58,9 @@ export const FR: Record<string, string> = {
   Minions: 'Sbires',
   'Life & resistances': 'Vie et résistances',
   Defences: 'Défenses',
+  'Attack damage': "Dégâts d'attaque",
+  Flask: 'Flacon',
+  Charm: 'Charme',
   Orbs: 'Orbes',
   'Greater orbs': 'Orbes supérieurs',
   'Perfect orbs': 'Orbes parfaits',
@@ -115,6 +118,20 @@ export const FR: Record<string, string> = {
     'Vie maximale, résistances élémentaires et au chaos, puis attributs et vitesse de déplacement.',
   'Armour / evasion / energy shield of the piece, then life and resistances.':
     "Armure / évasion / bouclier d'énergie de la pièce, puis vie et résistances.",
+  'Attack damage from jewellery, quivers and gloves: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.':
+    "Dégâts d'attaque des bijoux, carquois et gants : dégâts ajoutés, vitesse d'attaque, critique, niveaux de compétences, en équivalent « % de dégâts en plus ».",
+  'Life and mana flasks: more recovery, faster or instant recovery, and more charges, in "% better flask" equivalents.':
+    'Flacons de vie et de mana : plus de récupération, plus rapide ou instantanée, et plus de charges, en équivalent « % de flacon en mieux ».',
+  'Charms: longer effect, life, mana or guard on use, and more charges, in "% better charm" equivalents.':
+    'Charmes : effet plus long, vie, mana ou garde à l’utilisation, et plus de charges, en équivalent « % de charme en mieux ».',
+  // engine (state.ts, actions.ts): classes not crafted, flasks
+  'Gems are levelled and socketed, not crafted with currency: Omenry analyses equipment, jewels, flasks and charms.':
+    'Les gemmes se montent en niveau et se sertissent, elles ne se craftent pas : Omenry analyse l’équipement, les joyaux, les flacons et les charmes.',
+  'Omenry analyses equipment, jewels, flasks and charms; this item class is not supported.':
+    'Omenry analyse l’équipement, les joyaux, les flacons et les charmes ; cette classe d’objet n’est pas gérée.',
+  'Flask and charm modifier weights are not published: odds treat every modifier as equally likely.':
+    'Les poids des modificateurs de flacons et de charmes ne sont pas publiés : les chances supposent tous les modificateurs équiprobables.',
+  'Flasks and charms cannot be Rare.': 'Les flacons et les charmes ne peuvent pas être rares.',
 
   // ---- panel (renderer/app.ts)
   '1 in {n}': '1 sur {n}',
@@ -129,6 +146,7 @@ export const FR: Record<string, string> = {
   Close: 'Fermer',
   Auto: 'Auto',
   Attack: 'Attaque',
+  Weapon: 'Arme',
   Spell: 'Sorts',
   Minion: 'Sbires',
   'Life & res': 'Vie et rés.',
@@ -398,6 +416,8 @@ export const FR: Record<string, string> = {
   'Which currency do you use?': 'Quelles monnaies utilisez-vous ?',
   ' Tick it once; advice then sticks to it.': ' Cochez-les une fois ; les conseils s’y tiennent ensuite.',
   Choose: 'Choisir',
+  'Transmutation, Augmentation, Regal, Alchemy, Exalted and Chaos orbs':
+    'Orbes de transmutation, d’augmentation, royal, d’alchimie, exalté et du chaos',
   '{n} ticked · saved automatically · advice only uses these': '{n} cochées · enregistré automatiquement · les conseils n’utilisent que celles-ci',
   Done: 'OK',
   Leveling: 'Leveling',
@@ -504,6 +524,7 @@ export const FR_PATTERNS: [RegExp, Replacement][] = [
   // engine: grade reasons
   [/^ilvl (\d+): rolls top tiers$/, 'niv. $1 : peut avoir les meilleurs tiers'],
   [/^ilvl (\d+): no top tiers$/, 'niv. $1 : pas les meilleurs tiers'],
+  [/^good rolls for ilvl (\d+)$/, 'bons tirages pour le niv. $1'],
   [/^fractured /, 'fracturé : '],
   // worker labels
   [/^Unrevealed desecrated (prefix|suffix)$/, (_m, side) => `${side === 'prefix' ? 'Préfixe' : 'Suffixe'} profané non révélé`],

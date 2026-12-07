@@ -2,7 +2,7 @@
 import type { ModDef } from './data-types.ts';
 import { Game } from './game.ts';
 import { apply, actionItems, describeAction, LEGACY_OMENS, type Action, type OmenId, type Strength, type Outcome } from './actions.ts';
-import { type ItemState, type Bone, stateKey, openSlots } from './state.ts';
+import { type ItemState, type Bone, stateKey, openSlots, isFlaskPool } from './state.ts';
 import { score, type Goal } from './score.ts';
 import { priceOf, type PriceTable } from './prices.ts';
 import { labelOf } from './target.ts';
@@ -79,13 +79,14 @@ export function improveActions(game: Game, s: ItemState, allowLegacy = false): A
   const ess = (perfect: boolean) => [...new Set(game.pool(s.pool).essences.filter((e) => e.perfect === perfect).map((e) => e.essence))];
   if (s.corrupted || s.sanctified || s.unique) return out;
   if (s.mods.some((m) => m.unrevealed)) { push({ kind: 'reveal', omens: [] }); return out; }
+  const flask = isFlaskPool(s.pool); // magic only: no Regal, Alchemy or essence
   if (s.rarity === 'normal') {
     for (const k of st) push({ kind: 'transmute', strength: k, omens: [] });
-    push({ kind: 'alchemy', omens: [] });
+    if (!flask) push({ kind: 'alchemy', omens: [] });
   } else if (s.rarity === 'magic') {
     for (const k of st) push({ kind: 'augment', strength: k, omens: [] });
-    for (const k of st) push({ kind: 'regal', strength: k, omens: [] });
-    for (const e of ess(false)) push({ kind: 'essence', essence: e, omens: [] });
+    if (!flask) for (const k of st) push({ kind: 'regal', strength: k, omens: [] });
+    if (!flask) for (const e of ess(false)) push({ kind: 'essence', essence: e, omens: [] });
   } else {
     const open = openSlots(s);
     for (const k of st) {

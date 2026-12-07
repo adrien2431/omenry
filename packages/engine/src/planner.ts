@@ -6,7 +6,7 @@
 // base" action is always available, so dead ends are priced instead of ignored.
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
-import { apply, actionItems, describeAction, LEGACY_OMENS, type Action, type OmenId, type Strength } from './actions.ts';
+import { apply, actionItems, describeAction, essenceMods, LEGACY_OMENS, type Action, type OmenId, type Strength } from './actions.ts';
 import { type ItemState, type Bone, clone, VEILED, isJewelPool, openSlots } from './state.ts';
 import { evaluate, type Target, type ReqStatus } from './target.ts';
 import { priceOf, type PriceTable } from './prices.ts';
@@ -191,7 +191,10 @@ export class Planner {
     const relevantEss = (perfect: boolean) => {
       if (!this.o.essences) return [];
       const names = new Set<string>();
-      for (const e of this.game.pool(s.pool).essences) if (e.perfect === perfect && this.sets.some((x) => x.has(e.mod))) names.add(e.essence);
+      for (const e of this.game.pool(s.pool).essences) {
+        if (e.perfect !== perfect || names.has(e.essence)) continue;
+        if (essenceMods(this.game, s, e.essence).some((m) => this.sets.some((x) => x.has(m.id)))) names.add(e.essence);
+      }
       return [...names];
     };
     if (s.rarity === 'normal') {

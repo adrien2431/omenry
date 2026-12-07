@@ -42,9 +42,19 @@ export interface ItemState {
 }
 
 export function isJewelPool(pool: string) { return /^(Time-Lost_)?(Ruby|Emerald|Sapphire|Diamond)$/.test(pool); }
+/** Flasks and charms: Normal or Magic only (one prefix, one suffix). */
+export function isFlaskPool(pool: string) { return /^(Life_Flasks|Mana_Flasks|Charms)$/.test(pool); }
+
+/** Item classes the clipboard can hold that Omenry does not craft, with what to tell the player. */
+const NOT_CRAFTED: [RegExp, string][] = [
+  [/Gems?$/i, 'Gems are levelled and socketed, not crafted with currency: Omenry analyses equipment, jewels, flasks and charms.'],
+  [/^(Waystones?|Tablets?|Relics?|Map Fragments?|Logbooks?|Expedition Logbooks?|Vault Keys?|Pinnacle Keys?|Trial Coins|Inscribed Ultimatum|Socketables?|Omen|Stackable Currency|Splinters?)$/i,
+    'Omenry analyses equipment, jewels, flasks and charms; this item class is not supported.'],
+];
 
 export function caps(s: ItemState): { prefix: number; suffix: number } {
-  const base = s.rarity === 'magic' ? 1 : s.rarity === 'rare' ? (isJewelPool(s.pool) ? 2 : 3) : 0;
+  // A "rare" flask (the ideal item grade.ts builds) still has the magic cap: flasks cannot be Rare.
+  const base = s.rarity === 'magic' || (s.rarity === 'rare' && isFlaskPool(s.pool)) ? 1 : s.rarity === 'rare' ? (isJewelPool(s.pool) ? 2 : 3) : 0;
   return { prefix: base + (s.extraCaps?.prefix ?? 0), suffix: base + (s.extraCaps?.suffix ?? 0) };
 }
 export function count(s: ItemState, side: Side) { return s.mods.filter((m) => m.side === side).length; }
@@ -73,7 +83,10 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
   const warnings: string[] = [];
   const unmatched: string[] = [];
   const base = game.base(item.baseType) ?? game.findBaseInName(item.name) ?? game.findBaseInName(item.baseType);
-  if (!base) return { warnings: [`Unknown base type "${item.baseType || item.name}" (only English clients are supported for now).`], unmatched };
+  if (!base) {
+    const why = NOT_CRAFTED.find(([re]) => re.test(item.itemClass) || (item.rarity === 'Gem' && re.source.startsWith('Gems')));
+    return { warnings: [why?.[1] ?? `Unknown base type "${item.baseType || item.name}" (only English clients are supported for now).`], unmatched };
+  }
   if (!item.advanced && item.mods.length === 0 && item.rarity !== 'Normal') {
     warnings.push('Copy the item with Ctrl+Alt+C (advanced descriptions) so modifier tiers can be read.');
   }
@@ -96,6 +109,7 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
     });
   }
   if (unmatched.length) warnings.push(`${unmatched.length} modifier(s) not recognised; odds ignore them.`);
+  if (isFlaskPool(base.pool) && item.rarity !== 'Unique') warnings.push('Flask and charm modifier weights are not published: odds treat every modifier as equally likely.');
   const p = base.props;
   const local = !!(p?.physMax || p?.armour || p?.evasion || p?.es) || /Wand|Staff|Sceptre|Focus/.test(base.itemClass);
   const fixed = fixedStats(game, item.otherMods, local);

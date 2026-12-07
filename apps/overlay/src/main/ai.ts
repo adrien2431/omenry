@@ -94,7 +94,8 @@ Two kinds of answers:
    e.g. for fire spells: "spell_damage_+%":1, "fire_damage_+%":1, "fire_spell_skill_gem_level_+":15, "base_cast_speed_+%":1.2.
    Typical scale: +1 skill level ~ 10-15, 1% increased damage = 1, 1 flat life = 1, 1% resistance = 1.2.
    If the wish is plain weapon attack DPS, answer {"mode":"improve","preset":"attack-dps","note":"..."} instead.
-   Other presets you may use the same way: "spell", "minion", "life-res", "defences".
+   Other presets you may use the same way: "spell", "minion", "life-res", "defences", "attack" (attack damage on jewellery,
+   quivers and gloves), "flask", "charm".
 2. The player describes an exact finished item ("T1 life, 2 resistances and movement speed", "+5 minion sceptre"):
    {"mode":"target","target":{"name":"<short>","mods":[{"match":"<words from one ladder label>","maxTier":<n>}],"need":<optional n>},"note":"<one sentence>"}
    "match" must be words that appear in exactly the ladder label you mean (e.g. "maximum life", "fire resistance", "level of all minion skills").

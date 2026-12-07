@@ -243,8 +243,11 @@ function priceCard() {
 
 function renderGoals() {
   const cur = S.cfg.target ? 'target' : S.cfg.goalId;
-  const short: Record<string, string> = { 'attack-dps': 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
-  const chips: [string, string][] = [['auto', t('Auto')], ...S.goals.map((g) => [g.id, short[g.id] ? t(short[g.id]) : tr(g.label)] as [string, string])];
+  const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
+  // Only the goals that fit this item (a belt has no "Weapon" or "Flask" chip), plus the one chosen.
+  const fit = S.a?.ok && S.a.goals?.length ? new Set([...S.a.goals, cur]) : undefined;
+  const shown = S.goals.filter((g) => !fit || fit.has(g.id));
+  const chips: [string, string][] = [['auto', t('Auto')], ...shown.map((g) => [g.id, short[g.id] ? t(short[g.id]) : tr(g.label)] as [string, string])];
   if (S.cfg.customGoal) chips.push(['custom', S.cfg.customGoal.label]);
   if (S.cfg.target) chips.push(['target', t('Target: {n}', { n: S.cfg.target.name ? tr(S.cfg.target.name) : t('my item') })]);
   fill($('goals'), chips.map(([id, label]) => h('button', {
@@ -801,9 +804,17 @@ function spendBlock() {
 /** First run: ask which currencies to use. */
 function currencyBanner() {
   if (Array.isArray(S.cfg.allowed)) return null;
+  // Until currencies are ticked, every move counts as available (even a 25 ex omen). Leveling: one click to the basic orbs.
+  const leveling = !S.a?.item || S.a.item.ilvl < 65;
   return h('div', { class: 'card banner' },
     h('div', {}, h('b', {}, t('Which currency do you use?')), t(' Tick it once; advice then sticks to it.')),
-    h('button', { class: 'btn primary', onclick: () => void openPicker() }, t('Choose')));
+    h('div', { class: 'row' },
+      h('button', { class: `btn ${leveling ? 'primary' : ''}`, title: t('Transmutation, Augmentation, Regal, Alchemy, Exalted and Chaos orbs'), onclick: () => void useStarter() }, t('Leveling')),
+      h('button', { class: `btn ${leveling ? '' : 'primary'}`, onclick: () => void openPicker() }, t('Choose'))));
+}
+async function useStarter() {
+  if (!S.catalog) { try { S.catalog = await api.catalog(); } catch (e) { toast(errText(e)); return; } }
+  await setConfig({ allowed: [...S.catalog.starter] });
 }
 
 // ---------- currency picker (modal) ----------

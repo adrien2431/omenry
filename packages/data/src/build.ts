@@ -38,7 +38,10 @@ const CLASS_TO_PAGE: Record<string, string | ((b: RBase) => string | null)> = {
     return t ? `Shields_${t.replace(/_shield$/, '')}` : null;
   },
   Jewel: (b) => b.name.replace(/ /g, '_'),
+  // Flasks and charms: magic only, their own mod domain ("flask").
+  LifeFlask: 'Life_Flasks', ManaFlask: 'Mana_Flasks', UtilityFlask: 'Charms',
 };
+const FLASK_PAGES = new Set(['Life_Flasks', 'Mana_Flasks', 'Charms']);
 function armourPage(prefix: string, b: RBase): string | null {
   const t = b.tags.find((x) => /^(str|dex|int)(_(str|dex|int))*_armour$/.test(x));
   return t ? `${prefix}_${t.replace(/_armour$/, '')}` : null;
@@ -115,7 +118,7 @@ async function main() {
   const bases: BaseDef[] = [];
   const pageBases = new Map<string, RBase[]>();
   for (const [id, b] of Object.entries(rbases)) {
-    if (b.release_state !== 'released' || !(b.domain === 'item' || b.domain === 'misc')) continue;
+    if (b.release_state !== 'released' || !(b.domain === 'item' || b.domain === 'misc' || b.domain === 'flask')) continue;
     const rule = CLASS_TO_PAGE[b.item_class];
     if (!rule) continue;
     const page = typeof rule === 'string' ? rule : rule(b);
@@ -132,7 +135,7 @@ async function main() {
   const idx = new Map<string, string[]>();
   const keyOf = (side: string, fam: string[], lvl: number | string) => `${side}|${[...fam].sort().join('+')}|${lvl}`;
   for (const [id, m] of Object.entries(rmods)) {
-    if (!['item', 'misc', 'desecrated'].includes(m.domain)) continue;
+    if (!['item', 'misc', 'desecrated', 'flask'].includes(m.domain)) continue;
     if (!['prefix', 'suffix', 'corrupted'].includes(m.generation_type)) continue;
     const k = keyOf(m.generation_type, m.groups, m.required_level);
     if (!idx.has(k)) idx.set(k, []);
@@ -206,7 +209,7 @@ async function main() {
         if (!bucket.some((e) => e.mod === id)) bucket.push({ mod: id, w: known ? w : 0, known });
       }
     };
-    add(pool.normal, view.normal, page.match(/^(Time-Lost_)?(Ruby|Emerald|Sapphire|Diamond)$/) ? ['misc'] : ['item'], 'normal');
+    add(pool.normal, view.normal, page.match(/^(Time-Lost_)?(Ruby|Emerald|Sapphire|Diamond)$/) ? ['misc'] : FLASK_PAGES.has(page) ? ['flask'] : ['item'], 'normal');
     add(pool.desecrated, view.desecrated, ['desecrated', 'misc', 'item'], 'desecrated');
     add(pool.otherworldly, view.breach_otherworldly, ['desecrated', 'item', 'misc'], 'otherworldly');
     add(pool.corrupted, view.corrupted, ['item', 'misc'], 'corrupted');
@@ -289,5 +292,10 @@ function baseProps(p: Record<string, any> | undefined) {
   if (p.reload_time) o.reload = p.reload_time / 1000;
   for (const k of ['armour', 'evasion', 'energy_shield']) if (p[k]) o[k === 'energy_shield' ? 'es' : k] = p[k].max ?? p[k];
   if (p.movement_speed) o.moveSpeed = p.movement_speed / 100;
+  // Flasks and charms: recovery per use, charges, duration (seconds).
+  if (p.life_per_use) o.lifePerUse = p.life_per_use;
+  if (p.mana_per_use) o.manaPerUse = p.mana_per_use;
+  if (p.charges_max) { o.charges = p.charges_max; o.chargesPerUse = p.charges_per_use; }
+  if (p.duration && (p.charges_max || p.life_per_use || p.mana_per_use)) o.duration = p.duration / 10;
   return Object.keys(o).length ? o : undefined;
 }

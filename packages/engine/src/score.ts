@@ -1,7 +1,7 @@
 // Item scoring for "improve" mode: how good is this item for what I want (weapon DPS, life & resistances...).
 import type { ModDef } from './data-types.ts';
 import { Game, textScales } from './game.ts';
-import { type ItemState, type ItemMod, VEILED } from './state.ts';
+import { type ItemState, type ItemMod, VEILED, isFlaskPool } from './state.ts';
 
 export interface Goal {
   id: string;
@@ -13,11 +13,19 @@ export interface Goal {
   weights: Record<string, number>;
   /** dps: count crit in the DPS figure. */
   crit?: boolean;
+  /** weights: score flat damage added to attacks (rings, quivers, gloves) as "% more damage" against a typical attack
+   *  hit at the item's level, times this. */
+  addedAttack?: number;
   description?: string;
 }
 
 const RES = { base_fire_damage_resistance_: 1.2, base_cold_damage_resistance_: 1.2, base_lightning_damage_resistance_: 1.2 };
 const res = Object.fromEntries(Object.entries(RES).map(([k, v]) => [`${k}%`, v]));
+
+const CHARGES = {
+  'local_max_charges_+%': 0.3, 'local_charges_added_+%': 0.5, 'local_charges_used_+%': -1, 'local_flask_gain_X_charges_every_minute': 2.5,
+  'local_%_chance_to_gain_flask_charge_on_kill': 0.6,
+};
 
 export const GOALS: Goal[] = [
   {
@@ -73,17 +81,51 @@ export const GOALS: Goal[] = [
       base_maximum_life: 0.7, ...res, 'base_chaos_damage_resistance_%': 1, 'base_movement_velocity_+%': 5,
     },
   },
+  {
+    id: 'attack', label: 'Attack damage', kind: 'weights', unit: '% dmg', addedAttack: 1,
+    description: 'Attack damage from jewellery, quivers and gloves: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.',
+    weights: {
+      'attack_speed_+%': 1, 'melee_skill_gem_level_+': 10, 'projectile_skill_gem_level_+': 10, 'damage_+%_with_bow_skills': 0.5,
+      'elemental_damage_with_attack_skills_+%': 0.5, 'attack_critical_strike_chance_+%': 0.15, 'critical_strike_chance_+%': 0.15,
+      'attack_critical_strike_multiplier_+': 0.2, 'base_critical_strike_multiplier_+': 0.2, accuracy_rating: 0.03, 'base_chance_to_pierce_%': 0.1,
+      'chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks': 0.5,
+      'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
+    },
+  },
+  {
+    id: 'flask', label: 'Flask', kind: 'weights', unit: 'pts',
+    description: 'Life and mana flasks: more recovery, faster or instant recovery, and more charges, in "% better flask" equivalents.',
+    weights: {
+      'local_flask_amount_to_recover_+%': 1, 'local_flask_life_to_recover_+%': 0.8, 'local_flask_mana_to_recover_+%': 0.8,
+      'local_flask_removes_%_of_life_recovery_from_mana_on_use': -1, 'local_flask_removes_%_of_mana_recovery_from_life_on_use': -1,
+      'local_flask_recovery_speed_+%': 0.5, 'local_flask_recovery_amount_%_to_recover_instantly': 1, 'local_flask_recovers_instantly': 90,
+      'local_flask_amount_to_recover_+%_when_on_low_life': 0.4, 'local_flask_amount_to_recover_+%_when_on_low_mana': 0.4, ...CHARGES,
+    },
+  },
+  {
+    id: 'charm', label: 'Charm', kind: 'weights', unit: 'pts',
+    description: 'Charms: longer effect, life, mana or guard on use, and more charges, in "% better charm" equivalents.',
+    weights: {
+      'local_charm_duration_+%': 1, charm_recover_X_life_when_used: 0.1, charm_recover_X_mana_when_used: 0.08, charm_gain_X_guard_for_duration: 0.08,
+      ...CHARGES,
+    },
+  },
 ];
+
+const goalById = (id: string) => GOALS.find((g) => g.id === id)!;
 
 /** Default goal by item class / base. */
 export function defaultGoal(game: Game, s: ItemState): Goal {
   const base = game.base(s.base);
   const cls = base?.itemClass ?? '';
-  if (base?.props?.physMax) return GOALS[0];
-  if (/Wand|Staff|Focus/.test(cls)) return GOALS[1];
-  if (/Sceptre/.test(cls)) return GOALS[2];
-  if (/Body Armour|Helmet|Gloves|Boots|Shield|Buckler/.test(cls)) return GOALS[4];
-  return GOALS[3];
+  if (base?.props?.physMax) return goalById('attack-dps');
+  if (s.pool === 'Charms') return goalById('charm');
+  if (isFlaskPool(s.pool)) return goalById('flask');
+  if (/Wand|Staff|Focus/.test(cls)) return goalById('spell');
+  if (/Sceptre/.test(cls)) return goalById('minion');
+  if (/Body Armour|Helmet|Gloves|Boots|Shield|Buckler/.test(cls)) return goalById('defences');
+  if (/Quiver/.test(cls)) return goalById('attack');
+  return goalById('life-res');
 }
 
 /** Stat values of an item mod: the rolled values when known, else the middle of the tier range. */
@@ -131,8 +173,10 @@ export function weaponDps(game: Game, s: ItemState, t = totals(game, s)): Weapon
 export function score(game: Game, s: ItemState, goal: Goal): number {
   const t = totals(game, s);
   let extra = 0;
-  for (const [k, w] of Object.entries(goal.weights)) if (t[k]) extra += w * t[k];
-  if (goal.kind === 'weights') extra += defenceQuality(game, s, t, goal);
+  const def = goal.kind === 'weights' ? localDefence(game, s, t, goal) : undefined;
+  for (const [k, w] of Object.entries(goal.weights)) if (t[k] && !def?.priced.has(k)) extra += w * t[k];
+  if (def) extra += def.pts;
+  if (goal.addedAttack) extra += goal.addedAttack * addedAttackPct(game, s.ilvl, t);
   if (goal.kind === 'dps') {
     const d = weaponDps(game, s, t);
     if (!d) return extra;
@@ -143,6 +187,36 @@ export function score(game: Game, s: ItemState, goal: Goal): number {
   return extra;
 }
 
+const ELEMENTS = ['physical', 'fire', 'cold', 'lightning', 'chaos'];
+/** Flat damage added to attacks (not local to a weapon), as "% more damage" against referenceHit(). */
+export function addedAttackPct(game: Game, ilvl: number, t: Record<string, number>): number {
+  let avg = 0;
+  for (const e of ELEMENTS) avg += ((t[`attack_minimum_added_${e}_damage`] ?? 0) + (t[`attack_maximum_added_${e}_damage`] ?? 0)) / 2;
+  return avg ? (100 * avg) / referenceHit(game, ilvl) : 0;
+}
+
+const refHits = new WeakMap<Game, Map<number, number>>();
+/** Average attack hit of a typical weapon at an item level: the median, over weapon classes, of the best base's average
+ *  physical damage that drops by then, doubled for the weapon's own damage mods. ~29 at ilvl 10, ~190 at 82, so the same
+ *  "Adds 2 to 5 Physical Damage to Attacks" is worth a lot more on a level 10 ring than on an endgame one. */
+export function referenceHit(game: Game, ilvl: number): number {
+  let c = refHits.get(game);
+  if (!c) refHits.set(game, c = new Map());
+  const lvl = Math.max(1, Math.min(100, Math.round(ilvl)));
+  let r = c.get(lvl);
+  if (r === undefined) {
+    const best = new Map<string, number>();
+    for (const b of game.data.bases) {
+      const p = b.props;
+      if (!p?.physMax || b.dropLevel > lvl || b.tags.some((t) => t === 'runeforged' || t === 'not_for_sale')) continue;
+      best.set(b.itemClass, Math.max(best.get(b.itemClass) ?? 0, (p.physMin! + p.physMax) / 2));
+    }
+    const v = [...best.values()].sort((a, b) => a - b);
+    c.set(lvl, r = Math.max(5, 2 * (v[Math.floor(v.length / 2)] ?? 50)));
+  }
+  return r;
+}
+
 const DEF = [
   // [base prop, flat stat (its weight prices a point of defence), local % stats that apply to it]
   ['armour', 'local_base_physical_damage_reduction_rating', ['local_physical_damage_reduction_rating_+%', 'local_armour_and_evasion_+%', 'local_armour_and_energy_shield_+%']],
@@ -150,19 +224,28 @@ const DEF = [
   ['es', 'local_energy_shield', ['local_energy_shield_+%', 'local_armour_and_energy_shield_+%', 'local_evasion_and_energy_shield_+%']],
 ] as const;
 
-/** Armour quality is "more" defence on the piece (poe2wiki Quality: "1% more local Armour/Evasion/Energy Shield").
- *  The weight goals only price mods, so quality is priced as the defence points it adds, at the goal's flat-defence weight. */
-function defenceQuality(game: Game, s: ItemState, t: Record<string, number>, goal: Goal): number {
+const ALL_DEF = 'local_armour_and_evasion_and_energy_shield_+%';
+const NONE = new Set<string>();
+
+/** Armour, evasion and energy shield the mods and quality add to the piece, priced at the goal's weight for a flat
+ *  point of each. "% increased Evasion" is worth the evasion it adds: +75% on a 30 evasion vest is 22 evasion, less
+ *  than a life roll, and nothing on a base without evasion. Quality is "1% more local Armour/Evasion/Energy Shield"
+ *  (poe2wiki Quality). The flat and % stats priced here are skipped by the plain weighted sum. */
+function localDefence(game: Game, s: ItemState, t: Record<string, number>, goal: Goal): { pts: number; priced: Set<string> } {
   const p = game.base(s.base)?.props;
-  if (!s.quality || !p || p.physMax) return 0;
+  if (!p || p.physMax) return { pts: 0, priced: NONE };
   let pts = 0;
+  const priced = new Set<string>();
   for (const [prop, flat, pct] of DEF) {
     const w = goal.weights[flat];
-    if (!p[prop] || !w) continue;
-    const inc = [...pct, 'local_armour_and_evasion_and_energy_shield_+%'].reduce((a, k) => a + (t[k] ?? 0), 0);
-    pts += w * (p[prop]! + (t[flat] ?? 0)) * (1 + inc / 100) * s.quality / 100;
+    if (!w) continue;
+    priced.add(flat); pct.forEach((k) => priced.add(k)); priced.add(ALL_DEF);
+    const base = p[prop] ?? 0;
+    if (!base && !t[flat]) continue;
+    const inc = [...pct, ALL_DEF].reduce((a, k) => a + (t[k] ?? 0), 0);
+    pts += w * ((base + (t[flat] ?? 0)) * (1 + inc / 100) * (1 + (s.quality ?? 0) / 100) - base);
   }
-  return pts;
+  return { pts, priced };
 }
 
 /** Score contribution of one mod on this item (for "why" explanations). */

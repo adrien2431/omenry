@@ -3,7 +3,7 @@ import { parentPort } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import {
   Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds,
-  resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, qualityTip, costStats, relaxTarget,
+  resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, gradeGoals, qualityTip, costStats, relaxTarget,
   type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec,
 } from '@omenry/engine';
 import type { AltView, Analysis, Config, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
@@ -160,7 +160,7 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     score: advisor.score(state),
     dps: d && { phys: d.phys, ele: d.ele, aps: d.aps, total: d.total },
     advice: { verdict: adv.verdict, doNow: adv.doNow && optView(adv.doNow), waitFor: adv.waitFor && optView(adv.waitFor), options: adv.options.slice(0, 30).map(optView) },
-    grade: safe(() => gradeItem(game!, state)), qualityTip: safe(() => qualityTip(game!, state, goal)),
+    grade: safe(() => gradeItem(game!, state)), goals: safe(() => gradeGoals(game!, state).map((g) => g.id)), qualityTip: safe(() => qualityTip(game!, state, goal)),
     odds, plan: planView, tracking: tracking(cfg), ms: Date.now() - t0,
   };
 }
