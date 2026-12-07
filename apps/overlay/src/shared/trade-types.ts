@@ -94,7 +94,8 @@ export interface Listing {
 
 export interface PriceEstimate { low: number; median: number; high: number; confidence: 'high' | 'medium' | 'low' }
 
-export type VerdictKind = 'trash' | 'vendor' | 'sell' | 'valuable';
+/** 'unpriced': similar items are listed, but none in a currency with a known price. */
+export type VerdictKind = 'trash' | 'vendor' | 'sell' | 'valuable' | 'unpriced';
 export interface Verdict {
   kind: VerdictKind;
   text: string;

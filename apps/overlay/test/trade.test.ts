@@ -5,9 +5,9 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptyPrices, parseItemText, type PriceTable } from '@omenry/engine';
-import { MAGIC_MACE, RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
+import { LIFE_RES_RING, MAGIC_MACE, RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
 import {
-  buildQuery, currencyCheck, defaultFilters, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
+  buildQuery, currencyCheck, currencyToEx, currencyNames, defaultFilters, itemProps, q20Factor, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
   pseudoTotals, RateLimiter, RateLimitError, statIndexOf, TradeClient, verdictFor, type FetchLike, type Listing, type TradeData,
 } from '../src/main/trade.ts';
 
@@ -212,6 +212,42 @@ describe('default filters', () => {
     expect(f.stats.filter((s) => /Armour$/.test(s.text) && s.kind !== 'rune').every((s) => !s.enabled)).toBe(true);
   });
 
+  it('defences and physical DPS are compared at 20% quality, like the site indexes them', () => {
+    // Recorded listing: 0% quality, 2479 Armour shown, the site's extended.ar 2975 (x1.2).
+    const q0 = RARE_BODY.replace('Quality: +20% (augmented)\n', '').replace('Armour: 3075', 'Armour: 2479');
+    expect(q20Factor(parseItemText(q0))).toBeCloseTo(1.2);
+    const f = defaultFilters(parseItemText(q0), { data });
+    expect(f.item.props.find((p) => p.id === 'ar')).toMatchObject({ enabled: true, value: 2975, min: 2677, text: 'Armour: 2975 (20% quality)' });
+    // 10% quality: x1.2/1.1. 20% and over, and catalyst quality, stay as shown.
+    expect(itemProps(parseItemText(q0.replace('Armour: 2479', 'Quality: +10% (augmented)\nArmour: 2479'))).ar).toBe(Math.round(2479 * 1.2 / 1.1));
+    expect(itemProps(parseItemText(RARE_BODY)).ar).toBe(3075);
+    expect(q20Factor(parseItemText(RARE_RING.replace('--------\nRequires', '--------\nQuality (Attack Modifiers): +10% (augmented)\n--------\nRequires')))).toBe(1);
+    // A weapon: physical DPS and the physical part of total DPS scale, elemental DPS does not.
+    const mace = itemProps(parseItemText(MAGIC_MACE)); // 35-72 physical, 1-50 lightning, 1.20 APS, no quality
+    expect(mace.pdps).toBe(Math.round(53.5 * 1.2 * 1.2 * 10) / 10);
+    expect(mace.edps).toBe(30.6);
+    expect(mace.dps).toBe(Math.round((53.5 * 1.2 + 25.5) * 1.2 * 10) / 10);
+    expect(itemProps(parseItemText(RARE_CROSSBOW)).pdps).toBe(288.2); // already 20%
+  });
+
+  it('plain Ctrl+C rare: explicit lines are searched too (no tiers)', () => {
+    const plain = LIFE_RES_RING.split('\n').filter((l) => !l.startsWith('{')).join('\n')
+      .replace(/\((-?[\d.]+)-(-?[\d.]+)\)/g, '').replace('+9% to all Elemental Resistances', '+9% to all Elemental Resistances (implicit)');
+    const f = defaultFilters(parseItemText(plain), { data });
+    const adv = defaultFilters(parseItemText(LIFE_RES_RING), { data });
+    const sum = (x: typeof f) => x.stats.filter((s) => s.enabled).map((s) => [s.statId, s.min]);
+    expect(sum(f)).toEqual(sum(adv)); // total elemental res 108 and total life 112, as from the advanced copy
+    expect(f.stats.find((s) => s.text === '+112 to maximum Life')).toMatchObject({ statId: 'explicit.stat_3299347043', source: 'explicit' });
+  });
+
+  it('fractured and desecrated lines are searched as explicit stats', () => {
+    const f = defaultFilters(parseItemText(RARE_CROSSBOW), { data });
+    expect(f.stats.find((s) => s.text === 'Adds 10 to 273 Lightning Damage')).toMatchObject({ statId: 'explicit.stat_3336890334', kind: 'explicit', source: 'fractured' });
+    expect(f.stats.find((s) => s.text === 'Gain 21 Mana per enemy killed')).toMatchObject({ statId: 'explicit.stat_1368271171', source: 'desecrated' });
+    const a = defaultFilters(parseItemText(RARE_AMULET), { data });
+    expect(a.stats.filter((s) => s.kind === 'fractured' || s.kind === 'desecrated')).toEqual([]);
+  });
+
   it('low level bases are searched by category', () => {
     const f = defaultFilters(parseItemText(RARE_BODY), { data, baseDropLevel: 20 });
     expect(f.item.baseType.enabled).toBe(false);
@@ -312,6 +348,25 @@ describe('estimate and verdict', () => {
   const v = (ls: Listing[], total: number) => verdictFor(estimatePrice(ls, total, { now: NOW }), total, ls, { divineInEx: 400 });
   it('nothing listed: trash', () => {
     expect(v([], 0)).toMatchObject({ kind: 'trash', loosen: true });
+  });
+  it('listed, but in no currency with a known price: says so, not "nothing listed"', () => {
+    const ls: Listing[] = [{ ...L(1), ex: undefined, currency: 'mirror' }, { ...L(1), ex: undefined, currency: 'mirror' }];
+    const r = v(ls, 12);
+    expect(r).toMatchObject({ kind: 'unpriced', loosen: true });
+    expect(r.text).toBe('12 similar listed, none with a known price (priced in mirror): open the search to check.');
+  });
+  it('listing prices: exalts and divines always, other currencies only with a market price', () => {
+    const names = currencyNames(data);
+    const toEx = currencyToEx(prices, names);
+    expect(toEx(3, 'exalted')).toBe(3);
+    expect(toEx(2, 'divine')).toBe(786);
+    expect(toEx(2, 'chaos')).toBe(20);
+    expect(toEx(1, 'mirror')).toBeUndefined(); // not in the table: left out, not 1 ex
+    expect(toEx(1, 'no-such-currency')).toBeUndefined();
+    // No market table at all (poe.ninja down): rough fallbacks are not used for listings either.
+    const none = currencyToEx(emptyPrices(), names);
+    expect(none(1, 'chaos')).toBeUndefined();
+    expect(none(1, 'divine')).toBe(500);
   });
   it('under 1 ex: vendor', () => {
     expect(v([L(0.2), L(0.3), L(0.3), L(0.4)], 40).kind).toBe('vendor');

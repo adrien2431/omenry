@@ -24,6 +24,45 @@ describe('parser', () => {
     expect(m).toMatchObject({ kind: 'prefix', affix: 'Hale', tier: 3, tags: ['Life'], fractured: true });
   });
 
+  it('reads the explicit lines of a plain Ctrl+C copy, and only those', () => {
+    // LIFE_RES_RING as Ctrl+C prints it: no headers, no ranges, the implicit marked "(implicit)".
+    const plain = S.LIFE_RES_RING.split('\n').filter((l) => !l.startsWith('{')).join('\n')
+      .replace(/\((-?[\d.]+)-(-?[\d.]+)\)/g, '').replace('+9% to all Elemental Resistances', '+9% to all Elemental Resistances (implicit)');
+    const it = parseItemText(plain);
+    expect(it.advanced).toBe(false);
+    expect(it.mods).toEqual([]);
+    expect(it.plainMods.map((m) => [m.kind, m.lines[0], m.values, m.tier])).toEqual([
+      ['explicit', '+112 to maximum Life', [112], undefined],
+      ['explicit', '+43% to Fire Resistance', [43], undefined],
+      ['explicit', '+38% to Cold Resistance', [38], undefined],
+    ]);
+    expect(it.otherMods.map((m) => [m.kind, m.lines[0]])).toEqual([['implicit', '+9% to all Elemental Resistances']]);
+    // The advanced copy keeps its explicits in `mods` only.
+    expect(parseItemText(S.LIFE_RES_RING).plainMods).toEqual([]);
+  });
+
+  it('never takes properties, runes, enchants, implicits, usage text or flags for plain explicits', () => {
+    const txt = ['Item Class: Body Armours', 'Rarity: Rare', 'Hate Pelt', 'Soldier Cuirass', '--------',
+      'Quality: +20% (augmented)', 'Armour: 3075 (augmented)', '--------', 'Requires: Level 65, 121 Str', '--------',
+      'Sockets: S S', '--------', 'Item Level: 80', '--------', 'Allocates Cooked (enchant)', '--------',
+      '54% increased Armour, Evasion and Energy Shield (rune)', '--------', '+20 to Strength (implicit)', '--------',
+      'Grants Skill: Level 18 Cackling Companions', '--------', '103% increased Armour', '+70 to Armour', '+256 to Armour (desecrated)',
+      '--------', 'Right click to drink. Can only hold 2 charges.', '--------', 'Corrupted', '--------', 'Note: ~b/o 10 divine', ''].join('\n');
+    const it = parseItemText(txt);
+    expect(it.plainMods.map((m) => m.lines[0])).toEqual(['103% increased Armour', '+70 to Armour', '+256 to Armour']);
+    expect(it.plainMods[2].desecrated).toBe(true);
+    expect(it.otherMods.map((m) => m.kind)).toEqual(['enchant', 'rune', 'implicit']);
+    expect(it.corrupted).toBe(true);
+    // A magic flask: its properties sit before "Item Level", its usage hint ends with a period.
+    const flask = parseItemText(['Item Class: Life Flasks', 'Rarity: Magic', 'Substantial Ultimate Life Flask', '--------',
+      'Recovers 1000 Life over 3 Seconds', 'Consumes 10 of 75 Charges on use', '--------', 'Requires: Level 60', '--------',
+      'Item Level: 70', '--------', '40% increased Amount Recovered', '--------',
+      'Right click to drink. Can only hold charges while in belt. Refills as you kill monsters.', ''].join('\n'));
+    expect(flask.plainMods.map((m) => m.lines[0])).toEqual(['40% increased Amount Recovered']);
+    // Normal items have no explicits; unidentified rares show none.
+    expect(parseItemText(['Item Class: Rings', 'Rarity: Rare', 'Prismatic Ring', '--------', 'Item Level: 80', '--------', 'Unidentified', ''].join('\n')).plainMods).toEqual([]);
+  });
+
   it('reads a currency stack', () => {
     const txt = 'Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 1,234/5,000\n';
     expect(parseCurrencyStack(txt)).toEqual({ name: 'Exalted Orb', count: 1234, itemClass: 'Stackable Currency' });

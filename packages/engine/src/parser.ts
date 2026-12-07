@@ -1,7 +1,8 @@
 // Parser for the item text the game puts on the clipboard with Ctrl+Alt+C (advanced mod descriptions).
 // Works on Ctrl+C text too (no mod headers), with less information.
 
-export type ModKind = 'prefix' | 'suffix' | 'implicit' | 'unique' | 'corruption' | 'enchant' | 'rune' | 'other';
+/** 'explicit': an affix read from a plain Ctrl+C copy (no header, so side and tier unknown). */
+export type ModKind = 'prefix' | 'suffix' | 'explicit' | 'implicit' | 'unique' | 'corruption' | 'enchant' | 'rune' | 'other';
 
 export interface ParsedMod {
   kind: ModKind;
@@ -35,6 +36,9 @@ export interface ParsedItem {
   advanced: boolean;       // text had { ... } mod headers (Ctrl+Alt+C)
   sockets: number;
   mods: ParsedMod[];       // explicit affixes (prefix/suffix), in item order
+  /** Explicit lines of a plain Ctrl+C copy of a magic or rare item (no headers): one mod per line, kind 'explicit',
+   *  no side, tier or ranges. Kept apart from `mods`, which the engine resolves by side; the price check uses both. */
+  plainMods: ParsedMod[];
   otherMods: ParsedMod[];  // implicits, enchants, runes, corruption implicits
   raw: string;
 }
@@ -78,7 +82,7 @@ export function parseItemText(text: string): ParsedItem {
   const item: ParsedItem = {
     itemClass: '', rarity: '', name: '', baseType: '', ilvl: 0, quality: 0, qualityTags: [], corrupted: false, sanctified: false,
     mirrored: false, fractured: false, unidentified: false, advanced: /^\{.*\}$/m.test(raw), sockets: 0,
-    mods: [], otherMods: [], raw,
+    mods: [], plainMods: [], otherMods: [], raw,
   };
 
   // Name plate
@@ -92,6 +96,9 @@ export function parseItemText(text: string): ParsedItem {
   if (item.rarity === 'Rare' || item.rarity === 'Unique') { item.name = rest[0] ?? ''; item.baseType = rest[1] ?? rest[0] ?? ''; }
   else { item.name = rest[0] ?? ''; item.baseType = item.rarity === 'Normal' ? rest[0] ?? '' : ''; }
 
+  // Plain Ctrl+C: the explicit block is the first unannotated section after "Item Level" (see plainExplicits).
+  const plain = !item.advanced && (item.rarity === 'Rare' || item.rarity === 'Magic');
+  let afterIlvl = false;
   for (const sec of sections.slice(1)) {
     const first = sec[0] ?? '';
     // Simple flags
@@ -103,7 +110,7 @@ export function parseItemText(text: string): ParsedItem {
       if (/^Unidentified/.test(first)) { item.unidentified = true; continue; }
     }
     const il = sec.map((l) => /^Item Level:\s*(\d+)/.exec(l)).find(Boolean);
-    if (il) { item.ilvl = Number(il[1]); continue; }
+    if (il) { item.ilvl = Number(il[1]); afterIlvl = true; continue; }
     const q = sec.map((l) => /^Quality(?: \(([^)]*)\))?:\s*\+?(\d+)%/.exec(l)).find(Boolean);
     if (q) { item.quality = Number(q[2]); if (q[1]) item.qualityTags = catalystTags(q[1]); }
     const so = sec.map((l) => /^Sockets:\s*(\S.*)$/.exec(l)).find(Boolean);
@@ -122,9 +129,22 @@ export function parseItemText(text: string): ParsedItem {
       for (const l of sec) item.otherMods.push(plainMod(l, 'implicit'));
       continue;
     }
+    if (plain && afterIlvl && !item.plainMods.length && isPlainExplicitSection(sec)) {
+      for (const l of sec) item.plainMods.push(plainMod(l, 'explicit'));
+    }
   }
-  if (item.mods.some((m) => m.fractured)) item.fractured = true;
+  if ([...item.mods, ...item.plainMods].some((m) => m.fractured)) item.fractured = true;
   return item;
+}
+
+const FLAG_LINE = /^(Corrupted|Twice Corrupted|Sanctified|Mirrored|Fractured Item|Unidentified|Unmodifiable|Split)$/;
+/** Plain Ctrl+C: is this section the explicit block? Its lines are bare stat lines: no "Key: value" property, no
+ *  implicit/enchant/rune mark, no header, no sentence ending in a period (usage hints, flavour), no flag, and at least
+ *  one number. Properties, requirements and sockets sit before "Item Level" and are never looked at. */
+function isPlainExplicitSection(sec: string[]): boolean {
+  if (!sec.length || !sec.some((l) => /\d/.test(l))) return false;
+  return sec.every((l) => !/^[A-Z][A-Za-z' ]*:\s/.test(l) && !/\.$/.test(l) && !/^[{}]|[{}]$/.test(l) && !FLAG_LINE.test(l)
+    && !/\((implicit|enchant|rune|added rune|augmented)\)$/.test(l));
 }
 
 function parseModSection(sec: string[], item: ParsedItem) {

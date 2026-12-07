@@ -246,10 +246,10 @@ export function matchStat(index: StatIndex, line: string, type: TradeStatKind, i
   return undefined;
 }
 
+/** Trade group searched for a mod. Fractured, desecrated and crafted (essence) affixes are searched as explicit: the
+ *  site's explicit filters match them too (recorded search: explicit.stat_3855016469 found it as a crafted mod on every
+ *  listing), while their own groups would only find items where that very mod is fractured / desecrated / crafted. */
 function kindOfMod(mod: ParsedMod): TradeStatKind {
-  if (mod.fractured) return 'fractured';
-  if (mod.desecrated) return 'desecrated';
-  if (mod.crafted) return 'crafted';
   switch (mod.kind) {
     case 'implicit': case 'corruption': return 'implicit';
     case 'enchant': return 'enchant';
@@ -299,7 +299,7 @@ export interface PseudoTotals {
 export function pseudoTotals(parsed: ParsedItem): PseudoTotals {
   const t: PseudoTotals = { fire: 0, cold: 0, lightning: 0, chaos: 0, ele: 0, str: 0, dex: 0, int: 0, allAttr: 0, life: 0, mana: 0, es: 0, move: 0, covered: new Set(), resLines: 0, attrLines: 0, hasLife: false, hasMana: false };
   const local = hasLocalStats(parsed.itemClass);
-  for (const mod of [...parsed.mods, ...parsed.otherMods]) {
+  for (const mod of [...parsed.mods, ...(parsed.plainMods ?? []), ...parsed.otherMods]) {
     if (mod.unrevealed) continue;
     for (const line of mod.lines) {
       const tpl = normalizeTemplate(line);
@@ -390,9 +390,23 @@ function maxFor(value: number, pct: number): number {
   return Math.ceil((res - Number.EPSILON) * r) / r;
 }
 
-/** Item properties from the text: weapon damage and speed, armour defences, spirit. */
+/**
+ * The trade site indexes armour, evasion, energy shield and physical DPS as if the item had 20% quality (recorded
+ * listing: 0% quality, 2479 Armour shown, extended.ar 2975 = 2479 x 1.2). Quality is a separate multiplier on them,
+ * so the item's own values scale by 1.2 / (1 + q). 1 at 20% and over, and for catalyst quality (jewellery mod tags).
+ */
+export function q20Factor(parsed: ParsedItem): number {
+  if (parsed.qualityTags.length || parsed.quality >= 20) return 1;
+  return 1.2 / (1 + Math.max(0, parsed.quality) / 100);
+}
+/** Properties scaled to 20% quality by itemProps (when q20Factor is not 1). */
+export const Q20_PROPS: readonly PropId[] = ['pdps', 'dps', 'ar', 'ev', 'es'];
+
+/** Item properties from the text: weapon damage and speed, armour defences, spirit. Physical DPS (also inside total
+ *  DPS) and defences are given at 20% quality, as the trade site counts them (see q20Factor). */
 export function itemProps(parsed: ParsedItem): Partial<Record<PropId, number>> {
   const out: Partial<Record<PropId, number>> = {};
+  const qf = q20Factor(parsed);
   const lines = parsed.raw.split('\n').map((l) => l.trim());
   const get = (re: RegExp) => { for (const l of lines) { const m = re.exec(l); if (m) return m; } return undefined; };
   const aps = Number(get(/^Attacks per Second:\s*([\d.]+)/)?.[1] ?? 0);
@@ -402,7 +416,7 @@ export function itemProps(parsed: ParsedItem): Partial<Record<PropId, number>> {
     return sum;
   };
   if (aps > 0) {
-    const phys = avg(get(/^Physical Damage:\s*(.+)$/)?.[1] ?? '');
+    const phys = avg(get(/^Physical Damage:\s*(.+)$/)?.[1] ?? '') * qf;
     let ele = 0;
     for (const l of lines) {
       const m = /^(Fire|Cold|Lightning|Elemental) Damage:\s*(.+)$/.exec(l);
@@ -416,9 +430,9 @@ export function itemProps(parsed: ParsedItem): Partial<Record<PropId, number>> {
     const crit = get(/^Critical Hit Chance:\s*([\d.]+)%/);
     if (crit) out.crit = Number(crit[1]);
   }
-  const ar = get(/^Armour:\s*(\d+)/); if (ar) out.ar = Number(ar[1]);
-  const ev = get(/^Evasion Rating:\s*(\d+)/); if (ev) out.ev = Number(ev[1]);
-  const es = get(/^Energy Shield:\s*(\d+)/); if (es) out.es = Number(es[1]);
+  const ar = get(/^Armour:\s*(\d+)/); if (ar) out.ar = Math.round(Number(ar[1]) * qf);
+  const ev = get(/^Evasion Rating:\s*(\d+)/); if (ev) out.ev = Math.round(Number(ev[1]) * qf);
+  const es = get(/^Energy Shield:\s*(\d+)/); if (es) out.es = Math.round(Number(es[1]) * qf);
   const block = get(/^Block chance:\s*(\d+)%/i); if (block) out.block = Number(block[1]);
   const spirit = get(/^Spirit:\s*(\d+)/); if (spirit) out.spirit = Number(spirit[1]);
   return out;
@@ -475,11 +489,13 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
 
   // ---- item filters
   const props = itemProps(parsed);
+  const q20 = q20Factor(parsed) !== 1;
   const propFilters: PropFilter[] = [];
   const addProp = (id: PropId, enabled: boolean) => {
     const v = props[id];
     if (v === undefined) return;
-    propFilters.push({ id, text: `${PROP_TEXT[id]}: ${v}`, value: v, min: minFor(v, pct), enabled });
+    const at20 = q20 && Q20_PROPS.includes(id) && (id !== 'dps' || !!props.pdps);
+    propFilters.push({ id, text: `${PROP_TEXT[id]}: ${v}${at20 ? ' (20% quality)' : ''}`, value: v, min: minFor(v, pct), enabled });
   };
   const rare = rarity === 'Rare';
   if (weapon && props.dps) {
@@ -522,7 +538,7 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
   const weight = new Map<StatFilter, number>();
   const totals = pseudoTotals(parsed);
   let n = 0;
-  const allMods = [...parsed.mods, ...parsed.otherMods];
+  const allMods = [...parsed.mods, ...(parsed.plainMods ?? []), ...parsed.otherMods];
   for (const mod of allMods) {
     if (mod.unrevealed) continue;
     const kind = kindOfMod(mod);
@@ -546,7 +562,7 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
       } else {
         f.min = minFor(m.value, pct);
       }
-      const isExplicit = mod.kind === 'prefix' || mod.kind === 'suffix';
+      const isExplicit = mod.kind === 'prefix' || mod.kind === 'suffix' || mod.kind === 'explicit';
       if (unique && kind !== 'rune' && kind !== 'enchant') {
         weight.set(f, decideUniqueRoll(f, tpl, nums, ranges, mod, m.negated, pct));
       } else if (unique) {
@@ -750,6 +766,23 @@ export function currencyNames(data?: Pick<TradeData, 'static'>): Map<string, str
   return m;
 }
 
+/**
+ * Listing price -> exalts. Exalted and Divine Orbs always convert (the divine rate is the one the verdict uses);
+ * another currency only with a real market price. An unknown currency, or one only priced by a rough fallback, gives
+ * undefined: the listing is left out of the estimate instead of counting as 1 ex (a "1 mirror" listing must not
+ * become the cheapest one).
+ */
+export function currencyToEx(prices: PriceTable, names: Map<string, string>): (amount: number, currency: string) => number | undefined {
+  return (amount, currency) => {
+    if (currency === 'exalted') return amount;
+    if (currency === 'divine') return prices.divineInEx > 0 ? amount * prices.divineInEx : undefined;
+    const name = names.get(currency);
+    if (!name) return undefined;
+    const p = priceOf(prices, name);
+    return p.estimate || !(p.ex > 0) ? undefined : amount * p.ex;
+  };
+}
+
 export function listingFromFetch(r: any, toEx: (amount: number, currency: string) => number | undefined): Listing | undefined {
   if (!r?.listing) return undefined;
   const price = r.listing.price;
@@ -860,6 +893,12 @@ export function verdictFor(estimate: PriceEstimate | undefined, total: number, l
   const loosen = total < 3;
   const tail = loosen ? ' Few results: loosen filters to check.' : '';
   if (!estimate) {
+    // Listed, but in currencies without a known price (or the fetch returned none): say so, it is not "nothing".
+    if (total > 0) {
+      const unpriced = [...new Set(listings.filter((l) => l.ex === undefined && l.currency).map((l) => l.currency))];
+      const which = unpriced.length ? ` (priced in ${unpriced.join(', ')})` : '';
+      return { kind: 'unpriced', text: `${total} similar listed, none with a known price${which}: open the search to check.`, loosen: true };
+    }
     return { kind: 'trash', text: `Nothing similar listed: probably vendor.${tail || ' Loosen filters to check.'}`, loosen: true };
   }
   const vendorEx = opts.vendorEx ?? 1;
@@ -1048,12 +1087,7 @@ export class TradeClient {
       const fres = await this.opts.fetch(`${TRADE_SITE}/api/trade2/fetch/${ids.slice(0, FETCH_COUNT).join(',')}?query=${encodeURIComponent(search.id)}`, { headers: this.headers() });
       this.limiters.fetch.update(fres.headers, fres.status);
       const fetched = await this.readJson(fres, 'fetch');
-      const names = currencyNames(data);
-      const toEx = (amount: number, currency: string) => {
-        const name = names.get(currency);
-        if (!name) return undefined;
-        return amount * priceOf(opts.prices, name).ex;
-      };
+      const toEx = currencyToEx(opts.prices, currencyNames(data));
       listings = (fetched.result ?? []).map((r: any) => listingFromFetch(r, toEx)).filter(Boolean) as Listing[];
     }
 
