@@ -7,7 +7,7 @@
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
 import { apply, actionItems, describeAction, essenceMods, LEGACY_OMENS, type Action, type OmenId, type Strength } from './actions.ts';
-import { type ItemState, type Bone, clone, VEILED, isJewelPool, openSlots } from './state.ts';
+import { type ItemState, type Bone, clone, VEILED, isJewelPool, isArmourPool, openSlots } from './state.ts';
 import { evaluate, type Target, type ReqStatus } from './target.ts';
 import { priceOf, type PriceTable } from './prices.ts';
 import { costStats } from './budget.ts';
@@ -235,7 +235,7 @@ export class Planner {
         const liches = new Set<string>();
         for (const set of this.sets) for (const id of set) { const l = this.game.mod(id).lich; if (l) liches.add(l); }
         const lichOmen: Record<string, OmenId> = { ulaman: 'sovereign', amanamu: 'liege', kurgal: 'blackblooded' };
-        const armourish = isJewelPool(s.pool) || /^(Body_Armours|Helmets|Gloves|Boots|Shields|Bucklers|Foci)/.test(s.pool);
+        const armourish = isJewelPool(s.pool) || isArmourPool(s.pool);
         for (const b of bones) {
           const sideOms: OmenId[][] = [[], ['sinistral-necromancy'], ['dextral-necromancy']];
           for (const so of sideOms) {

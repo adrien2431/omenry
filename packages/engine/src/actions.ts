@@ -2,7 +2,7 @@
 import type { Side, ModDef } from './data-types.ts';
 import { Game } from './game.ts';
 import { eligible, spawnable, totalWeight, type PoolOptions } from './pool.ts';
-import { type ItemState, type ItemMod, type Bone, clone, count, caps, openSlots, stateKey, VEILED, isJewelPool, isFlaskPool } from './state.ts';
+import { type ItemState, type ItemMod, type Bone, clone, count, caps, openSlots, stateKey, VEILED, isJewelPool, isFlaskPool, isArmourPool } from './state.ts';
 
 export type Strength = 'normal' | 'greater' | 'perfect';
 
@@ -62,7 +62,7 @@ export const CURRENCY_NAMES: Record<string, [string, string, string]> = {
 const BONE_CLASS = (pool: string): string | null => {
   if (/^(Rings|Amulets|Belts)$/.test(pool)) return 'Collarbone';
   if (isJewelPool(pool)) return 'Cranium';
-  if (/^(Body_Armours|Helmets|Gloves|Boots|Shields|Bucklers|Foci)/.test(pool)) return 'Rib';
+  if (isArmourPool(pool)) return 'Rib';
   if (/^(Charms|Life_Flasks|Mana_Flasks)$/.test(pool)) return null;
   return 'Jawbone';
 };
@@ -252,10 +252,10 @@ export function apply(game: Game, s: ItemState, a: Action, opt: ApplyOptions = {
     case 'reveal': return applyReveal(game, s, a, opt);
     case 'fracture': {
       if (s.rarity !== 'rare') return illegal('Needs a Rare item.');
-      if (s.mods.length < 4) return illegal('Needs at least 4 modifiers.');
       if (s.mods.some((m) => m.fractured)) return illegal('Already fractured.');
+      // 1.0: "at least 4 Fracturable Modifiers" (was 4 modifiers); desecrated modifiers cannot be fractured.
       const idx = s.mods.map((m, i) => (m.desecrated || m.unrevealed ? -1 : i)).filter((i) => i >= 0);
-      if (!idx.length) return illegal('No modifier can be fractured.');
+      if (idx.length < 4) return illegal('Needs at least 4 modifiers that can be fractured (desecrated ones cannot).');
       return {
         legal: true,
         outcomes: merge(idx.map((i) => { const n = clone(s); n.mods[i].fractured = true; return { state: n, p: 1 / idx.length }; })),
@@ -281,7 +281,7 @@ function applyEssence(game: Game, s: ItemState, a: Extract<Action, { kind: 'esse
   const outs: Outcome[] = [];
   const reasons: string[] = [];
   for (const mod of fits) {
-    const r = essenceOne(game, s, mod, perfect, a.omens);
+    const r = essenceOne(game, s, mod, perfect, a.omens, a.essence);
     if (typeof r === 'string') { reasons.push(r); continue; }
     for (const o of r) outs.push({ ...o, p: o.p / fits.length });
   }
@@ -304,13 +304,13 @@ export function essenceMods(game: Game, s: ItemState, essence: string): ModDef[]
   return own.length ? own : all;
 }
 
-function essenceOne(game: Game, s: ItemState, mod: ModDef, perfect: boolean, omens: OmenId[]): Outcome[] | string {
+function essenceOne(game: Game, s: ItemState, mod: ModDef, perfect: boolean, omens: OmenId[], essence: string): Outcome[] | string {
   const side = mod.side as Side;
   if (!perfect) {
     if (s.rarity !== 'magic') return 'Needs a Magic item (it becomes Rare).';
     const r = { ...clone(s), rarity: 'rare' as const };
     if (openSlots(r)[side] <= 0) return 'No free slot for the essence modifier.';
-    return [{ state: withMod(r, mod, { crafted: true }), p: 1 }];
+    return [{ state: withMod(r, mod, essenceMark(essence)), p: 1 }];
   }
   if (s.rarity !== 'rare') return 'Needs a Rare item.';
   if (s.mods.some((m) => m.crafted)) return 'The item already has a crafted modifier (limit 1).';
@@ -319,8 +319,13 @@ function essenceOne(game: Game, s: ItemState, mod: ModDef, perfect: boolean, ome
   const idx = removable(s, (m) => (!omenSides || omenSides.includes(m.side)) && (!full || m.side === side));
   if (!idx.length) return full && omenSides && !omenSides.includes(side)
     ? 'The essence side is full and the omen removes the other side.' : 'No modifier can be removed.';
-  return idx.map((i) => ({ state: withMod(without(s, i), mod, { crafted: true }), p: 1 / idx.length }));
+  return idx.map((i) => ({ state: withMod(without(s, i), mod, essenceMark(essence)), p: 1 / idx.length }));
 }
+
+/** 1.0: "Essence of the Breach now applies +20% to Maximum Quality as a Fractured Modifier" (crafted and fractured:
+ *  no currency removes it, and a fractured item takes no Fracturing Orb). */
+export const FRACTURED_ESSENCES = new Set(['Essence of the Breach']);
+const essenceMark = (essence: string): Partial<ItemMod> => (FRACTURED_ESSENCES.has(essence) ? { crafted: true, fractured: true } : { crafted: true });
 
 function applyDesecrate(game: Game, s: ItemState, a: Extract<Action, { kind: 'desecrate' }>): ApplyResult {
   if (s.rarity !== 'rare') return illegal('Needs a Rare item.');
@@ -329,7 +334,7 @@ function applyDesecrate(game: Game, s: ItemState, a: Extract<Action, { kind: 'de
   if (a.bone === 'gnawed' && s.ilvl > 64) return illegal('Gnawed bones: maximum item level 64.');
   if (a.bone === 'altered' && BONE_CLASS(s.pool) !== 'Collarbone') return illegal('Altered Collarbone: amulets, rings and belts only.');
   const lich = a.omens.includes('sovereign') ? 'ulaman' : a.omens.includes('liege') ? 'amanamu' : a.omens.includes('blackblooded') ? 'kurgal' : undefined;
-  if (lich && (isJewelPool(s.pool) || /^(Body_Armours|Helmets|Gloves|Boots|Shields|Bucklers|Foci)/.test(s.pool)))
+  if (lich && (isJewelPool(s.pool) || isArmourPool(s.pool)))
     return illegal('Lich omens only work on weapons and jewellery.');
   const veil = (side: Side): ItemMod => ({ id: VEILED, side, desecrated: true, unrevealed: true, veil: { bone: a.bone, ...(lich ? { lich } : {}) } });
   const omen = sideOmen(a.omens, 'sinistral-necromancy', 'dextral-necromancy');

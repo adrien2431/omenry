@@ -253,7 +253,7 @@ parentPort!.on('message', (m: WorkerRequest) => {
   try {
     let result: unknown;
     switch (m.type) {
-      case 'init': game = new Game(JSON.parse(readFileSync(m.dataPath, 'utf8'))); result = { pools: Object.keys(game.data.pools).length }; break;
+      case 'init': game = new Game(JSON.parse(readFileSync(m.dataPath, 'utf8'))); result = { pools: Object.keys(game.data.pools).length, patch: game.data.meta.patch }; break;
       case 'prices': prices = m.table as PriceTable; pricesVersion++; mainPlan = undefined; altCache.clear(); result = true; break;
       case 'analyze': result = analyze(m.text, m.config, m.withPlan); break;
       case 'spend': result = spend(m.text, m.config); break;

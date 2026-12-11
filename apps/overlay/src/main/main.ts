@@ -36,6 +36,8 @@ let prices: PriceTable = emptyPrices();
 let win: BrowserWindow | undefined;
 let tray: Tray | undefined;
 let updater: Updater | undefined;
+/** Game patch of the bundled game data (RePoE version), shown in Settings. */
+let dataPatch: string | undefined;
 let worker: Worker;
 let gameActive = false;
 let attached = false; // the panel asks for it on load: the attach event can come before the panel listens
@@ -122,7 +124,8 @@ function startWorker() {
 async function refreshPrices(force = false) {
   try {
     // Same league as the trade site (poe.ninja's "indexed" flag can still point at the previous league).
-    const league = config.league || (await trade().league().catch(() => undefined));
+    // A league set by hand that has ended falls back to the current one (see TradeClient.league).
+    const league = await trade().league(config.league || undefined).catch(() => config.league || undefined);
     if (!force && existsSync(PRICES_FILE)) {
       const cached = JSON.parse(readFileSync(PRICES_FILE, 'utf8')) as PriceTable;
       if (cached.updated !== prices.updated || cached.league !== prices.league) {
@@ -422,7 +425,7 @@ function ipc() {
   ipcMain.handle('get-state', () => ({
     config, analysis: lastAnalysis, mode: STANDALONE ? 'standalone' : 'overlay', goals: GOALS.map((g) => ({ id: g.id, label: g.label, unit: g.unit, description: g.description })),
     prices: priceInfo(),
-    interactive, attached, icons: loadIcons(), update: updater?.status(),
+    interactive, attached, icons: loadIcons(), update: updater?.status(), dataPatch,
   }));
   ipcMain.handle('update-check', async () => { const s = await updater?.check(); if (s) announce(s); return s; });
   ipcMain.on('update-install', () => updater?.install());
@@ -522,7 +525,7 @@ app.whenReady().then(async () => {
   loadConfig();
   cleanAiDir(join(USER, 'ai'));
   startWorker();
-  await rpc({ type: 'init', dataPath: GAME_DATA });
+  dataPatch = ((await rpc({ type: 'init', dataPath: GAME_DATA })) as { patch?: string } | undefined)?.patch;
   ipc();
   createWindow();
   if (!STANDALONE) createTray();

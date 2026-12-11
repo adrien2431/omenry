@@ -126,10 +126,14 @@ scripts/screenshots.mjs  README screenshots
 anything. After a game patch, refresh it and commit the result:
 
 ```sh
-pnpm data:fetch --force   # RePoE export, poe2db pools, poe.ninja (polite: sequential, delayed, cached)
-pnpm data:build
-pnpm data:icons
+pnpm data:check     # do RePoE and poe2db carry the new patch yet? (exit code 0 when ready)
+pnpm data:refresh   # fetch --force, build, icons, typecheck, test
 ```
+
+The steps also run one by one: `pnpm data:fetch --force` (RePoE export, poe2db pools, poe.ninja; polite: sequential,
+delayed, cached), `pnpm data:build`, `pnpm data:icons`. The build writes `packages/data/dist/build-report.txt`:
+item classes with no pool rule, poe2db pages missing, pools with unknown weights. The 1.0 runbook is in
+[docs/1.0-update.md](docs/1.0-update.md).
 
 ## Release
 

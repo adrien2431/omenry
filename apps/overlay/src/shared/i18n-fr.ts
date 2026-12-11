@@ -2,6 +2,7 @@
 // Terms follow the French PoE2 community: modificateur, préfixe, suffixe, tier, niveau d'objet, base, vendre au marchand.
 
 export const FR: Record<string, string> = {
+  'Game data: patch {p}.': 'Données de jeu : patch {p}.',
   // ---- price check: why a filter is on or off (trade.ts)
   'unique roll': "valeur d'unique",
   'fixed value': 'valeur fixe',
@@ -55,6 +56,7 @@ export const FR: Record<string, string> = {
   // goals and currency groups
   'Weapon DPS': "DPS de l'arme",
   'Spell damage': 'Dégâts des sorts',
+  'Trap damage': 'Dégâts des pièges',
   Minions: 'Sbires',
   'Life & resistances': 'Vie et résistances',
   Defences: 'Défenses',
@@ -118,6 +120,8 @@ export const FR: Record<string, string> = {
     "DPS physique + élémentaire affiché sur l'arme, plus les niveaux de gemmes et les bonus d'attaque.",
   'Spell damage, spell levels, cast speed and crit, in "% more damage" equivalents.':
     'Dégâts des sorts, niveaux de sorts, vitesse d’incantation et critique, en équivalent « % de dégâts en plus ».',
+  'Trap damage, trap levels, throwing speed and crit with traps, in "% more damage" equivalents.':
+    'Dégâts des pièges, niveaux de pièges, vitesse de lancer et critique avec les pièges, en équivalent « % de dégâts en plus ».',
   'Minion levels, minion damage and speed, Spirit.': 'Niveaux, dégâts et vitesse des sbires, Esprit.',
   'Maximum life, elemental and chaos resistances, then attributes and movement speed.':
     'Vie maximale, résistances élémentaires et au chaos, puis attributs et vitesse de déplacement.',
@@ -153,6 +157,7 @@ export const FR: Record<string, string> = {
   Attack: 'Attaque',
   Weapon: 'Arme',
   Spell: 'Sorts',
+  Trap: 'Pièges',
   Minion: 'Sbires',
   'Life & res': 'Vie et rés.',
   'Target: {n}': 'Cible : {n}',
@@ -547,8 +552,10 @@ export const FR_PATTERNS: [RegExp, Replacement][] = [
   [/, (\d+) filters$/, ', $1 filtres'],
   [/^Rate limited, retry in (\d+)s$/, 'Trop de requêtes, réessayez dans $1 s'],
   // engine: item and target messages
-  [/^Unknown base type "(.+)" \(only English clients are supported for now\)\.$/, 'Type de base inconnu « $1 » (seul le client anglais est géré pour l’instant).'],
+  [/^Unknown base type "(.+)": not in the game data \(patch (.+)\) yet, or not an English client\.$/, 'Type de base inconnu « $1 » : absent des données de jeu (patch $2) pour l’instant, ou client non anglais.'],
+  [/^Unknown base type "(.+)": not in the game data yet, or not an English client\.$/, 'Type de base inconnu « $1 » : absent des données de jeu pour l’instant, ou client non anglais.'],
   [/^(\d+) modifier\(s\) not recognised; odds ignore them\.$/, '$1 modificateur(s) non reconnu(s) ; les chances les ignorent.'],
+  [/^(\d+) modifier\(s\) changed side since the game data was built; odds may be off until Omenry updates\.$/, '$1 modificateur(s) ont changé de côté depuis les données de jeu ; les chances peuvent être faussées jusqu’à la mise à jour d’Omenry.'],
   [/^No modifier matches "(.+)" on (.+)\.$/, 'Aucun modificateur ne correspond à « $1 » sur $2.'],
   [/^Unknown base "(.+)"\.$/, 'Base inconnue « $1 ».'],
   // budget.ts easier versions, and target names

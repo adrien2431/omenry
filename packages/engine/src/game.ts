@@ -83,6 +83,11 @@ export class Game {
     return this.pool(poolKey).normal.find((e) => e.mod === modId)?.w ?? 0;
   }
 
+  /** Do the copied stat lines read as this mod's text (numbers aside)? */
+  textMatches(id: string, lines: string[]): boolean {
+    return this.mod(id).text.split('\n').map(modTemplate).sort().join('|') === lines.map(templateOf).sort().join('|');
+  }
+
   /** Identify a parsed mod inside the pool (normal, desecrated, otherworldly, essence). */
   identify(poolKey: string, side: Side, affix: string | undefined, lines: string[], tier?: number, ranges?: [number, number][]): string | undefined {
     const p = this.pool(poolKey);
@@ -90,8 +95,7 @@ export class Game {
       ...p.normal.map((e) => e.mod), ...p.desecrated.map((e) => e.mod), ...p.otherworldly.map((e) => e.mod), ...p.essences.map((e) => e.mod),
     ]);
     let cands = [...ids].map((id) => this.mod(id)).filter((m) => m.side === side);
-    const tpl = lines.map(templateOf).sort().join('|');
-    const byText = (ms: ModDef[]) => ms.filter((m) => m.text.split('\n').map(modTemplate).sort().join('|') === tpl);
+    const byText = (ms: ModDef[]) => ms.filter((m) => this.textMatches(m.id, lines));
     if (affix) {
       const named = cands.filter((m) => m.affix === affix);
       if (named.length === 1) return named[0].id;

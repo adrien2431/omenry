@@ -5,7 +5,7 @@ import type { PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } fro
 import { getLang, LANGS, pickLang, setLang, t, tr } from '../shared/i18n.ts';
 
 interface Api {
-  getState(): Promise<{ config: Config; analysis?: Analysis; mode: 'overlay' | 'standalone'; goals: GoalInfo[]; prices: PriceInfo; interactive: boolean; attached?: boolean; icons: Record<string, string>; update?: UpdateStatus }>;
+  getState(): Promise<{ config: Config; analysis?: Analysis; mode: 'overlay' | 'standalone'; goals: GoalInfo[]; prices: PriceInfo; interactive: boolean; attached?: boolean; icons: Record<string, string>; update?: UpdateStatus; dataPatch?: string }>;
   catalog(): Promise<CatalogView>;
   setConfig(p: Partial<Config>): Promise<Config>;
   analyzeText(t: string): Promise<void>;
@@ -75,6 +75,7 @@ const S = {
   allMoves: false,
   price: { filters: undefined as PriceCheckFilters | undefined, result: undefined as PriceCheckResult | undefined, busy: false, error: '', dirty: false, listings: false, more: false },
   icons: {} as Record<string, string>,
+  dataPatch: undefined as string | undefined,
   catalog: undefined as CatalogView | undefined,
   picker: { open: false, filter: '' },
   update: undefined as UpdateStatus | undefined,
@@ -243,7 +244,7 @@ function priceCard() {
 }
 
 function renderGoals() {
-  const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
+  const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', trap: 'Trap', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
   const custom = S.cfg.customGoal;
   const labelOf = (id: string) => (id === 'custom' ? custom?.label ?? '' : short[id] ? t(short[id]) : tr(S.goals.find((g) => g.id === id)?.label ?? id));
   // The chip in effect: a chosen goal that does not fit this item (a weapon goal on a ring) gives way to Auto, as in
@@ -1025,6 +1026,7 @@ function updateBlock() {
   }[u.status];
   return h('div', {},
     h('div', { class: 'hint' }, line),
+    S.dataPatch ? h('div', { class: 'hint' }, t('Game data: patch {p}.', { p: S.dataPatch })) : null,
     u.status === 'ready' ? h('button', { class: 'btn primary', onclick: () => api.installUpdate() }, t('Restart and update'))
       : u.status !== 'disabled' ? h('button', { class: 'btn', disabled: u.status === 'checking' || u.status === 'downloading', onclick: () => void api.checkUpdate() }, t('Check for updates')) : null);
 }
@@ -1135,7 +1137,7 @@ function applyLang() {
 
 async function boot() {
   const st = await api.getState();
-  S.mode = st.mode; S.cfg = st.config; S.a = st.analysis; S.goals = st.goals; S.prices = st.prices; S.interactive = st.interactive; S.attached = !!st.attached; S.icons = st.icons ?? {}; S.update = st.update;
+  S.mode = st.mode; S.cfg = st.config; S.a = st.analysis; S.goals = st.goals; S.prices = st.prices; S.interactive = st.interactive; S.attached = !!st.attached; S.icons = st.icons ?? {}; S.update = st.update; S.dataPatch = st.dataPatch;
   applyLang();
   $('panel').hidden = S.mode === 'overlay' && !S.a;
   placePanel(); enableDrag();

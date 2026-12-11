@@ -6,6 +6,7 @@
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { extractModsView, stripHtml } from './poe2db.ts';
 import type { GameData, ModDef, ClassPool, PoolEntry, BaseDef, EssenceDef, Side, StatRange } from '../../engine/src/data-types.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +26,9 @@ type RBase = {
   release_state: string; requirements?: { level: number; strength: number; dexterity: number; intelligence: number };
 };
 
-const CLASS_TO_PAGE: Record<string, string | ((b: RBase) => string | null)> = {
+/** poe2db page(s) of a base, best first: the first one found in the cache is used (1.0 may add pages for new classes). */
+type PageRule = string | ((b: RBase) => string | string[] | null);
+const CLASS_TO_PAGE: Record<string, PageRule> = {
   Ring: 'Rings', Amulet: 'Amulets', Belt: 'Belts', Quiver: 'Quivers', Focus: 'Foci', Buckler: 'Bucklers',
   Wand: 'Wands', Sceptre: 'Sceptres', Staff: 'Staves', Bow: 'Bows', Crossbow: 'Crossbows', Warstaff: 'Quarterstaves',
   Spear: 'Spears', Talisman: 'Talismans', TrapTool: 'Traps', Claw: 'Claws', Dagger: 'Daggers', Flail: 'Flails',
@@ -33,15 +36,25 @@ const CLASS_TO_PAGE: Record<string, string | ((b: RBase) => string | null)> = {
   'Two Hand Axe': 'Two_Hand_Axes', 'One Hand Sword': 'One_Hand_Swords', 'Two Hand Sword': 'Two_Hand_Swords',
   'Body Armour': (b) => armourPage('Body_Armours', b), Helmet: (b) => armourPage('Helmets', b),
   Gloves: (b) => armourPage('Gloves', b), Boots: (b) => armourPage('Boots', b),
-  Shield: (b) => {
-    const t = b.tags.find((x) => /^(str|dex|int)(_(str|dex|int))*_shield$/.test(x));
-    return t ? `Shields_${t.replace(/_shield$/, '')}` : null;
-  },
+  Shield: (b) => shieldPages(b),
   Jewel: (b) => b.name.replace(/ /g, '_'),
   // Flasks and charms: magic only, their own mod domain ("flask").
   LifeFlask: 'Life_Flasks', ManaFlask: 'Mana_Flasks', UtilityFlask: 'Charms',
 };
 const FLASK_PAGES = new Set(['Life_Flasks', 'Mana_Flasks', 'Charms']);
+/** 1.0 split "Shield" into Tower Shields, Crest Shields and Targes (Bucklers apart). Whatever RePoE calls the new
+ *  classes ("Tower Shield", "TowerShield"...), they go to their own poe2db page when it exists, else to the attribute
+ *  page of before (str: tower, str_dex: targe, str_int: crest). */
+const SHIELD_CLASS = /^(?!.*(Buckler|Thrown)).*(Shield|Targe)/i;
+function shieldPages(b: RBase): string[] {
+  const t = b.tags.find((x) => /^(str|dex|int)(_(str|dex|int))*_shield$/.test(x));
+  const words = b.item_class.replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+  const own = words === 'Shield' ? [] : [`${words.replace(/ /g, '_')}s`];
+  return [...own, ...(t ? [`Shields_${t.replace(/_shield$/, '')}`] : [])];
+}
+/** Classes that are not crafted (no page on purpose). */
+const IGNORED_CLASSES = new Set(['FishingRod', 'HiddenItem']);
+const EQUIPMENT_TAGS = new Set(['weapon', 'armour', 'shield', 'onehand', 'twohand', 'flask']);
 function armourPage(prefix: string, b: RBase): string | null {
   const t = b.tags.find((x) => /^(str|dex|int)(_(str|dex|int))*_armour$/.test(x));
   return t ? `${prefix}_${t.replace(/_armour$/, '')}` : null;
@@ -58,27 +71,6 @@ type DbRow = {
   Name: string; Level: string; ModGenerationTypeID: string; ModFamilyList: string[]; DropChance: string | number;
   str: string; fossil_no?: string[]; spawn_no?: string[]; Code?: string; type?: string;
 };
-function extractModsView(html: string): Record<string, any> | null {
-  const i = html.indexOf('new ModsView(');
-  if (i < 0) return null;
-  // Balanced-brace scan (the blob contains '});' inside strings in rare cases).
-  let depth = 0, start = html.indexOf('{', i), inStr = false, esc = false;
-  for (let j = start; j < html.length; j++) {
-    const c = html[j];
-    if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
-    if (c === '"') inStr = true;
-    else if (c === '{') depth++;
-    else if (c === '}') { depth--; if (depth === 0) return JSON.parse(html.slice(start, j + 1)); }
-  }
-  return null;
-}
-const ENTITIES: Record<string, string> = { '&amp;': '&', '&#39;': "'", '&quot;': '"', '&ndash;': '-' };
-/** Plain text of a poe2db cell: tags removed until none is left, then entities decoded in one pass (no double decoding). */
-function stripHtml(s: string): string {
-  let t = s.replace(/<span class="ndash">—<\/span>/g, '-'), prev: string;
-  do { prev = t; t = t.replace(/<[^<>]*>/g, ''); } while (t !== prev);
-  return t.replace(/[<>]/g, '').replace(/&(?:amp|#39|quot|ndash);/g, (e) => ENTITIES[e]).replace(/—/g, '-').replace(/\s+/g, ' ').trim();
-}
 const numbersOf = (s: string) => (s.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
 
 function sideOf(gen: string): Side | null {
@@ -113,16 +105,24 @@ function toModDef(id: string, m: RMod, sideOverride?: ModDef['side']): ModDef {
 async function main() {
   const rmods: Record<string, RMod> = await readJson(join(CACHE, 'repoe', 'mods.min.json'));
   const rbases: Record<string, RBase> = await readJson(join(CACHE, 'repoe', 'base_items.min.json'));
+  const patch = (await readFile(join(CACHE, 'repoe', 'version.txt'), 'utf-8').catch(() => '')).trim() || undefined;
+  const cachedPages = new Set((await readdir(join(CACHE, 'poe2db'))).filter((f) => f.endsWith('.html')).map((f) => f.slice(0, -5)));
 
   // ---- bases ----
   const bases: BaseDef[] = [];
   const pageBases = new Map<string, RBase[]>();
+  const unmappedClasses = new Map<string, number>();
+  const noPage = new Map<string, number>(); // page wanted but not downloaded -> bases
   for (const [id, b] of Object.entries(rbases)) {
     if (b.release_state !== 'released' || !(b.domain === 'item' || b.domain === 'misc' || b.domain === 'flask')) continue;
-    const rule = CLASS_TO_PAGE[b.item_class];
-    if (!rule) continue;
-    const page = typeof rule === 'string' ? rule : rule(b);
-    if (!page) continue;
+    const rule = CLASS_TO_PAGE[b.item_class] ?? (SHIELD_CLASS.test(b.item_class) ? (x: RBase) => shieldPages(x) : undefined);
+    if (!rule) {
+      if (!IGNORED_CLASSES.has(b.item_class) && b.tags.some((t) => EQUIPMENT_TAGS.has(t))) unmappedClasses.set(b.item_class, (unmappedClasses.get(b.item_class) ?? 0) + 1);
+      continue;
+    }
+    const want = typeof rule === 'string' ? [rule] : [rule(b) ?? []].flat();
+    const page = want.find((p) => cachedPages.has(p));
+    if (!page) { if (want.length) noPage.set(want.join(' | '), (noPage.get(want.join(' | ')) ?? 0) + 1); continue; }
     bases.push({
       id, name: b.name, itemClass: b.item_class, pool: page, tags: b.tags, implicits: b.implicits,
       dropLevel: b.drop_level, reqLevel: b.requirements?.level ?? 1, props: baseProps(b.properties),
@@ -252,21 +252,42 @@ async function main() {
     p.weightCoverage = p.normal.length ? known.length / p.normal.length : 0;
   }
 
+  // A base whose page had no ModsView has no pool: drop it rather than ship a pool key the engine cannot load.
+  const poolless = bases.filter((b) => !pools[b.pool]);
+  for (const b of poolless) noPage.set(`${b.pool} (no ModsView)`, (noPage.get(`${b.pool} (no ModsView)`) ?? 0) + 1);
+  const shipped = bases.filter((b) => pools[b.pool]);
+
   const data: GameData = {
     meta: {
       built: new Date().toISOString(),
+      ...(patch ? { patch } : {}),
       sources: [
         'RePoE fork PoE2 export (structure, GGG game data) https://repoe-fork.github.io/poe2/',
         'poe2db.tw class pools and community weights (CC BY-NC-SA; weights by Krakenbul / Prohibited Library)',
       ],
       notes: 'Spawn weights are community estimates; entries with known=false use a fallback weight.',
     },
-    mods, pools, bases, essences: [...essenceMap.values()],
+    mods, pools, bases: shipped, essences: [...essenceMap.values()],
   };
   await mkdir(DIST, { recursive: true });
   await writeFile(join(DIST, 'game-data.json'), JSON.stringify(data));
   await writeFile(join(DIST, 'unmatched.txt'), unmatched.join('\n'));
-  console.log('pools', Object.keys(pools).length, 'mods', Object.keys(mods).length, 'bases', bases.length, 'essences', essenceMap.size);
+
+  // What a patch broke: equipment classes no rule maps, pages missing for mapped bases, pools without known weights.
+  const lines = [
+    `patch ${patch ?? 'unknown'} (RePoE)  built ${data.meta.built}`,
+    `pools ${Object.keys(pools).length}  mods ${Object.keys(mods).length}  bases ${shipped.length}  essences ${essenceMap.size}`,
+    '', 'Equipment classes with no pool rule (add them to CLASS_TO_PAGE in build.ts):',
+    ...(unmappedClasses.size ? [...unmappedClasses].map(([c, n]) => `  ${c}: ${n} bases`) : ['  none']),
+    '', 'Bases left out, their poe2db page is missing (add the page to POE2DB_PAGES in fetch.ts):',
+    ...(noPage.size ? [...noPage].map(([p, n]) => `  ${p}: ${n} bases`) : ['  none']),
+    '', 'Pools where under half the weights are known (poe2db weight 1 = unknown):',
+    ...Object.values(pools).filter((p) => (p.weightCoverage ?? 0) < 0.5).map((p) => `  ${p.key}: ${Math.round((p.weightCoverage ?? 0) * 100)}%`),
+    '', `Unmatched poe2db rows: ${unmatched.length} (see unmatched.txt)`,
+  ];
+  await writeFile(join(DIST, 'build-report.txt'), lines.join('\n') + '\n');
+  console.log(lines.join('\n'));
+  console.log('pools', Object.keys(pools).length, 'mods', Object.keys(mods).length, 'bases', shipped.length, 'essences', essenceMap.size);
   console.log(stats);
   for (const p of Object.values(pools)) console.log(`  ${p.key.padEnd(26)} normal ${String(p.normal.length).padStart(4)} cover ${(p.weightCoverage! * 100).toFixed(0).padStart(3)}%  desecrated ${p.desecrated.length}  ess ${p.essences.length}  corr ${p.corrupted.length}`);
 }

@@ -1,4 +1,5 @@
-// Scenario tests from two Fubgun crafting videos (Gemling +4 amulet, mirror Warmonger Bow), patch 0.5.
+// Scenario tests from two Fubgun crafting videos (Gemling +4 amulet, mirror Warmonger Bow), patch 0.5, with the 1.0
+// rule changes where they apply (Fracturing Orb, Essence of the Breach).
 import { describe, expect, it } from 'vitest';
 import { game } from './load.ts';
 import { apply, revealCandidates, type ItemMod, type ItemState } from '../src/index.ts';
@@ -40,6 +41,15 @@ describe('Gemling amulet', () => {
     const r = apply(game, amu([spirit, plus3, P('LightningResist5')]), { kind: 'essence', essence: 'Essence of the Breach', omens: ['dextral-crystallisation'] });
     expect(r.outcomes).toHaveLength(1);
     expect(r.outcomes[0].state.mods.map((m) => m.id).sort()).toEqual(['EssenceBreach', 'GlobalSpellGemsLevel3', 'IncreasedSpirit5']);
+    // 1.0: "applies +20% to Maximum Quality as a Fractured Modifier"
+    expect(r.outcomes[0].state.mods.find((m) => m.id === 'EssenceBreach')).toMatchObject({ crafted: true, fractured: true });
+  });
+
+  it('1.0: the Breach quality mod is fractured, so Whittling and annulment leave it', () => {
+    const r = apply(game, amu([spirit, P('MaximumLifeIncrease3'), P('LightningResist5')]), { kind: 'essence', essence: 'Essence of the Breach', omens: ['dextral-crystallisation'] });
+    const s = { ...r.outcomes[0].state, quality: 40 };
+    expect(pOf(apply(game, s, { kind: 'chaos', strength: 'normal', omens: ['whittling'] }).outcomes, has('EssenceBreach'))).toBeCloseTo(1);
+    expect(pOf(apply(game, s, { kind: 'annul', omens: [] }).outcomes, has('EssenceBreach'))).toBeCloseTo(1);
   });
 
   it('40% life quality + Catalysing + Perfect Exalt: only T1/T2 flat or % life among life mods, far more likely than without', () => {
@@ -54,18 +64,27 @@ describe('Gemling amulet', () => {
     for (const id of lifeIds) expect(game.tier('Amulets', id)!.tier).toBeLessThanOrEqual(2);
   });
 
-  it('Whittling chaos removes the level-1 Breach mod', () => {
+  it('Whittling chaos removes the level-1 Breach mod (0.5: it was not fractured yet)', () => {
     const s = amu([spirit, P('MaximumLifeIncrease3'), P('EssenceBreach', { crafted: true }), plus3], { quality: 40 });
     const r = apply(game, s, { kind: 'chaos', strength: 'normal', omens: ['whittling'] });
     expect(pOf(r.outcomes, has('EssenceBreach'))).toBe(0);
     expect(pOf(r.outcomes, has('IncreasedSpirit5'))).toBeCloseTo(1);
   });
 
-  it('fracture with three visible mods and a veiled one: "one in three"', () => {
-    const s = amu([P('IncreasedSpirit5'), P('GlobalSpellGemsLevel3'), P('LightningResist5'),
-      { id: '#veiled', side: 'suffix', desecrated: true, unrevealed: true, veil: { bone: 'preserved' } }]);
+  const veil: ItemMod = { id: '#veiled', side: 'suffix', desecrated: true, unrevealed: true, veil: { bone: 'preserved' } };
+
+  it('1.0: three visible mods and a veiled one can no longer be fractured (4 fracturable modifiers needed)', () => {
+    const r = apply(game, amu([P('IncreasedSpirit5'), P('GlobalSpellGemsLevel3'), P('LightningResist5'), veil]), { kind: 'fracture', omens: [] });
+    expect(r.legal).toBe(false);
+    expect(r.reason).toMatch(/at least 4 modifiers that can be fractured/);
+  });
+
+  it('fracture with four visible mods and a veiled one: one in four, never the desecrated one', () => {
+    const s = amu([P('IncreasedSpirit5'), P('GlobalSpellGemsLevel3'), P('MaximumLifeIncrease3'), P('LightningResist5'), veil]);
     const r = apply(game, s, { kind: 'fracture', omens: [] });
-    expect(pOf(r.outcomes, (x) => x.mods.some((m) => m.id === 'GlobalSpellGemsLevel3' && !!m.fractured))).toBeCloseTo(1 / 3);
+    expect(r.legal).toBe(true);
+    expect(pOf(r.outcomes, (x) => x.mods.some((m) => m.id === 'GlobalSpellGemsLevel3' && !!m.fractured))).toBeCloseTo(1 / 4);
+    expect(pOf(r.outcomes, (x) => x.mods.some((m) => m.desecrated && !!m.fractured))).toBe(0);
   });
 
   it('Blackblooded forces a Kurgal option and the quality-of-skills mod is one of them', () => {

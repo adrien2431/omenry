@@ -14,7 +14,13 @@
     "data:fetch": "pnpm --filter @omenry/data pull",
     "data:build": "pnpm --filter @omenry/data build",
     "data:icons": "pnpm --filter @omenry/data icons",
-    "release": "node scripts/release.mjs"
+    "data:check": "pnpm --filter @omenry/data pull --check",
+    "data:refresh": "pnpm --filter @omenry/data pull --force && pnpm data:build && pnpm data:icons && pnpm typecheck && pnpm test",
+    "release": "node scripts/release.mjs",
+    "guide:update": "node apps/build-guide/src/update.mjs",
+    "guide:build": "node apps/build-guide/src/build.mjs",
+    "guide:todo": "node apps/build-guide/src/todo.mjs",
+    "guide:publish": "node apps/build-guide/src/publish.mjs"
   },
   "packageManager": "pnpm@10.29.1",
   "repository": {

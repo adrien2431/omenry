@@ -44,6 +44,15 @@ export interface ItemState {
 export function isJewelPool(pool: string) { return /^(Time-Lost_)?(Ruby|Emerald|Sapphire|Diamond)$/.test(pool); }
 /** Flasks and charms: Normal or Magic only (one prefix, one suffix). */
 export function isFlaskPool(pool: string) { return /^(Life_Flasks|Mana_Flasks|Charms)$/.test(pool); }
+/** Armour pools (Rib bones, no lich omens). 1.0 split shields into Tower Shields, Crest Shields and Targes: their pools
+ *  may keep the attribute keys (Shields_str...) or take the new class names, both count. */
+export function isArmourPool(pool: string) {
+  return /^(Body_Armours|Helmets|Gloves|Boots|Shields|Tower_Shields|Crest_Shields|Targes|Bucklers|Foci)/.test(pool);
+}
+/** Armour item classes, as RePoE or the clipboard name them ("Shield" before 1.0; "Tower Shields", "Targes"... after). */
+export function isArmourClass(itemClass: string) { return /Body Armour|Helmet|Gloves|Boots|Shield|Targe|Buckler/.test(itemClass); }
+/** Shadow's trap weapons: RePoE says "TrapTool", the game copies "Traps". */
+export function isTrapClass(itemClass: string) { return /^Trap/i.test(itemClass); }
 
 /** Item classes the clipboard can hold that Omenry does not craft, with what to tell the player. */
 const NOT_CRAFTED: [RegExp, string][] = [
@@ -85,7 +94,9 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
   const base = game.base(item.baseType) ?? game.findBaseInName(item.name) ?? game.findBaseInName(item.baseType);
   if (!base) {
     const why = NOT_CRAFTED.find(([re]) => re.test(item.itemClass) || (item.rarity === 'Gem' && re.source.startsWith('Gems')));
-    return { warnings: [why?.[1] ?? `Unknown base type "${item.baseType || item.name}" (only English clients are supported for now).`], unmatched };
+    // A base the data does not list: new in a patch the data predates (1.0 added 120+ bases), or a non-English client.
+    const patch = game.data.meta.patch ? ` (patch ${game.data.meta.patch})` : '';
+    return { warnings: [why?.[1] ?? `Unknown base type "${item.baseType || item.name}": not in the game data${patch} yet, or not an English client.`], unmatched };
   }
   if (!item.advanced && item.mods.length === 0 && item.rarity !== 'Normal') {
     warnings.push('Copy the item with Ctrl+Alt+C (advanced descriptions) so modifier tiers can be read.');
@@ -93,13 +104,22 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
   const rarity: Rarity = item.rarity === 'Magic' ? 'magic' : item.rarity === 'Rare' ? 'rare' : 'normal';
   if (item.rarity === 'Unique') warnings.push('Unique items cannot be crafted with affix currency.');
   const mods: ItemMod[] = [];
+  let moved = 0;
   for (const pm of item.mods) {
     const side = pm.kind as Side;
     if (pm.unrevealed) {
       mods.push({ id: VEILED, side, desecrated: true, unrevealed: true, veil: { bone: 'preserved' } });
       continue;
     }
-    const id = game.identify(base.pool, side, pm.affix, pm.lines, pm.tier, pm.ranges);
+    let id = game.identify(base.pool, side, pm.affix, pm.lines, pm.tier, pm.ranges);
+    // Game data older than the game: a modifier that changed side (1.0 made the spell level mods of wands, staves and
+    // foci prefixes) is still the same modifier, found by its text on the other side. Also when the affix name matched
+    // a different mod of the copy's side (the new prefix may reuse an old prefix name). The copy's side is kept, as it
+    // is what fills the slots.
+    if (!id || !game.textMatches(id, pm.lines)) {
+      const alt = game.identify(base.pool, side === 'prefix' ? 'suffix' : 'prefix', undefined, pm.lines, pm.tier, pm.ranges);
+      if (alt) { id = alt; moved++; }
+    }
     if (!id) { unmatched.push(`${pm.affix ?? ''} ${pm.lines.join(' / ')}`.trim()); continue; }
     mods.push({
       id, side, values: orderValues(game.mod(id), pm.lines, pm.values),
@@ -109,6 +129,7 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
     });
   }
   if (unmatched.length) warnings.push(`${unmatched.length} modifier(s) not recognised; odds ignore them.`);
+  if (moved) warnings.push(`${moved} modifier(s) changed side since the game data was built; odds may be off until Omenry updates.`);
   if (isFlaskPool(base.pool) && item.rarity !== 'Unique') warnings.push('Flask and charm modifier weights are not published: odds treat every modifier as equally likely.');
   const p = base.props;
   const local = !!(p?.physMax || p?.armour || p?.evasion || p?.es) || /Wand|Staff|Sceptre|Focus/.test(base.itemClass);

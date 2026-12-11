@@ -36,6 +36,9 @@ export interface TradeData {
 export const TRADE_SITE = 'https://www.pathofexile.com';
 export const DEFAULT_UA = 'omenry/0.1 (price check)';
 const DATA_MAX_AGE = 24 * 3600_000;
+/** Leagues are checked hourly. A new league (a launch) comes with new stats and items: those are refetched as soon as
+ *  the league list changes, whatever the age of their cache. */
+const LEAGUES_MAX_AGE = 3600_000;
 const RESULT_TTL = 5 * 60_000;
 /** Listings fetched per check: the fetch endpoint takes at most 10 ids. */
 const FETCH_COUNT = 10;
@@ -195,7 +198,8 @@ export interface StatMatch {
 }
 
 const WEAPON_CLASS = /(Mace|Sword|Axe|Bow|Crossbow|Wand|Sta(ff|ves)|Quarterstaff|Spear|Flail|Dagger|Claw|Sceptre|Talisman|Warstaff)/i;
-const ARMOUR_CLASS = /(Body Armour|Helmet|Glove|Boot|Shield|Buckler|Foc(us|i))/i;
+// 1.0 split shields into Tower Shields, Crest Shields and Targes (all still Shields).
+const ARMOUR_CLASS = /(Body Armour|Helmet|Glove|Boot|Shield|Targe|Buckler|Foc(us|i))/i;
 export function isWeapon(itemClass: string) { return WEAPON_CLASS.test(itemClass) && !/Quiver/i.test(itemClass); }
 export function isArmour(itemClass: string) { return ARMOUR_CLASS.test(itemClass); }
 function hasLocalStats(itemClass: string) { return isWeapon(itemClass) || isArmour(itemClass); }
@@ -357,7 +361,7 @@ const LOW_VALUE_RE = [
 const CATEGORY_BY_CLASS: [RegExp, string, string][] = [
   [/^Rings?$/i, 'accessory.ring', 'Ring'], [/^Amulets?$/i, 'accessory.amulet', 'Amulet'], [/^Belts?$/i, 'accessory.belt', 'Belt'],
   [/^Body Armours?$/i, 'armour.chest', 'Body Armour'], [/^Helmets?$/i, 'armour.helmet', 'Helmet'], [/^Gloves$/i, 'armour.gloves', 'Gloves'],
-  [/^Boots$/i, 'armour.boots', 'Boots'], [/^Shields?$/i, 'armour.shield', 'Shield'], [/^Bucklers?$/i, 'armour.buckler', 'Buckler'],
+  [/^Boots$/i, 'armour.boots', 'Boots'], [/^(Shields?|Tower Shields?|Crest Shields?|Targes?)$/i, 'armour.shield', 'Shield'], [/^Bucklers?$/i, 'armour.buckler', 'Buckler'],
   [/^Foc(us|i)$/i, 'armour.focus', 'Focus'], [/^Quivers?$/i, 'armour.quiver', 'Quiver'],
   [/^One Hand Maces?$/i, 'weapon.onemace', 'One-Handed Mace'], [/^Two Hand Maces?$/i, 'weapon.twomace', 'Two-Handed Mace'],
   [/^One Hand Swords?$/i, 'weapon.onesword', 'One-Handed Sword'], [/^Two Hand Swords?$/i, 'weapon.twosword', 'Two-Handed Sword'],
@@ -366,6 +370,7 @@ const CATEGORY_BY_CLASS: [RegExp, string, string][] = [
   [/^Bows?$/i, 'weapon.bow', 'Bow'], [/^Crossbows?$/i, 'weapon.crossbow', 'Crossbow'], [/^Wands?$/i, 'weapon.wand', 'Wand'],
   [/^Sceptres?$/i, 'weapon.sceptre', 'Sceptre'], [/^Spears?$/i, 'weapon.spear', 'Spear'], [/^Flails?$/i, 'weapon.flail', 'Flail'],
   [/^Daggers?$/i, 'weapon.dagger', 'Dagger'], [/^Claws?$/i, 'weapon.claw', 'Claw'], [/^Talismans?$/i, 'weapon.talisman', 'Talisman'],
+  [/^(Traps?|Trap ?Tools?)$/i, 'weapon.trap', 'Trap'],
   [/^Jewels?$/i, 'jewel', 'Jewel'], [/^Charms?$/i, 'flask.charm', 'Charm'], [/^Life Flasks?$/i, 'flask.life', 'Life Flask'],
   [/^Mana Flasks?$/i, 'flask.mana', 'Mana Flask'], [/^Waystones?$/i, 'map.waystone', 'Waystone'], [/^Tablets?$/i, 'map.tablet', 'Tablet'],
   [/^Skill Gems?$/i, 'gem.activegem', 'Skill Gem'], [/^Support Gems?$/i, 'gem.supportgem', 'Support Gem'],
@@ -988,6 +993,7 @@ export class TradeClient {
   /** Start conservative; the first answer's headers set the real rules. */
   readonly limiters: { search: RateLimiter; fetch: RateLimiter; data: RateLimiter };
   private data?: TradeData;
+  private dataAt = 0;
   private dataLoading?: Promise<TradeData>;
   private results = new Map<string, { at: number; value: PriceCheckResult }>();
   private ua: string;
@@ -1006,26 +1012,32 @@ export class TradeClient {
     };
   }
 
-  /** Trade data, from the disk cache when under a day old, else from the site (stale cache if the site fails). */
+  /** Trade data, from the disk cache when under a day old (leagues: an hour), else from the site (stale cache if the
+   *  site fails). Kept in memory for an hour, then the league list is checked again. */
   loadData(force = false): Promise<TradeData> {
-    if (this.data && !force) return Promise.resolve(this.data);
+    if (this.data && !force && this.now() - this.dataAt < LEAGUES_MAX_AGE) return Promise.resolve(this.data);
     this.dataLoading ??= (async () => {
       try {
-        const [stats, items, stat, leagues] = await Promise.all(
-          (['stats', 'items', 'static', 'leagues'] as const).map((n) => this.cachedData(n, force)),
+        const lg = await this.cachedData('leagues', force, LEAGUES_MAX_AGE);
+        const renew = force || (lg.previous !== undefined && leagueIds(lg.previous) !== leagueIds(lg.data));
+        if (renew && !force) this.opts.log?.('trade data', 'league list changed: refreshing stats and items');
+        const [stats, items, stat] = await Promise.all(
+          (['stats', 'items', 'static'] as const).map((n) => this.cachedData(n, renew).then((r) => r.data)),
         );
-        this.data = { stats, items, static: stat, leagues };
+        this.data = { stats, items, static: stat, leagues: lg.data };
+        this.dataAt = this.now();
         return this.data;
       } finally { this.dataLoading = undefined; }
     })();
     return this.dataLoading;
   }
 
-  private async cachedData(name: 'stats' | 'items' | 'static' | 'leagues', force: boolean): Promise<any> {
+  /** `previous`: the cached copy a refetch replaced, to tell what changed. */
+  private async cachedData(name: 'stats' | 'items' | 'static' | 'leagues', force: boolean, maxAge = DATA_MAX_AGE): Promise<{ data: any; previous?: any }> {
     const file = join(this.opts.cacheDir, `trade-${name}.json`);
     let cached: { fetchedAt: number; data: any } | undefined;
     try { cached = JSON.parse(await readFile(file, 'utf8')); } catch { /* no cache */ }
-    if (cached && !force && this.now() - cached.fetchedAt < DATA_MAX_AGE) return cached.data;
+    if (cached && !force && this.now() - cached.fetchedAt < maxAge) return { data: cached.data };
     try {
       await this.limiters.data.acquire(30_000, this.sleep);
       const res = await this.opts.fetch(`${TRADE_SITE}/api/trade2/data/${name}`, { headers: this.headers() });
@@ -1035,18 +1047,21 @@ export class TradeClient {
       if (!Array.isArray(data?.result)) throw new TradeApiError(`trade data ${name}: unexpected answer`);
       await mkdir(this.opts.cacheDir, { recursive: true });
       await writeFile(file, JSON.stringify({ fetchedAt: this.now(), data }));
-      return data;
+      return { data, previous: cached?.data };
     } catch (e) {
-      if (cached) { this.opts.log?.('trade data', name, 'refresh failed, using cache:', (e as Error).message); return cached.data; }
+      if (cached) { this.opts.log?.('trade data', name, 'refresh failed, using cache:', (e as Error).message); return { data: cached.data }; }
       throw e;
     }
   }
 
-  /** The given league, else `preferred` when the trade site lists it, else the first softcore non-Standard league. */
+  /** The given league while the trade site lists it, else `preferred` when listed, else the first softcore
+   *  non-Standard league. A league set by hand that ended (the Early Access leagues at 1.0) falls back to the current one. */
   async league(wanted?: string, preferred?: string): Promise<string> {
-    if (wanted) return wanted;
-    const data = await this.loadData();
-    return pickLeague(data.leagues.result, preferred);
+    const data = wanted ? await this.loadData().catch(() => undefined) : await this.loadData();
+    const listed = data?.leagues.result ?? [];
+    if (wanted && (!listed.length || listed.some((l) => l.id === wanted))) return wanted;
+    if (wanted) this.opts.log?.('trade', `league "${wanted}" is not on the trade site any more, using the current one`);
+    return pickLeague(listed, preferred);
   }
 
   async defaultFilters(parsed: ParsedItem, opts: Omit<DefaultFiltersOptions, 'data'> = {}): Promise<PriceCheckFilters> {
@@ -1121,6 +1136,8 @@ export class TradeClient {
     return body;
   }
 }
+
+const leagueIds = (d: TradeData['leagues'] | undefined) => (d?.result ?? []).map((l) => l.id).sort().join('|');
 
 /** `preferred` when listed and softcore, else the first softcore non-Standard league (the site lists the newest first). */
 export function pickLeague(leagues: TradeLeague[], preferred?: string): string {

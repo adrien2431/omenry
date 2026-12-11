@@ -2,7 +2,7 @@
 // fits the item class, and rates what crafting could still add (open slots, item level, base, corruption).
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
-import { type ItemState, type ItemMod, caps, count, VEILED, isFlaskPool } from './state.ts';
+import { type ItemState, type ItemMod, caps, count, VEILED, isFlaskPool, isArmourClass, isTrapClass } from './state.ts';
 import { GOALS, type Goal, score, defaultGoal } from './score.ts';
 import { spawnable } from './pool.ts';
 import { MAX_QUALITY, qualityCurrency } from './quality.ts';
@@ -53,13 +53,14 @@ export function gradeGoals(game: Game, s: ItemState, goals: Goal[] = GOALS): Goa
   if (b?.props?.physMax) want.add('attack-dps');
   else if (isFlaskPool(s.pool)) want.add(s.pool === 'Charms' ? 'charm' : 'flask');
   else if (/Wand|Staff|Focus/.test(cls)) want.add('spell');
+  else if (isTrapClass(cls)) { want.add('trap'); want.add('life-res'); }
   else if (/Sceptre/.test(cls)) want.add('minion');
   else {
     const stats = new Set(game.pool(s.pool).normal.flatMap((e) => game.mod(e.mod).stats.map((x) => x.id)));
     // Attack goal where the pool rolls real attack damage (added damage, attack speed): quivers, jewellery, gloves.
     // Not for accuracy alone, which would make a T1 accuracy helmet a perfect "attack" helmet.
     const attack = [...stats].some((k) => /^attack_(minimum|maximum)_added_|^attack_speed_\+%$/.test(k));
-    if (/Body Armour|Helmet|Gloves|Boots|Shield|Buckler/.test(cls)) {
+    if (isArmourClass(cls)) {
       want.add('defences'); want.add('life-res');
       if (attack && /Gloves/.test(cls)) want.add('attack');
     } else {

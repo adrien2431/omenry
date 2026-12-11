@@ -8,7 +8,7 @@ import { emptyPrices, parseItemText, type PriceTable } from '@omenry/engine';
 import { LIFE_RES_RING, MAGIC_MACE, RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
 import {
   buildQuery, currencyCheck, currencyToEx, currencyNames, defaultFilters, itemProps, q20Factor, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
-  pseudoTotals, RateLimiter, RateLimitError, statIndexOf, TradeClient, verdictFor, type FetchLike, type Listing, type TradeData,
+  pseudoTotals, RateLimiter, RateLimitError, statIndexOf, TradeClient, tradeCategory, verdictFor, type FetchLike, type Listing, type TradeData,
 } from '../src/main/trade.ts';
 
 const FX = join(__dirname, 'fixtures');
@@ -508,5 +508,58 @@ describe('price check (recorded trade2 answers)', () => {
     await expect(client.priceCheck(parsed, await client.defaultFilters(parsed), { prices })).rejects.toThrow('Rate limited, retry in 42s');
     // The limiter now blocks: the next check fails at once, without a request.
     await expect(client.priceCheck(parsed, await client.defaultFilters(parsed), { prices, fresh: true })).rejects.toThrow(/Rate limited, retry in 4[12]s/);
+  });
+});
+
+describe('Path of Exile 2 1.0', () => {
+  it('the three new shield classes search the shield category', () => {
+    for (const c of ['Shields', 'Tower Shields', 'Crest Shields', 'Targes']) expect(tradeCategory(c)?.id, c).toBe('armour.shield');
+    expect(tradeCategory('Bucklers')?.id).toBe('armour.buckler');
+  });
+
+  it('Shadow trap weapons search the trap category', () => {
+    for (const c of ['Traps', 'TrapTool']) expect(tradeCategory(c)?.id, c).toBe('weapon.trap');
+  });
+
+  /** A trade site whose league list the test changes; counts the data requests. */
+  function site(leagues: string[]) {
+    const calls: string[] = [];
+    const list = { result: leagues.map((id) => ({ id, realm: 'poe2', text: id })) };
+    const fetch: FetchLike = async (url) => {
+      const d = /\/data\/(\w+)$/.exec(url)![1];
+      calls.push(d);
+      const body = d === 'leagues' ? structuredClone(list) : fx(`data-${d}.json`);
+      return { ok: true, status: 200, headers: { get: () => null }, json: async () => body, text: async () => JSON.stringify(body) };
+    };
+    return { fetch, calls, list };
+  }
+
+  it('picks up the launch league within the hour, and refetches stats and items when the league list changes', async () => {
+    const s = site(['Standard', 'Hardcore']); // the live list between Early Access and 1.0
+    let t = Date.parse('2026-12-10T12:00:00Z');
+    const client = new TradeClient({ fetch: s.fetch, cacheDir: mkdtempSync(join(tmpdir(), 'omenry-trade-')), now: () => t, sleep: async () => undefined });
+    expect(await client.league()).toBe('Standard');
+    expect(s.calls.sort()).toEqual(['items', 'leagues', 'static', 'stats']);
+
+    s.list.result.unshift(...['Conquerors of Wraeclast', 'HC Conquerors of Wraeclast', 'SSF Conquerors of Wraeclast'].map((id) => ({ id, realm: 'poe2', text: id })));
+    s.calls.length = 0;
+    t += 30 * 60_000;
+    expect(await client.league()).toBe('Standard'); // memory and disk cache still fresh
+    expect(s.calls).toEqual([]);
+    t += 31 * 60_000;
+    expect(await client.league()).toBe('Conquerors of Wraeclast');
+    expect(s.calls.sort()).toEqual(['items', 'leagues', 'static', 'stats']);
+
+    s.calls.length = 0;
+    t += 61 * 60_000;
+    await client.league();
+    expect(s.calls).toEqual(['leagues']); // same list: stats and items stay cached for the day
+  });
+
+  it('a league set by hand that ended falls back to the current one; a listed one is kept', async () => {
+    const s = site(['Conquerors of Wraeclast', 'Standard', 'Hardcore']);
+    const client = new TradeClient({ fetch: s.fetch, cacheDir: mkdtempSync(join(tmpdir(), 'omenry-trade-')), sleep: async () => undefined });
+    expect(await client.league('Forbidden Rites')).toBe('Conquerors of Wraeclast');
+    expect(await client.league('Standard')).toBe('Standard');
   });
 });

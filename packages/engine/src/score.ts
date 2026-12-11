@@ -1,7 +1,7 @@
 // Item scoring for "improve" mode: how good is this item for what I want (weapon DPS, life & resistances...).
 import type { ModDef } from './data-types.ts';
 import { Game, textScales } from './game.ts';
-import { type ItemState, type ItemMod, VEILED, isFlaskPool } from './state.ts';
+import { type ItemState, type ItemMod, VEILED, isFlaskPool, isArmourClass, isTrapClass } from './state.ts';
 
 export interface Goal {
   id: string;
@@ -48,6 +48,18 @@ export const GOALS: Goal[] = [
       'spell_skill_gem_level_+': 15, 'fire_spell_skill_gem_level_+': 9, 'cold_spell_skill_gem_level_+': 9, 'lightning_spell_skill_gem_level_+': 9,
       'chaos_spell_skill_gem_level_+': 7, 'physical_spell_skill_gem_level_+': 6, 'base_cast_speed_+%': 1.2,
       'spell_critical_strike_chance_+%': 0.25, 'base_spell_critical_strike_multiplier_+': 0.4,
+      'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
+      'base_maximum_mana': 0.03, 'mana_regeneration_rate_+%': 0.05,
+    },
+  },
+  {
+    // 1.0 trap weapons (Shadow): every mod is global, so no weapon DPS; trap levels and damage, as the spell goal.
+    id: 'trap', label: 'Trap damage', kind: 'weights', unit: '% dmg',
+    description: 'Trap damage, trap levels, throwing speed and crit with traps, in "% more damage" equivalents.',
+    weights: {
+      'trap_damage_+%': 1, 'fire_damage_+%': 0.6, 'cold_damage_+%': 0.6, 'lightning_damage_+%': 0.6, 'chaos_damage_+%': 0.5, 'spell_physical_damage_+%': 0.4,
+      'trap_skill_gem_level_+': 15, 'trap_throwing_speed_+%': 1.2,
+      'trap_critical_strike_chance_+%': 0.25, 'trap_critical_strike_multiplier_+': 0.4,
       'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
       'base_maximum_mana': 0.03, 'mana_regeneration_rate_+%': 0.05,
     },
@@ -124,8 +136,9 @@ export function defaultGoal(game: Game, s: ItemState): Goal {
   if (s.pool === 'Charms') return goalById('charm');
   if (isFlaskPool(s.pool)) return goalById('flask');
   if (/Wand|Staff|Focus/.test(cls)) return goalById('spell');
+  if (isTrapClass(cls)) return goalById('trap');
   if (/Sceptre/.test(cls)) return goalById('minion');
-  if (/Body Armour|Helmet|Gloves|Boots|Shield|Buckler/.test(cls)) return goalById('defences');
+  if (isArmourClass(cls)) return goalById('defences');
   if (/Quiver/.test(cls)) return goalById('attack');
   return goalById('life-res');
 }
@@ -168,7 +181,9 @@ export function weaponDps(game: Game, s: ItemState, t = totals(game, s)): Weapon
   let ele = 0;
   for (const e of ['fire', 'cold', 'lightning', 'chaos']) ele += (g(`local_minimum_added_${e}_damage`) + g(`local_maximum_added_${e}_damage`)) / 2;
   const aps = p.aps * (1 + g('local_attack_speed_+%') / 100);
-  const crit = (p.crit ?? 5) + g('local_critical_strike_chance') / 100; // stat in hundredths of a percent
+  // Flat "+% to Critical Hit Chance" is in hundredths of a percent. 1.0 turned the martial weapon crit mods into
+  // "% increased Critical Hit Chance" (local), which scales the base chance.
+  const crit = ((p.crit ?? 5) + g('local_critical_strike_chance') / 100) * (1 + g('local_critical_strike_chance_+%') / 100);
   return { phys: phys * aps, ele: ele * aps, aps, crit, total: (phys + ele) * aps };
 }
 
