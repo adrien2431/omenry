@@ -2,7 +2,7 @@
   "name": "@omenry/overlay",
   "productName": "Omenry",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Omenry: in-game item companion for Path of Exile 2",
   "main": "dist/main.js",
   "scripts": {
