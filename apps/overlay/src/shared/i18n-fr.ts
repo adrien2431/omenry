@@ -56,7 +56,6 @@ export const FR: Record<string, string> = {
   // goals and currency groups
   'Weapon DPS': "DPS de l'arme",
   'Spell damage': 'Dégâts des sorts',
-  'Trap damage': 'Dégâts des pièges',
   Minions: 'Sbires',
   'Life & resistances': 'Vie et résistances',
   Defences: 'Défenses',
@@ -120,8 +119,6 @@ export const FR: Record<string, string> = {
     "DPS physique + élémentaire affiché sur l'arme, plus les niveaux de gemmes et les bonus d'attaque.",
   'Spell damage, spell levels, cast speed and crit, in "% more damage" equivalents.':
     'Dégâts des sorts, niveaux de sorts, vitesse d’incantation et critique, en équivalent « % de dégâts en plus ».',
-  'Trap damage, trap levels, throwing speed and crit with traps, in "% more damage" equivalents.':
-    'Dégâts des pièges, niveaux de pièges, vitesse de lancer et critique avec les pièges, en équivalent « % de dégâts en plus ».',
   'Minion levels, minion damage and speed, Spirit.': 'Niveaux, dégâts et vitesse des sbires, Esprit.',
   'Maximum life, elemental and chaos resistances, then attributes and movement speed.':
     'Vie maximale, résistances élémentaires et au chaos, puis attributs et vitesse de déplacement.',
@@ -157,7 +154,6 @@ export const FR: Record<string, string> = {
   Attack: 'Attaque',
   Weapon: 'Arme',
   Spell: 'Sorts',
-  Trap: 'Pièges',
   Minion: 'Sbires',
   'Life & res': 'Vie et rés.',
   'Target: {n}': 'Cible : {n}',

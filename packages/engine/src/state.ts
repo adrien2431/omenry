@@ -51,8 +51,6 @@ export function isArmourPool(pool: string) {
 }
 /** Armour item classes, as RePoE or the clipboard name them ("Shield" before 1.0; "Tower Shields", "Targes"... after). */
 export function isArmourClass(itemClass: string) { return /Body Armour|Helmet|Gloves|Boots|Shield|Targe|Buckler/.test(itemClass); }
-/** Shadow's trap weapons: RePoE says "TrapTool", the game copies "Traps". */
-export function isTrapClass(itemClass: string) { return /^Trap/i.test(itemClass); }
 
 /** Item classes the clipboard can hold that Omenry does not craft, with what to tell the player. */
 const NOT_CRAFTED: [RegExp, string][] = [

@@ -2,7 +2,7 @@
 // fits the item class, and rates what crafting could still add (open slots, item level, base, corruption).
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
-import { type ItemState, type ItemMod, caps, count, VEILED, isFlaskPool, isArmourClass, isTrapClass } from './state.ts';
+import { type ItemState, type ItemMod, caps, count, VEILED, isFlaskPool, isArmourClass } from './state.ts';
 import { GOALS, type Goal, score, defaultGoal } from './score.ts';
 import { spawnable } from './pool.ts';
 import { MAX_QUALITY, qualityCurrency } from './quality.ts';
@@ -53,7 +53,6 @@ export function gradeGoals(game: Game, s: ItemState, goals: Goal[] = GOALS): Goa
   if (b?.props?.physMax) want.add('attack-dps');
   else if (isFlaskPool(s.pool)) want.add(s.pool === 'Charms' ? 'charm' : 'flask');
   else if (/Wand|Staff|Focus/.test(cls)) want.add('spell');
-  else if (isTrapClass(cls)) { want.add('trap'); want.add('life-res'); }
   else if (/Sceptre/.test(cls)) want.add('minion');
   else {
     const stats = new Set(game.pool(s.pool).normal.flatMap((e) => game.mod(e.mod).stats.map((x) => x.id)));

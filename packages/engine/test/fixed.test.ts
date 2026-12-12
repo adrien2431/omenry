@@ -7,24 +7,28 @@ import { RARE_CROSSBOW, RARE_RING, RARE_BODY, RUNE_HAMMER, UNIQUE_RING } from '.
 const state = (txt: string) => resolveItem(game, parseItemText(txt)).state!;
 
 describe('fixed stats', () => {
-  it('crossbow: rune, enchant and implicit are read, DPS matches the tooltip (74-231 phys, 10-273 lightning, 1.89 APS)', () => {
+  // The samples are 0.5 copies; 1.0 rebalanced their bases, so the tooltip numbers come from the base's current stats.
+  // 0.5 check against the real tooltip: Gemini Crossbow 28-112 at 1.6 APS showed 74-231 phys and 1.89 APS.
+  it('crossbow: rune, enchant and implicit are read, DPS follows the tooltip formula', () => {
     const s = state(RARE_CROSSBOW);
     expect(s.fixed).toMatchObject({ 'local_physical_damage_+%': 18, 'elemental_damage_with_attack_skills_+%': 45, base_mana_gained_on_enemy_death: 30, base_number_of_crossbow_bolts: 1 });
+    const b = game.base(s.base)!.props!;
     const d = weaponDps(game, s)!;
-    expect(d.aps).toBeCloseTo(1.888, 3);
-    expect(Math.abs(d.phys / d.aps - (74 + 231) / 2)).toBeLessThan(1); // the tooltip rounds each end
+    expect(d.aps).toBeCloseTo(b.aps! * 1.18, 6); // 18% increased Attack Speed
+    // added 24-51, 18% increased physical from the rune, 20% quality
+    expect(d.phys / d.aps).toBeCloseTo(((b.physMin! + 24) + (b.physMax! + 51)) / 2 * 1.18 * 1.2, 6);
     expect(d.ele / d.aps).toBeCloseTo((10 + 273) / 2, 5);
-    // Without the 18% rune the phys would be ~10 short of the tooltip.
     const noRune = weaponDps(game, { ...s, fixed: {} })!;
-    expect(noRune.phys / noRune.aps).toBeLessThan(145);
+    expect(noRune.phys / noRune.aps).toBeCloseTo(d.phys / d.aps / 1.18, 6);
   });
 
   it('rune "Adds 7 to 11 Fire Damage" adds to weapon DPS', () => {
     const s = state(RUNE_HAMMER);
     expect(s.fixed).toEqual({ local_minimum_added_fire_damage: 7, local_maximum_added_fire_damage: 11 });
+    const b = game.base(s.base)!.props!;
     const d = weaponDps(game, s)!;
-    expect(d.ele).toBeCloseTo(9 * 1.4, 6);
-    expect(d.phys).toBeCloseTo((60 + 73) / 2 * 1.1 * 1.4, 6); // 10% quality: tooltip 66-80
+    expect(d.ele).toBeCloseTo(9 * b.aps!, 6);
+    expect(d.phys).toBeCloseTo((b.physMin! + b.physMax!) / 2 * 1.1 * b.aps!, 6); // 10% quality (0.5 tooltip: 66-80 on 60-73)
   });
 
   it('armour rune and ring implicit use the local / global stat as fits the item', () => {

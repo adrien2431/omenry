@@ -1,7 +1,7 @@
 // Item scoring for "improve" mode: how good is this item for what I want (weapon DPS, life & resistances...).
 import type { ModDef } from './data-types.ts';
 import { Game, textScales } from './game.ts';
-import { type ItemState, type ItemMod, VEILED, isFlaskPool, isArmourClass, isTrapClass } from './state.ts';
+import { type ItemState, type ItemMod, VEILED, isFlaskPool, isArmourClass } from './state.ts';
 
 export interface Goal {
   id: string;
@@ -38,6 +38,8 @@ export const GOALS: Goal[] = [
       'melee_skill_gem_level_+': 10, 'projectile_skill_gem_level_+': 10, 'elemental_damage_with_attack_skills_+%': 0.5,
       'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
       'chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks': 0.5,
+      // 1.0 trap weapons (Shadow) are attack weapons: their trap levels, trap limit and trap cooldown.
+      'trap_skill_gem_level_+': 10, base_number_of_traps_allowed: 10, 'placing_traps_cooldown_recovery_+%': 0.3,
     },
   },
   {
@@ -45,21 +47,11 @@ export const GOALS: Goal[] = [
     description: 'Spell damage, spell levels, cast speed and crit, in "% more damage" equivalents.',
     weights: {
       'spell_damage_+%': 1, 'fire_damage_+%': 0.6, 'cold_damage_+%': 0.6, 'lightning_damage_+%': 0.6, 'chaos_damage_+%': 0.5, 'spell_physical_damage_+%': 0.4,
+      // 1.0 wand / staff / focus prefixes: "% more Spell Damage", not diluted by other increases.
+      'wand_mod_all_spell_damage_+%_final': 1.5, 'staff_mod_all_spell_damage_+%_final': 1.5, 'foci_mod_all_spell_damage_+%_final': 1.5,
       'spell_skill_gem_level_+': 15, 'fire_spell_skill_gem_level_+': 9, 'cold_spell_skill_gem_level_+': 9, 'lightning_spell_skill_gem_level_+': 9,
       'chaos_spell_skill_gem_level_+': 7, 'physical_spell_skill_gem_level_+': 6, 'base_cast_speed_+%': 1.2,
       'spell_critical_strike_chance_+%': 0.25, 'base_spell_critical_strike_multiplier_+': 0.4,
-      'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
-      'base_maximum_mana': 0.03, 'mana_regeneration_rate_+%': 0.05,
-    },
-  },
-  {
-    // 1.0 trap weapons (Shadow): every mod is global, so no weapon DPS; trap levels and damage, as the spell goal.
-    id: 'trap', label: 'Trap damage', kind: 'weights', unit: '% dmg',
-    description: 'Trap damage, trap levels, throwing speed and crit with traps, in "% more damage" equivalents.',
-    weights: {
-      'trap_damage_+%': 1, 'fire_damage_+%': 0.6, 'cold_damage_+%': 0.6, 'lightning_damage_+%': 0.6, 'chaos_damage_+%': 0.5, 'spell_physical_damage_+%': 0.4,
-      'trap_skill_gem_level_+': 15, 'trap_throwing_speed_+%': 1.2,
-      'trap_critical_strike_chance_+%': 0.25, 'trap_critical_strike_multiplier_+': 0.4,
       'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
       'base_maximum_mana': 0.03, 'mana_regeneration_rate_+%': 0.05,
     },
@@ -100,6 +92,7 @@ export const GOALS: Goal[] = [
     description: 'Attack damage from jewellery, quivers and gloves: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.',
     weights: {
       'attack_speed_+%': 1, 'melee_skill_gem_level_+': 10, 'projectile_skill_gem_level_+': 10, 'damage_+%_with_bow_skills': 0.5,
+      'trap_skill_gem_level_+': 10, 'trap_damage_+%': 0.5,
       'elemental_damage_with_attack_skills_+%': 0.5, 'attack_critical_strike_chance_+%': 0.15, 'critical_strike_chance_+%': 0.15,
       'attack_critical_strike_multiplier_+': 0.2, 'base_critical_strike_multiplier_+': 0.2, accuracy_rating: 0.03, 'base_chance_to_pierce_%': 0.1,
       'chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks': 0.5,
@@ -136,7 +129,6 @@ export function defaultGoal(game: Game, s: ItemState): Goal {
   if (s.pool === 'Charms') return goalById('charm');
   if (isFlaskPool(s.pool)) return goalById('flask');
   if (/Wand|Staff|Focus/.test(cls)) return goalById('spell');
-  if (isTrapClass(cls)) return goalById('trap');
   if (/Sceptre/.test(cls)) return goalById('minion');
   if (isArmourClass(cls)) return goalById('defences');
   if (/Quiver/.test(cls)) return goalById('attack');

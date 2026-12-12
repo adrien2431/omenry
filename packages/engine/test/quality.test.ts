@@ -15,9 +15,10 @@ describe('quality tip', () => {
   });
 
   it('weapon: whetstones to 20%, gain = DPS gained', () => {
-    const t = qualityTip(game, state(MAGIC_MACE), goal('attack-dps'))!;
+    const s = state(MAGIC_MACE), b = game.base(s.base)!.props!;
+    const t = qualityTip(game, s, goal('attack-dps'))!;
     expect(t).toMatchObject({ currency: "Blacksmith's Whetstone", uses: 2, to: 20 });
-    expect(t.gain).toBeCloseTo(64.2 * 0.2, 6); // quality is 20% more physical damage
+    expect(t.gain).toBeCloseTo((b.physMin! + b.physMax!) / 2 * b.aps! * 0.2, 6); // quality is 20% more physical damage
   });
 
   it('armour: scraps raise the defence score', () => {

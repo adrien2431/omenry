@@ -244,7 +244,7 @@ function priceCard() {
 }
 
 function renderGoals() {
-  const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', trap: 'Trap', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
+  const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
   const custom = S.cfg.customGoal;
   const labelOf = (id: string) => (id === 'custom' ? custom?.label ?? '' : short[id] ? t(short[id]) : tr(S.goals.find((g) => g.id === id)?.label ?? id));
   // The chip in effect: a chosen goal that does not fit this item (a weapon goal on a ring) gives way to Auto, as in

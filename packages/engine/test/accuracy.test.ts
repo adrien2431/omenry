@@ -11,7 +11,7 @@ const reqMods = (pool: string, match: string, maxTier?: number) =>
 describe('tier caps and modifiers without a normal tier', () => {
   it('an alloy below the cutoff does not satisfy T1-T2 Accuracy (327-427 < 451)', () => {
     const r = reqMods('Bows', 'to Accuracy Rating', 2);
-    expect(r.mods).not.toContain('AlloyAccuracyAttackSpeedHybrid1');
+    expect(r.mods).not.toContain('AlloyAccuracyCritChanceHybrid1');
     expect(r.mods.every((id) => game.tier('Bows', id))).toBe(true);
   });
 
@@ -45,7 +45,7 @@ describe('tier caps and modifiers without a normal tier', () => {
 
   it('a target satisfied only by a weaker alloy is not reported as done', () => {
     const t = resolveTarget(game, { pool: 'Bows', mods: [{ match: 'to Accuracy Rating', maxTier: 2 }] }).target!;
-    const s: ItemState = { base: base('Bows'), pool: 'Bows', ilvl: 82, rarity: 'rare', mods: [{ id: 'AlloyAccuracyAttackSpeedHybrid1', side: 'prefix', crafted: true }] };
+    const s: ItemState = { base: base('Bows'), pool: 'Bows', ilvl: 82, rarity: 'rare', mods: [{ id: 'AlloyAccuracyCritChanceHybrid1', side: 'prefix', crafted: true }] };
     expect(evaluate(game, s, t).done).toBe(false);
   });
 });

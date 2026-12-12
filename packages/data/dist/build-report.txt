@@ -1,5 +1,5 @@
-patch 0.5.5.10 (RePoE)  built 2026-12-09T10:56:33.098Z
-pools 63  mods 2214  bases 1852  essences 95
+patch 1.0.0.2.4 (RePoE)  built 2026-12-12T08:58:29.234Z
+pools 60  mods 2165  bases 1746  essences 95
 
 Equipment classes with no pool rule (add them to CLASS_TO_PAGE in build.ts):
   none
@@ -8,6 +8,9 @@ Bases left out, their poe2db page is missing (add the page to POE2DB_PAGES in fe
   Helmets_str_dex_int: 3 bases
   Gloves_str_dex_int: 3 bases
   Boots_str_dex_int: 3 bases
+  Tower_Shields (no ModsView): 59 bases
+  Targes (no ModsView): 47 bases
+  Crest_Shields (no ModsView): 45 bases
 
 Pools where under half the weights are known (poe2db weight 1 = unknown):
   Body_Armours_str_dex_int: 0%

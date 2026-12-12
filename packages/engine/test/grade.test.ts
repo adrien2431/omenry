@@ -16,9 +16,9 @@ describe('grade', () => {
     expect(g.reasons.some((r) => /open/.test(r))).toBe(true);
   });
 
-  it('+3 spells / T1 spell damage amulet: S on spell', () => {
+  it('+3 spells / 29% spell damage amulet: S or A on spell (1.0 raised the amulet spell damage cap to 45%)', () => {
     const g = grade(S.RARE_AMULET); show('spell amulet', g);
-    expect(g.tier).toBe('S');
+    expect(['S', 'A']).toContain(g.tier);
     expect(g.goal.id).toBe('spell');
   });
 

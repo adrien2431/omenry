@@ -24,7 +24,7 @@ describe('mirror bow', () => {
   it('Ancient Jawbone + Abyssal Echoes for T1 flat phys: "should have hit this in like 40 jawbones"', () => {
     const bow: ItemState = { base: bowBase(), pool: 'Bows', ilvl: 82, rarity: 'rare', quality: 30, mods: [
       P('LocalIncreasedPhysicalDamagePercent8'), P('LocalIncreasedPhysicalDamagePercentAndAccuracyRating8'),
-      P('LocalCriticalStrikeChance6', { fractured: true }), P('LocalCriticalMultiplier4'), P('LocalIncreasedAttackSpeed3')] };
+      P('LocalIncreasedCriticalStrikeChance6', { fractured: true }), P('LocalCriticalMultiplier4'), P('LocalIncreasedAttackSpeed3')] };
     const veiled = apply(game, bow, { kind: 'desecrate', bone: 'ancient', omens: [] }).outcomes[0].state;
     const r = apply(game, veiled, { kind: 'reveal', omens: [] }, { samples: 20000, rng: seeded(7) });
     const look = offered(r.offers!, (m) => m.id === 'LocalAddedPhysicalDamage9');
@@ -62,13 +62,6 @@ describe('Gemling amulet', () => {
     // "after exalting life, you either get a tier one or tier two"
     const lifeIds = new Set(r.outcomes.flatMap((o) => o.state.mods.map((m) => m.id)).filter((id) => /^(IncreasedLife|MaximumLifeIncrease)/.test(id)));
     for (const id of lifeIds) expect(game.tier('Amulets', id)!.tier).toBeLessThanOrEqual(2);
-  });
-
-  it('Whittling chaos removes the level-1 Breach mod (0.5: it was not fractured yet)', () => {
-    const s = amu([spirit, P('MaximumLifeIncrease3'), P('EssenceBreach', { crafted: true }), plus3], { quality: 40 });
-    const r = apply(game, s, { kind: 'chaos', strength: 'normal', omens: ['whittling'] });
-    expect(pOf(r.outcomes, has('EssenceBreach'))).toBe(0);
-    expect(pOf(r.outcomes, has('IncreasedSpirit5'))).toBeCloseTo(1);
   });
 
   const veil: ItemMod = { id: '#veiled', side: 'suffix', desecrated: true, unrevealed: true, veil: { bone: 'preserved' } };
