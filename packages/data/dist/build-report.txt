@@ -1,37 +1,103 @@
-patch 1.0.0.2.4 (RePoE)  built 2026-12-12T08:58:29.234Z
-pools 60  mods 2165  bases 1746  essences 95
+patch 1.0.0.2.4 (RePoE)  built 2026-12-12T09:26:24.729Z
+pools 66  mods 2233  bases 1880  essences 95
 
 Equipment classes with no pool rule (add them to CLASS_TO_PAGE in build.ts):
   none
 
-Bases left out, their poe2db page is missing (add the page to POE2DB_PAGES in fetch.ts):
-  Helmets_str_dex_int: 3 bases
-  Gloves_str_dex_int: 3 bases
-  Boots_str_dex_int: 3 bases
-  Tower_Shields (no ModsView): 59 bases
-  Targes (no ModsView): 47 bases
-  Crest_Shields (no ModsView): 45 bases
+Pools built from RePoE alone (modifiers from the spawn tags, essences from sibling classes, every weight a fallback):
+  Boots_str_dex_int: 3 bases, 172 modifiers (no poe2db page)
+  Crest_Shields: 45 bases, 132 modifiers (poe2db page has no modifier table)
+  Gloves_str_dex_int: 3 bases, 217 modifiers (no poe2db page)
+  Helmets_str_dex_int: 3 bases, 171 modifiers (no poe2db page)
+  Targes: 46 bases, 134 modifiers (poe2db page has no modifier table)
+  Tower_Shields: 59 bases, 128 modifiers (poe2db page has no modifier table)
+
+Bases left out (no modifier of RePoE or poe2db can roll on them):
+  none
+
+RePoE mods added to a poe2db list (poe2db misses them; weights are fallbacks):
+  Crossbows normal: +9
+  Traps normal: +94
+  Traps desecrated: +6
+  Traps corrupted: +9
+
+poe2db rows dropped (no base of the class can roll them):
+  Amulets: 9
+  Belts: 9
+  Body_Armours_dex: 9
+  Body_Armours_dex_int: 9
+  Body_Armours_int: 9
+  Body_Armours_str: 9
+  Body_Armours_str_dex: 9
+  Body_Armours_str_dex_int: 9
+  Body_Armours_str_int: 9
+  Boots_dex: 9
+  Boots_dex_int: 9
+  Boots_int: 9
+  Boots_str: 9
+  Boots_str_dex: 9
+  Boots_str_int: 9
+  Bows: 9
+  Bucklers: 9
+  Claws: 9
+  Crossbows: 9
+  Daggers: 9
+  Flails: 9
+  Foci: 9
+  Gloves_dex: 9
+  Gloves_dex_int: 9
+  Gloves_int: 9
+  Gloves_str: 9
+  Gloves_str_dex: 9
+  Gloves_str_int: 9
+  Helmets_dex: 9
+  Helmets_dex_int: 9
+  Helmets_int: 9
+  Helmets_str: 9
+  Helmets_str_dex: 9
+  Helmets_str_int: 9
+  Mana_Flasks: 5
+  One_Hand_Axes: 9
+  One_Hand_Maces: 9
+  One_Hand_Swords: 9
+  Quarterstaves: 9
+  Quivers: 9
+  Rings: 9
+  Sceptres: 9
+  Spears: 9
+  Talismans: 9
+  Traps: 9
+  Two_Hand_Axes: 9
+  Two_Hand_Maces: 9
+  Two_Hand_Swords: 9
 
 Pools where under half the weights are known (poe2db weight 1 = unknown):
   Body_Armours_str_dex_int: 0%
+  Boots_str_dex_int: 0%
   Charms: 0%
   Claws: 0%
+  Crest_Shields: 0%
   Daggers: 0%
   Diamond: 0%
   Emerald: 0%
   Flails: 0%
+  Gloves_str_dex_int: 0%
+  Helmets_str_dex_int: 0%
   Life_Flasks: 0%
   Mana_Flasks: 0%
   One_Hand_Axes: 0%
   One_Hand_Swords: 0%
   Ruby: 0%
   Sapphire: 0%
+  Targes: 0%
   Time-Lost_Diamond: 0%
   Time-Lost_Emerald: 0%
   Time-Lost_Ruby: 0%
   Time-Lost_Sapphire: 0%
+  Tower_Shields: 0%
   Traps: 0%
   Two_Hand_Axes: 0%
   Two_Hand_Swords: 0%
 
 Unmatched poe2db rows: 0 (see unmatched.txt)
+Ambiguous poe2db rows (several RePoE mods fit, the first id is kept): 0

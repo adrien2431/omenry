@@ -1,7 +1,7 @@
 // "Improve" mode: with the currency I have, what should I click next to make this item better for my goal?
 import type { ModDef } from './data-types.ts';
 import { Game } from './game.ts';
-import { apply, actionItems, describeAction, LEGACY_OMENS, type Action, type OmenId, type Strength, type Outcome } from './actions.ts';
+import { apply, actionItems, bonesFor, describeAction, LEGACY_OMENS, type Action, type OmenId, type Strength, type Outcome } from './actions.ts';
 import { type ItemState, type Bone, stateKey, openSlots, isFlaskPool } from './state.ts';
 import { score, type Goal } from './score.ts';
 import { priceOf, type PriceTable } from './prices.ts';
@@ -96,8 +96,7 @@ export function improveActions(game: Game, s: ItemState, allowLegacy = false): A
     }
     for (const e of ess(true)) push({ kind: 'essence', essence: e, omens: [] });
     if (!s.mods.some((m) => m.desecrated)) {
-      const bones: Bone[] = ['preserved', 'ancient', ...(s.ilvl <= 64 ? ['gnawed' as Bone] : []), ...(/^(Rings|Amulets|Belts)$/.test(s.pool) ? ['altered' as Bone] : [])];
-      for (const b of bones) {
+      for (const b of bonesFor(s)) {
         push({ kind: 'desecrate', bone: b, omens: [] });
         if (open.prefix > 0 && open.suffix > 0) {
           push({ kind: 'desecrate', bone: b, omens: ['sinistral-necromancy'] });

@@ -163,27 +163,38 @@ export interface StatIndex {
   /** type -> normalized template -> entries (several when the site lists duplicates). */
   byType: Map<string, Map<string, TradeStatEntry[]>>;
   byId: Map<string, TradeStatEntry>;
+  /** type -> plural-blind template (see looseTemplate) -> entries: last resort for "Has 2 Charm Slots" vs the site's
+   *  "Has # Charm Slot". */
+  loose?: Map<string, Map<string, TradeStatEntry[]>>;
+}
+
+/** A normalized template with plural "s" dropped from words of 4+ letters: the item says "Has 2 Charm Slots", the
+ *  trade site lists "Has # Charm Slot". */
+export function looseTemplate(tpl: string): string {
+  return tpl.replace(/\b([a-z]{3,})s\b/g, '$1');
 }
 
 export function buildStatIndex(stats: TradeData['stats']): StatIndex {
   const byType = new Map<string, Map<string, TradeStatEntry[]>>();
+  const loose = new Map<string, Map<string, TradeStatEntry[]>>();
   const byId = new Map<string, TradeStatEntry>();
+  const put = (into: Map<string, Map<string, TradeStatEntry[]>>, type: string, k: string, e: TradeStatEntry) => {
+    let m = into.get(type);
+    if (!m) into.set(type, (m = new Map()));
+    const list = m.get(k) ?? [];
+    if (!list.some((x) => x.id === e.id)) list.push(e);
+    m.set(k, list);
+  };
   for (const group of stats.result) {
     for (const e of group.entries) {
       const type = e.id.split('.')[0];
-      let m = byType.get(type);
-      if (!m) byType.set(type, (m = new Map()));
       // Multi-line stats: index the full text and the first line.
       const keys = new Set([normalizeTemplate(e.text), normalizeTemplate(e.text.split('\n')[0])]);
-      for (const k of keys) {
-        const list = m.get(k) ?? [];
-        if (!list.some((x) => x.id === e.id)) list.push(e);
-        m.set(k, list);
-      }
+      for (const k of keys) { put(byType, type, k, e); put(loose, type, looseTemplate(k), e); }
       byId.set(e.id, e);
     }
   }
-  return { byType, byId };
+  return { byType, byId, loose };
 }
 
 export interface StatMatch {
@@ -197,7 +208,8 @@ export interface StatMatch {
   local: boolean;
 }
 
-const WEAPON_CLASS = /(Mace|Sword|Axe|Bow|Crossbow|Wand|Sta(ff|ves)|Quarterstaff|Spear|Flail|Dagger|Claw|Sceptre|Talisman|Warstaff)/i;
+// 1.0 added Traps (the Shadow's weapons: physical damage, attack speed and crit are local, like any weapon).
+const WEAPON_CLASS = /(Mace|Sword|Axe|Bow|Crossbow|Wand|Sta(ff|ves)|Quarterstaff|Spear|Flail|Dagger|Claw|Sceptre|Talisman|Warstaff|Trap)/i;
 // 1.0 split shields into Tower Shields, Crest Shields and Targes (all still Shields).
 const ARMOUR_CLASS = /(Body Armour|Helmet|Glove|Boot|Shield|Targe|Buckler|Foc(us|i))/i;
 export function isWeapon(itemClass: string) { return WEAPON_CLASS.test(itemClass) && !/Quiver/i.test(itemClass); }
@@ -207,6 +219,14 @@ function hasLocalStats(itemClass: string) { return isWeapon(itemClass) || isArmo
 function preferLocal(itemClass: string, tpl: string) {
   if (isWeapon(itemClass)) return true;
   return isArmour(itemClass) && /(armour|evasion|energy shield|block)/.test(tpl);
+}
+
+/** Qualifier the site appends to a stat it lists per item kind: "#% increased Duration (Charm)", "(Flask)", "(Jewel)". */
+function classQualifier(itemClass: string): string | undefined {
+  if (/Charm/i.test(itemClass)) return 'charm';
+  if (/Flask/i.test(itemClass)) return 'flask';
+  if (/Jewel/i.test(itemClass)) return 'jewel';
+  return undefined;
 }
 
 const NEGATE: [RegExp, string][] = [[/\breduced\b/, 'increased'], [/\bincreased\b/, 'reduced'], [/\bless\b/, 'more'], [/\bmore\b/, 'less']];
@@ -221,6 +241,7 @@ export function matchStat(index: StatIndex, line: string, type: TradeStatKind, i
   const nums = lineNumbers(line);
   const value = /^adds # to #/.test(tpl) && nums.length >= 2 ? (nums[0] + nums[1]) / 2 : nums[0] ?? 1;
   const local = preferLocal(itemClass, tpl);
+  const quals = [classQualifier(itemClass), 'global'].filter(Boolean) as string[];
   const types: TradeStatKind[] = [type];
   if (type === 'fractured' || type === 'desecrated' || type === 'crafted') types.push('explicit');
   if (type === 'implicit') types.push('explicit');
@@ -232,6 +253,7 @@ export function matchStat(index: StatIndex, line: string, type: TradeStatKind, i
       const g = m.get(key);
       if (g?.length) return g;
       if (!local) { const l = m.get(`${key} (local)`); if (l?.length) return l; }
+      for (const q of quals) { const l = m.get(`${key} (${q})`); if (l?.length) return l; }
       return undefined;
     };
     let found = tryTpl(tpl);
@@ -241,6 +263,17 @@ export function matchStat(index: StatIndex, line: string, type: TradeStatKind, i
         if (!re.test(tpl)) continue;
         found = tryTpl(tpl.replace(re, rep));
         if (found) { negated = true; break; }
+      }
+    }
+    if (!found) {
+      // Plural-blind, and "an additional Arrow" read as "# additional Arrows" (value 1), "Loads 2 additional bolts" as
+      // "Loads an additional bolt" (the site's stat value is still the count).
+      const lm = index.loose?.get(t);
+      const keys = [tpl, tpl.replace(/\ban additional\b/g, '# additional'), tpl.replace(/^(.*)# additional\b/, '$1an additional')];
+      for (const key of new Set(keys.map(looseTemplate))) {
+        found = (local ? lm?.get(`${key} (local)`) : undefined) ?? lm?.get(key) ?? (!local ? lm?.get(`${key} (local)`) : undefined);
+        if (found?.length) break;
+        found = undefined;
       }
     }
     if (found) {
@@ -370,10 +403,12 @@ const CATEGORY_BY_CLASS: [RegExp, string, string][] = [
   [/^Bows?$/i, 'weapon.bow', 'Bow'], [/^Crossbows?$/i, 'weapon.crossbow', 'Crossbow'], [/^Wands?$/i, 'weapon.wand', 'Wand'],
   [/^Sceptres?$/i, 'weapon.sceptre', 'Sceptre'], [/^Spears?$/i, 'weapon.spear', 'Spear'], [/^Flails?$/i, 'weapon.flail', 'Flail'],
   [/^Daggers?$/i, 'weapon.dagger', 'Dagger'], [/^Claws?$/i, 'weapon.claw', 'Claw'], [/^Talismans?$/i, 'weapon.talisman', 'Talisman'],
-  [/^(Traps?|Trap ?Tools?)$/i, 'weapon.trap', 'Trap'],
+  [/^(Traps?|Trap ?Tools?)$/i, 'weapon.trap', 'Trap'], [/^Fishing Rods?$/i, 'weapon.rod', 'Fishing Rod'],
   [/^Jewels?$/i, 'jewel', 'Jewel'], [/^Charms?$/i, 'flask.charm', 'Charm'], [/^Life Flasks?$/i, 'flask.life', 'Life Flask'],
   [/^Mana Flasks?$/i, 'flask.mana', 'Mana Flask'], [/^Waystones?$/i, 'map.waystone', 'Waystone'], [/^Tablets?$/i, 'map.tablet', 'Tablet'],
-  [/^Skill Gems?$/i, 'gem.activegem', 'Skill Gem'], [/^Support Gems?$/i, 'gem.supportgem', 'Support Gem'],
+  [/^Skill Gems?$/i, 'gem.activegem', 'Skill Gem'], [/^Support Gems?$/i, 'gem.supportgem', 'Support Gem'], [/^Meta Gems?$/i, 'gem.metagem', 'Meta Gem'],
+  [/^Map Fragments?$/i, 'map.fragment', 'Map Fragment'], [/^(Expedition )?Logbooks?$/i, 'map.logbook', 'Logbook'], [/^Breachstones?$/i, 'map.breachstone', 'Breachstone'],
+  [/^Pinnacle Keys?$/i, 'map.bosskey', 'Pinnacle Key'], [/^Inscribed Ultimatum$/i, 'map.ultimatum', 'Ultimatum Key'], [/^(Small |Medium |Large )?Relics?$/i, 'sanctum.relic', 'Relic'],
 ];
 export function tradeCategory(itemClass: string): { id: string; label: string } | undefined {
   const c = CATEGORY_BY_CLASS.find(([re]) => re.test(itemClass.trim()));

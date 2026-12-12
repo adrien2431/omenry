@@ -1,9 +1,24 @@
-// Quality currency: which orb the item takes, how much one adds, and what topping up to 20% is worth for a goal.
+// Quality currency: which orb the item takes, how much one adds, and what topping up to its maximum is worth for a goal.
 import { Game } from './game.ts';
 import type { ItemState } from './state.ts';
 import { type Goal, score } from './score.ts';
 
+/** Quality currency (whetstones, scraps, etchers, catalysts) stops at 20%. */
 export const MAX_QUALITY = 20;
+/** 1.0: "The hard cap on item quality is now 50% (previously 40%)" (applies to the item's own quality). */
+export const HARD_QUALITY_CAP = 50;
+
+/** Highest quality currency can bring this item to: 20%, plus "+X% to Maximum Quality" (Essence of the Breach: +20%),
+ *  never above the 1.0 hard cap of 50%. */
+export function maxQuality(game: Game, s: ItemState): number {
+  let extra = s.fixed?.['local_maximum_quality_+'] ?? 0;
+  for (const m of s.mods) {
+    if (!game.data.mods[m.id]) continue;
+    const st = game.mod(m.id).stats.find((x) => x.id === 'local_maximum_quality_+');
+    if (st) extra += m.values?.[0] ?? st.max;
+  }
+  return Math.min(HARD_QUALITY_CAP, MAX_QUALITY + extra);
+}
 
 /** The quality currency of the item, if it has one (jewellery takes catalysts, which change the mod tags: not a tip). */
 export function qualityCurrency(game: Game, s: ItemState): string | undefined {
@@ -31,11 +46,12 @@ export interface QualityTip { currency: string; uses: number; gain: number; to: 
  *  (wands/staves/sceptres: quality only feeds their granted skill, which no goal scores). */
 export function qualityTip(game: Game, s: ItemState, goal: Goal): QualityTip | undefined {
   const q = s.quality ?? 0;
-  if (q >= MAX_QUALITY || s.corrupted || s.sanctified) return undefined;
+  const top = maxQuality(game, s);
+  if (q >= top || s.corrupted || s.sanctified) return undefined;
   const currency = qualityCurrency(game, s);
   if (!currency) return undefined;
   const now = score(game, s, goal);
-  const gain = score(game, { ...s, quality: MAX_QUALITY }, goal) - now;
+  const gain = score(game, { ...s, quality: top }, goal) - now;
   if (!(gain > Math.max(0.01, Math.abs(now) * 0.002))) return undefined;
-  return { currency, uses: Math.ceil((MAX_QUALITY - q) / qualityPerUse(s.ilvl) - 1e-9), gain, to: MAX_QUALITY };
+  return { currency, uses: Math.ceil((top - q) / qualityPerUse(s.ilvl) - 1e-9), gain, to: top };
 }

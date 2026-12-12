@@ -17,7 +17,7 @@ for (const n of ["Blacksmith's Whetstone", "Armourer's Scrap", "Arcanist's Etche
 const idx = await fetch('https://poe.ninja/poe2/api/data/index-state', { headers: { 'User-Agent': UA } }).then((r) => r.json()) as any;
 const league = (idx.economyLeagues ?? []).find((l: any) => !l.hardcore)?.name;
 const images = new Map<string, string>();
-for (const type of [...NINJA_TYPES, 'Omens', 'Ritual']) {
+for (const type of NINJA_TYPES) { // omens are in "Ritual"; poe.ninja answers an empty list for unknown types like "Omens"
   const url = `https://poe.ninja/poe2/api/economy/exchange/current/overview?league=${encodeURIComponent(league)}&type=${type}`;
   const j = await fetch(url, { headers: { 'User-Agent': UA } }).then((r) => (r.ok ? r.json() : null)).catch(() => null) as any;
   for (const it of j?.items ?? []) if (it.name && it.image) images.set(it.name, it.image);

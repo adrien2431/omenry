@@ -1,6 +1,6 @@
 // The currencies a player may tick as "I use this for crafting", grouped for the picker.
 import type { Game } from './game.ts';
-import { CURRENCY_NAMES, LEGACY_OMENS, OMEN_NAMES, type OmenId } from './actions.ts';
+import { BONE_QUALITIES, CURRENCY_NAMES, LEGACY_OMENS, OMEN_NAMES, type OmenId } from './actions.ts';
 
 export interface CurrencyGroup { id: string; label: string; items: string[] }
 
@@ -17,9 +17,10 @@ export function currencyCatalog(game: Game, legacyOmens = false): CurrencyGroup[
   const names = [...ess.keys()];
   const alloys = names.filter((n) => /Alloy$/.test(n)).sort();
   const essences = names.filter((n) => !/Alloy$/.test(n));
+  // 1.0 (poe2db): Gnawed, Preserved and Ancient Jawbone / Rib / Collarbone, Altered Collarbone, and only a Preserved Cranium.
   const bones: string[] = [];
-  for (const q of ['Gnawed', 'Preserved', 'Ancient']) for (const c of ['Jawbone', 'Rib', 'Collarbone', 'Cranium']) bones.push(`${q} ${c}`);
-  bones.push('Altered Collarbone');
+  for (const q of ['gnawed', 'preserved', 'ancient', 'altered'] as const)
+    for (const [c, qs] of Object.entries(BONE_QUALITIES)) if (qs.includes(q)) bones.push(`${q[0].toUpperCase()}${q.slice(1)} ${c}`);
   return [
     { id: 'orbs', label: 'Orbs', items: [CURRENCY_NAMES.transmute[0], CURRENCY_NAMES.augment[0], CURRENCY_NAMES.regal[0], 'Orb of Alchemy', CURRENCY_NAMES.exalt[0], CURRENCY_NAMES.chaos[0], 'Orb of Annulment', 'Fracturing Orb'] },
     { id: 'greater', label: 'Greater orbs', items: Object.values(CURRENCY_NAMES).map((x) => x[1]) },

@@ -130,7 +130,12 @@ export function parseItemText(text: string): ParsedItem {
       continue;
     }
     if (plain && afterIlvl && !item.plainMods.length && isPlainExplicitSection(sec)) {
-      for (const l of sec) item.plainMods.push(plainMod(l, 'explicit'));
+      for (const l of sec) {
+        const m = plainMod(l, 'explicit');
+        // An unrevealed desecrated mod reads "Desecrated Prefix" / "Desecrated Suffix" in a plain copy too.
+        if (/^Desecrated (Prefix|Suffix)$/.test(l)) { m.unrevealed = true; m.desecrated = true; }
+        item.plainMods.push(m);
+      }
     }
   }
   if ([...item.mods, ...item.plainMods].some((m) => m.fractured)) item.fractured = true;
@@ -175,6 +180,7 @@ function parseModSection(sec: string[], item: ParsedItem) {
     if (!cur) continue;
     if (/^Desecrated (Prefix|Suffix)$/.test(l)) { cur.unrevealed = true; cur.desecrated = true; continue; }
     if (/^\(.*\)$/.test(l)) continue; // reminder text
+    if (/^Cannot be Fractured\.?$/i.test(l)) continue; // 1.0: desecrated mods say so (not a stat line)
     addLine(cur, l);
   }
   flush();
@@ -197,8 +203,8 @@ function plainMod(l: string, kind: ModKind): ParsedMod {
 
 function addLine(m: ParsedMod, l: string) {
   let line = stripMarkup(l).replace(/\s+—\s+Unscalable Value$/, '');
-  const ann = /\s+\((desecrated|fractured|crafted|implicit|enchant|rune|added rune)\)$/.exec(line);
-  if (ann) {
+  // Trailing tags, possibly stacked: 1.0 shows mods both crafted and fractured (Essence of the Breach) with both.
+  for (let ann; (ann = /\s+\((desecrated|fractured|crafted|implicit|enchant|rune|added rune)\)$/.exec(line)); ) {
     if (ann[1] === 'desecrated') m.desecrated = true;
     if (ann[1] === 'fractured') m.fractured = true;
     if (ann[1] === 'crafted') m.crafted = true;

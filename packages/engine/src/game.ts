@@ -104,14 +104,16 @@ export class Game {
         cands = t.length ? t : named;
       } else cands = byText(cands);
     } else cands = byText(cands);
-    if (cands.length > 1 && tier) {
-      const t = cands.filter((m) => this.tier(poolKey, m.id)?.tier === tier);
-      if (t.length) cands = t;
-    }
+    // The copied ranges first: the game's tier number can count a different ladder than the data's (1.0 traps roll
+    // the bow attack speed ladder), an exact range cannot.
     if (cands.length > 1 && ranges?.length) {
       const want = ranges.flat().join(',');
       const r = cands.filter((m) => m.stats.flatMap((s) => [Math.min(s.min, s.max), Math.max(s.min, s.max)]).join(',') === want);
       if (r.length) cands = r;
+    }
+    if (cands.length > 1 && tier) {
+      const t = cands.filter((m) => this.tier(poolKey, m.id)?.tier === tier);
+      if (t.length) cands = t;
     }
     return cands[0]?.id;
   }
@@ -135,7 +137,8 @@ export function textScales(m: ModDef): number[] {
     const big = Math.max(Math.abs(st.min), Math.abs(st.max));
     if (shown.length !== m.stats.length || !shown[i] || !big) return 1;
     const k = big / shown[i];
-    return Math.abs(k - 1) < 0.02 ? 1 : k;
+    // The shown range is rounded ("0.62 charges per second" for 37 per minute): snap to the real unit when close.
+    return [1, 10, 60, 100, 1000].find((u) => Math.abs(k / u - 1) < 0.03) ?? k;
   });
   scaleCache.set(m, r);
   return r;

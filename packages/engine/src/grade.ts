@@ -2,10 +2,10 @@
 // fits the item class, and rates what crafting could still add (open slots, item level, base, corruption).
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
-import { type ItemState, type ItemMod, caps, count, VEILED, isFlaskPool, isArmourClass } from './state.ts';
-import { GOALS, type Goal, score, defaultGoal } from './score.ts';
+import { type ItemState, type ItemMod, caps, count, VEILED, isFlaskPool, isArmourClass, isJewelPool } from './state.ts';
+import { GOALS, type Goal, score, defaultGoal, specialBase } from './score.ts';
 import { spawnable } from './pool.ts';
-import { MAX_QUALITY, qualityCurrency } from './quality.ts';
+import { maxQuality, qualityCurrency } from './quality.ts';
 
 export interface Grade {
   tier: 'S' | 'A' | 'B' | 'C';
@@ -52,26 +52,41 @@ export function gradeGoals(game: Game, s: ItemState, goals: Goal[] = GOALS): Goa
   const want = new Set<string>();
   if (b?.props?.physMax) want.add('attack-dps');
   else if (isFlaskPool(s.pool)) want.add(s.pool === 'Charms' ? 'charm' : 'flask');
-  else if (/Wand|Staff|Focus/.test(cls)) want.add('spell');
-  else if (/Sceptre/.test(cls)) want.add('minion');
+  else if (/Wand|Staff|Focus/.test(cls)) {
+    want.add('spell');
+    // A focus is also an energy shield piece with resistances (1.0 foci roll ES, ES%, all four resistances).
+    if (/Focus/.test(cls)) want.add('defences');
+  } else if (/Sceptre/.test(cls)) want.add('minion');
   else {
     const stats = new Set(game.pool(s.pool).normal.flatMap((e) => game.mod(e.mod).stats.map((x) => x.id)));
-    // Attack goal where the pool rolls real attack damage (added damage, attack speed): quivers, jewellery, gloves.
-    // Not for accuracy alone, which would make a T1 accuracy helmet a perfect "attack" helmet.
-    const attack = [...stats].some((k) => /^attack_(minimum|maximum)_added_|^attack_speed_\+%$/.test(k));
+    const jewel = isJewelPool(s.pool);
+    // Attack goal where the pool rolls real attack damage (added damage, attack speed, attack skill levels: 1.0 amulets
+    // roll +3 melee, projectile or trap skills; jewels "% increased Attack / Melee / Projectile Damage"): quivers,
+    // jewellery, gloves, jewels. Not for accuracy alone, which would make a T1 accuracy helmet a perfect "attack" helmet.
+    const attack = [...stats].some((k) => /^attack_(minimum|maximum)_added_|^attack_speed_\+%$|^(melee|projectile|trap)_skill_gem_level_\+$/.test(k)
+      || (jewel && /^(attack|melee|projectile)_damage_\+%$/.test(k)));
     if (isArmourClass(cls)) {
       want.add('defences'); want.add('life-res');
       if (attack && /Gloves/.test(cls)) want.add('attack');
     } else {
       want.add('life-res');
       if (attack) want.add('attack');
-      // Jewellery: the spell goal when the pool rolls mods it values (+spell levels on amulets...).
+      // Jewellery and jewels: the spell goal when the pool rolls mods it values (+spell levels on amulets...).
       const g = goals.find((x) => x.id === 'spell');
       if (g && Object.keys(g.weights).some((k) => stats.has(k))) want.add('spell');
+      // Minions: amulets (+3 minion skills, Spirit) and jewels (minion damage, speed). Helmets roll +2 minion skills too,
+      // but nothing else for minions: a lone mod would make any such helmet "perfect".
+      if (stats.has('minion_skill_gem_level_+') || stats.has('minion_damage_+%')) want.add('minion');
+      // Jewels: global % Armour / Evasion / Energy Shield.
+      if (jewel && [...stats].some((k) => /^(physical_damage_reduction_rating|evasion_rating|maximum_energy_shield)_\+%$/.test(k))) want.add('defences');
     }
   }
   const std = new Set(GOALS.map((g) => g.id));
-  const out = goals.filter((g) => want.has(g.id) || (!std.has(g.id) && customGoalFits(game, s, g)));
+  // A side goal whose best item is a single mod is no goal for this class: a belt is no spell belt because it rolls
+  // mana, nor a Sapphire a life jewel because it rolls 3% recoup (either would grade S on that one mod).
+  const def = defaultGoal(game, s).id, multi = !isFlaskPool(s.pool);
+  const out = goals.filter((g) => (want.has(g.id) && (g.id === def || !multi || idealItem(game, s, g).mods.length >= 2))
+    || (!std.has(g.id) && customGoalFits(game, s, g)));
   return out.length ? out : goals.slice(0, 1);
 }
 
@@ -94,7 +109,7 @@ function tops(game: Game, s: ItemState, ilvl: number): ModDef[] {
 
 /** Ideal rare of this item's base for a goal at an item level (default 82), quality as in gradeItem. */
 export function idealItem(game: Game, s: ItemState, goal: Goal, ilvl = Math.max(MAX_ILVL, s.ilvl)): { score: number; mods: ItemMod[] } {
-  const q = qualityCurrency(game, s) ? Math.max(MAX_QUALITY, s.quality ?? 0) : undefined;
+  const q = qualityCurrency(game, s) ? Math.max(maxQuality(game, s), s.quality ?? 0) : undefined;
   return ideal(game, s, goal, ilvl, q);
 }
 
@@ -114,7 +129,9 @@ function ideal(game: Game, s: ItemState, goal: Goal, ilvl: number, quality: numb
   let cands = tops(game, s, ilvl).filter((m) => score(game, { ...st, mods: [asMod(m)] }, goal) > cur + 1e-9);
   const families = new Set<string>();
   for (;;) {
-    let best: ModDef | undefined, bestGain = 1e-9;
+    // Filler that adds under 2% (a 5% crit maul's crit suffix, "Light Radius / Mana Regeneration" on a spell ring) is
+    // not what makes the item ideal, and would lower the "average mod" the grade measures rolls against.
+    let best: ModDef | undefined, bestGain = Math.max(1e-9, Math.abs(cur) * 0.02);
     for (const m of cands) {
       if (count(st, m.side as Side) >= cap[m.side as Side] || m.families.some((f) => families.has(f))) continue;
       const g = score(game, { ...st, mods: [...st.mods, asMod(m)] }, goal) - cur;
@@ -142,7 +159,7 @@ function baseFactor(game: Game, s: ItemState): number | undefined {
   const c = cacheOf(game).bestBase, key = `${b.pool}|${b.itemClass}`;
   let best = c.get(key);
   if (best === undefined) {
-    best = Math.max(...game.data.bases.filter((x) => x.pool === b.pool && x.itemClass === b.itemClass && !x.tags.some((t) => t === 'runeforged' || t === 'not_for_sale')).map((x) => val(x.props)));
+    best = Math.max(...game.data.bases.filter((x) => x.pool === b.pool && x.itemClass === b.itemClass && !specialBase(x)).map((x) => val(x.props)));
     c.set(key, best);
   }
   return best > 0 ? Math.min(1, mine / best) : 1;
@@ -163,7 +180,7 @@ export function gradeItem(game: Game, s: ItemState, goals?: Goal[]): Grade {
   const dead = !!(s.corrupted || s.sanctified || s.unique); // sanctified items cannot be modified either
   // Quality is cheap and certain: compare at 20% (both sides) unless the item can no longer take it.
   const qc = !!qualityCurrency(game, s);
-  const idealQ = qc ? Math.max(MAX_QUALITY, s.quality ?? 0) : undefined;
+  const idealQ = qc ? Math.max(maxQuality(game, s), s.quality ?? 0) : undefined;
   const item: ItemState = qc && !dead ? { ...s, quality: idealQ } : s;
   const top = Math.max(MAX_ILVL, s.ilvl);
   // Against the ideal at `top`, the item is scored at `top` too: flat added attack damage is worth more at a low item

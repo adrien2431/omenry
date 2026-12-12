@@ -23,8 +23,9 @@ export const REPOE_FILES = [
   'stat_translations/stat_descriptions.min.json',
 ];
 
-/** Page names poe2db may use for the 1.0 shield classes. Fetched when they exist; build.ts prefers them when present. */
-export const OPTIONAL_PAGES = new Set(['Tower_Shields', 'Crest_Shields', 'Targes']);
+/** Pages poe2db does not have (yet): fetched when they exist, skipped quietly on a 404. build.ts builds these pools from
+ *  RePoE alone while the page is missing (str/dex/int helmets, gloves and boots: 9 bases in 1.0). */
+export const OPTIONAL_PAGES = new Set(['Helmets_str_dex_int', 'Gloves_str_dex_int', 'Boots_str_dex_int']);
 
 // Every poe2db page that carries a "ModsView" (class pool with weights).
 export const POE2DB_PAGES = [
@@ -33,8 +34,9 @@ export const POE2DB_PAGES = [
   'Helmets_str', 'Helmets_dex', 'Helmets_int', 'Helmets_str_dex', 'Helmets_str_int', 'Helmets_dex_int',
   'Gloves_str', 'Gloves_dex', 'Gloves_int', 'Gloves_str_dex', 'Gloves_str_int', 'Gloves_dex_int',
   'Boots_str', 'Boots_dex', 'Boots_int', 'Boots_str_dex', 'Boots_str_int', 'Boots_dex_int',
-  'Shields_str', 'Shields_str_dex', 'Shields_str_int', 'Bucklers', 'Foci', 'Quivers',
-  // 1.0 split shields into three item classes; poe2db may give them their own pages (a missing page is skipped).
+  // 1.0 split shields into Tower Shields, Crest Shields and Targes (the Shields_str* pages are gone). On 12 Dec 2026 the
+  // three pages list the bases but have no modifier table: build.ts then builds their pools from RePoE.
+  'Tower_Shields', 'Crest_Shields', 'Targes', 'Bucklers', 'Foci', 'Quivers',
   ...OPTIONAL_PAGES,
   'Wands', 'Sceptres', 'Staves', 'Bows', 'Crossbows', 'Quarterstaves', 'Spears', 'Talismans', 'Traps',
   'One_Hand_Maces', 'Two_Hand_Maces', 'One_Hand_Axes', 'Two_Hand_Axes', 'One_Hand_Swords', 'Two_Hand_Swords',

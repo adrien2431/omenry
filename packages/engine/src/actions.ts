@@ -1,4 +1,4 @@
-// Crafting actions and their exact outcome distributions (PoE2 0.5.x rules, see research/01).
+// Crafting actions and their exact outcome distributions (PoE2 1.0 rules, see research/01 and docs/1.0-update.md).
 import type { Side, ModDef } from './data-types.ts';
 import { Game } from './game.ts';
 import { eligible, spawnable, totalWeight, type PoolOptions } from './pool.ts';
@@ -42,7 +42,14 @@ export type Action =
   | { kind: 'essence'; essence: string; omens: OmenId[] }
   | { kind: 'desecrate'; bone: Bone; omens: OmenId[] }
   | { kind: 'reveal'; omens: OmenId[] }
-  | { kind: 'fracture'; omens: OmenId[] };
+  | { kind: 'fracture'; omens: OmenId[] }
+  | { kind: 'flux'; element: FluxElement; omens: OmenId[] };
+
+/** Elemental Fluxes. Void Flux (to Chaos Resistance) is not modelled: chaos resistance tiers do not line up with the
+ *  elemental ones, and "equivalent" is not defined for it. */
+export type FluxElement = 'fire' | 'cold' | 'lightning';
+export const FLUX_NAMES: Record<FluxElement, string> = { fire: 'Blazing Flux', cold: 'Chilling Flux', lightning: 'Crackling Flux' };
+const RES_TYPE: Record<FluxElement, string> = { fire: 'FireResistance', cold: 'ColdResistance', lightning: 'LightningResistance' };
 
 export const FLOORS: Record<string, Record<Strength, number>> = {
   transmute: { normal: 0, greater: 44, perfect: 70 },
@@ -59,13 +66,24 @@ export const CURRENCY_NAMES: Record<string, [string, string, string]> = {
   exalt: ['Exalted Orb', 'Greater Exalted Orb', 'Perfect Exalted Orb'],
   chaos: ['Chaos Orb', 'Greater Chaos Orb', 'Perfect Chaos Orb'],
 };
-const BONE_CLASS = (pool: string): string | null => {
+/** Bones that exist per class. 1.0 (poe2db Stackable_Currency): Cranium only comes as Preserved Cranium; Gnawed and
+ *  Ancient exist for Jawbone, Rib and Collarbone; Altered only for Collarbone. */
+export const BONE_QUALITIES: Record<string, Bone[]> = {
+  Jawbone: ['gnawed', 'preserved', 'ancient'], Rib: ['gnawed', 'preserved', 'ancient'],
+  Collarbone: ['gnawed', 'preserved', 'ancient', 'altered'], Cranium: ['preserved'],
+};
+export const BONE_CLASS = (pool: string): string | null => {
   if (/^(Rings|Amulets|Belts)$/.test(pool)) return 'Collarbone';
   if (isJewelPool(pool)) return 'Cranium';
   if (isArmourPool(pool)) return 'Rib';
   if (/^(Charms|Life_Flasks|Mana_Flasks)$/.test(pool)) return null;
   return 'Jawbone';
 };
+/** The bones an item can be desecrated with: those that exist for its class, Gnawed only up to item level 64. */
+export function bonesFor(s: Pick<ItemState, 'pool' | 'ilvl'>): Bone[] {
+  const cls = BONE_CLASS(s.pool);
+  return cls ? BONE_QUALITIES[cls].filter((b) => b !== 'gnawed' || s.ilvl <= 64) : [];
+}
 
 /** Items consumed by an action (names as traded), for pricing. */
 export function actionItems(a: Action, s: ItemState): string[] {
@@ -78,6 +96,7 @@ export function actionItems(a: Action, s: ItemState): string[] {
     case 'annul': out.push('Orb of Annulment'); break;
     case 'essence': out.push(a.essence); break;
     case 'fracture': out.push('Fracturing Orb'); break;
+    case 'flux': out.push(FLUX_NAMES[a.element]); break;
     case 'desecrate': {
       const cls = BONE_CLASS(s.pool);
       out.push(a.bone === 'altered' ? 'Altered Collarbone' : `${cap(a.bone)} ${cls ?? 'Jawbone'}`); break;
@@ -97,6 +116,7 @@ export function describeAction(a: Action, s?: ItemState): string {
     case 'annul': return `Orb of Annulment${om}`;
     case 'essence': return `${a.essence}${om}`;
     case 'fracture': return 'Fracturing Orb';
+    case 'flux': return FLUX_NAMES[a.element];
     case 'desecrate': return `${s ? actionItems(a, s)[0] : `${a.bone} bone`}${om}`;
     case 'reveal': return `Reveal at the Well of Souls${om}`;
   }
@@ -212,7 +232,9 @@ export function apply(game: Game, s: ItemState, a: Action, opt: ApplyOptions = {
         catalystTags: a.omens.includes('catalysing-exaltation') ? s.catalyst : undefined,
         catalystQuality: s.quality,
       };
-      let outs = addOne(game, s, po, 1, opt.group);
+      // "Exalted Orb will consume all Catalyst Quality" (Omen of Catalysing Exaltation): the item keeps no quality.
+      const from = a.omens.includes('catalysing-exaltation') ? { ...clone(s), quality: undefined, catalyst: undefined } : s;
+      let outs = addOne(game, from, po, 1, opt.group);
       if (two) outs = outs.flatMap((o) => addOne(game, o.state, { ...po, catalystTags: undefined }, o.p, opt.group));
       return outs.length ? { legal: true, outcomes: merge(outs) } : illegal('No modifier can roll.');
     }
@@ -266,7 +288,44 @@ export function apply(game: Game, s: ItemState, a: Action, opt: ApplyOptions = {
       if (s.rarity === 'rare') return illegal('Needs a Normal or Magic item.');
       return sampleAlchemy(game, s, a, opt);
     }
+    case 'flux': return applyFlux(game, s, a);
   }
+}
+
+/** 1.0: "Chilling, Blazing, Crackling and Void Fluxes now transform a single random modifier to their corresponding
+ *  type, and can no longer create multiple modifiers of the same type." poe2db: Blazing Flux "Transforms a random Cold
+ *  or Lightning Resistance modifier on an item to an equivalent Fire Resistance modifier". Fractured modifiers are not
+ *  transformed (0.5.1 hotfix 8). The equivalent modifier is the one with the same value range (elemental resistance
+ *  ladders share their ranges tier for tier); failing that, the same rank in the ladder. */
+function applyFlux(game: Game, s: ItemState, a: Extract<Action, { kind: 'flux' }>): ApplyResult {
+  if (s.rarity === 'normal') return illegal('Needs a Magic or Rare item.');
+  const target = RES_TYPE[a.element];
+  const present = s.mods.filter((m) => m.id !== VEILED).map((m) => game.mod(m.id));
+  if (present.some((m) => m.type === target)) return illegal(`The item already has a ${cap(a.element)} Resistance modifier.`);
+  const sources = Object.values(RES_TYPE).filter((t) => t !== target);
+  const idx = s.mods.map((m, i) => (!m.fractured && m.id !== VEILED && sources.includes(game.mod(m.id).type) ? i : -1)).filter((i) => i >= 0);
+  if (!idx.length) return illegal('No resistance modifier this Flux can transform.');
+  const outs: Outcome[] = [];
+  for (const i of idx) {
+    const to = fluxTarget(game, s.pool, game.mod(s.mods[i].id), target);
+    if (!to) return illegal('No equivalent modifier in the game data.');
+    const n = clone(s);
+    n.mods[i] = { ...n.mods[i], id: to.id, side: to.side as Side };
+    delete n.mods[i].values; // the new modifier's roll is not known
+    outs.push({ state: n, p: 1 / idx.length });
+  }
+  return { legal: true, outcomes: merge(outs) };
+}
+
+function fluxTarget(game: Game, pool: string, from: ModDef, type: string): ModDef | undefined {
+  const inPool = game.pool(pool).normal.map((e) => game.mod(e.mod)).filter((m) => m.type === type).sort((x, y) => x.level - y.level);
+  const all = [...inPool, ...Object.values(game.data.mods).filter((m) => m.type === type && m.domain === from.domain && !inPool.includes(m))];
+  const r = from.stats[0];
+  const same = all.find((m) => m.stats.length === 1 && m.stats[0].min === r.min && m.stats[0].max === r.max);
+  if (same) return same;
+  const ladder = game.ladder(pool, Game.ladderKey(from)).sort((x, y) => x.level - y.level);
+  const rank = ladder.findIndex((m) => m.id === from.id);
+  return rank >= 0 && inPool.length ? inPool[Math.min(rank, inPool.length - 1)] : undefined;
 }
 
 function applyEssence(game: Game, s: ItemState, a: Extract<Action, { kind: 'essence' }>): ApplyResult {
@@ -330,9 +389,10 @@ const essenceMark = (essence: string): Partial<ItemMod> => (FRACTURED_ESSENCES.h
 function applyDesecrate(game: Game, s: ItemState, a: Extract<Action, { kind: 'desecrate' }>): ApplyResult {
   if (s.rarity !== 'rare') return illegal('Needs a Rare item.');
   if (s.mods.some((m) => m.desecrated || m.unrevealed)) return illegal('Items with a desecrated modifier cannot be desecrated again.');
-  if (!BONE_CLASS(s.pool)) return illegal('This item class cannot be desecrated.');
+  const boneClass = BONE_CLASS(s.pool);
+  if (!boneClass) return illegal('This item class cannot be desecrated.');
+  if (!BONE_QUALITIES[boneClass].includes(a.bone)) return illegal(`There is no ${cap(a.bone)} ${boneClass}.`);
   if (a.bone === 'gnawed' && s.ilvl > 64) return illegal('Gnawed bones: maximum item level 64.');
-  if (a.bone === 'altered' && BONE_CLASS(s.pool) !== 'Collarbone') return illegal('Altered Collarbone: amulets, rings and belts only.');
   const lich = a.omens.includes('sovereign') ? 'ulaman' : a.omens.includes('liege') ? 'amanamu' : a.omens.includes('blackblooded') ? 'kurgal' : undefined;
   if (lich && (isJewelPool(s.pool) || isArmourPool(s.pool)))
     return illegal('Lich omens only work on weapons and jewellery.');
@@ -357,6 +417,15 @@ function applyDesecrate(game: Game, s: ItemState, a: Extract<Action, { kind: 'de
     outs.push({ state: n, p: 1 / idx.length });
   }
   return { legal: true, outcomes: merge(outs) };
+}
+
+/** The Abyssal lich a desecrated modifier belongs to. RePoE 1.0 lacks the lich tag on the desecrated modifiers added in
+ *  1.0 (daggers, traps, swords: e.g. AbyssModTrapUlamanSuffixTrapLimit has no ulaman_mod tag), so the mod id names it. */
+export function lichOf(m: ModDef): ModDef['lich'] {
+  if (m.lich) return m.lich;
+  if (m.domain !== 'desecrated') return undefined;
+  const x = /^AbyssMod\w*?(Ulaman|Amanamu|Kurgal)/.exec(m.id);
+  return x ? (x[1].toLowerCase() as ModDef['lich']) : undefined;
 }
 
 /** CoE model of the Well of Souls offer: 1/2/3 desecrated options with 80/15/5%, the rest from the normal pool. */
@@ -409,7 +478,7 @@ type RC = NonNullable<ReturnType<typeof revealCandidates>>;
 /** All offers, grouped: each step draws a group with its total weight among modifiers whose family is still free. */
 export function enumerateOffers(rc: RC, group: (m: ModDef) => string): { picks: ModDef[]; p: number }[] {
   const des = rc.exclusive.map((m) => ({ mod: m, w: 1, g: group(m) }));
-  const lich = rc.veil?.lich ? des.filter((x) => x.mod.lich === rc.veil!.lich) : [];
+  const lich = rc.veil?.lich ? des.filter((x) => lichOf(x.mod) === rc.veil!.lich) : [];
   const norm = rc.normal.map((c) => ({ mod: c.mod, w: c.w, g: group(c.mod) }));
   const out: { picks: ModDef[]; p: number }[] = [];
   const counts = des.length ? DESECRATED_COUNT.map((p, i) => [i + 1, p] as const) : [[0, 1] as const];
@@ -449,7 +518,7 @@ function sampleOffer(rc: NonNullable<ReturnType<typeof revealCandidates>>, rng: 
   if (!rc.exclusive.length) nDes = 0;
   const lich = rc.veil?.lich;
   if (lich) {
-    const l = rc.exclusive.filter((m) => m.lich === lich);
+    const l = rc.exclusive.filter((m) => lichOf(m) === lich);
     if (l.length) { take(l[Math.floor(rng() * l.length)]); nDes = Math.max(0, nDes - 1); }
   }
   for (let i = 0; i < nDes; i++) {

@@ -1,7 +1,7 @@
 // Item scoring for "improve" mode: how good is this item for what I want (weapon DPS, life & resistances...).
-import type { ModDef } from './data-types.ts';
+import type { ModDef, BaseDef } from './data-types.ts';
 import { Game, textScales } from './game.ts';
-import { type ItemState, type ItemMod, VEILED, isFlaskPool, isArmourClass } from './state.ts';
+import { type ItemState, type ItemMod, VEILED, isFlaskPool, isArmourClass, isJewelPool } from './state.ts';
 
 export interface Goal {
   id: string;
@@ -11,7 +11,8 @@ export interface Goal {
   unit: string;
   /** stat id -> score per point (average roll). For 'dps', extras are expressed in "% more damage". */
   weights: Record<string, number>;
-  /** dps: count crit in the DPS figure. */
+  /** dps: count crit mods in the score, as "% more damage" over the base's own crit (an item without crit mods scores
+   *  its tooltip DPS). */
   crit?: boolean;
   /** weights: score flat damage added to attacks (rings, quivers, gloves) as "% more damage" against a typical attack
    *  hit at the item's level, times this. */
@@ -24,6 +25,13 @@ export interface Goal {
 const RES = { base_fire_damage_resistance_: 1.2, base_cold_damage_resistance_: 1.2, base_lightning_damage_resistance_: 1.2 };
 const res = Object.fromEntries(Object.entries(RES).map(([k, v]) => [`${k}%`, v]));
 
+/** Jewels (1.0 data): damage, speed and defence stats of Rubies, Emeralds, Sapphires and Diamonds, which roll nowhere
+ *  else. Each goal takes its own share below, so a jewel is graded on what it rolled. */
+const PEN = { 'base_reduce_enemy_fire_resistance_%': 0.7, 'base_reduce_enemy_cold_resistance_%': 0.7, 'base_reduce_enemy_lightning_resistance_%': 0.7 };
+/** Time-Lost jewels: "(16-24)% increased Effect of Notable Passive Skills in Radius" scales whatever the notables in
+ *  its radius give, so every build goal values it. ~3.6 points at 24%: about one top Time-Lost damage roll. */
+const NOTABLE = { 'local_jewel_notable_passive_in_radius_effect_+%': 0.15 };
+
 const CHARGES = {
   'local_max_charges_+%': 0.3, 'local_charges_added_+%': 0.5, 'local_charges_used_+%': -1, 'local_flask_gain_X_charges_every_minute': 2.5,
   'local_%_chance_to_gain_flask_charge_on_kill': 0.6,
@@ -31,8 +39,8 @@ const CHARGES = {
 
 export const GOALS: Goal[] = [
   {
-    id: 'attack-dps', label: 'Weapon DPS', kind: 'dps', unit: 'DPS', crit: false,
-    description: 'Physical + elemental damage per second shown on the weapon, plus skill levels and attack bonuses.',
+    id: 'attack-dps', label: 'Weapon DPS', kind: 'dps', unit: 'DPS', crit: true,
+    description: 'Physical + elemental damage per second shown on the weapon, plus crit, skill levels and attack bonuses.',
     weights: {
       // "% more damage" equivalents for non-local damage mods on a weapon
       'melee_skill_gem_level_+': 10, 'projectile_skill_gem_level_+': 10, 'elemental_damage_with_attack_skills_+%': 0.5,
@@ -46,7 +54,9 @@ export const GOALS: Goal[] = [
     id: 'spell', label: 'Spell damage', kind: 'weights', unit: '% dmg',
     description: 'Spell damage, spell levels, cast speed and crit, in "% more damage" equivalents.',
     weights: {
-      'spell_damage_+%': 1, 'fire_damage_+%': 0.6, 'cold_damage_+%': 0.6, 'lightning_damage_+%': 0.6, 'chaos_damage_+%': 0.5, 'spell_physical_damage_+%': 0.4,
+      // 1.0 has no "increased Spell Physical Damage" mod any more (0.5 wands, staves, foci): its weight was dead.
+      'spell_damage_+%': 1, 'fire_damage_+%': 0.6, 'cold_damage_+%': 0.6, 'lightning_damage_+%': 0.6, 'chaos_damage_+%': 0.5,
+      'elemental_damage_+%': 0.6, ...PEN, ...NOTABLE, // jewels
       // 1.0 wand / staff / focus prefixes: "% more Spell Damage", not diluted by other increases.
       'wand_mod_all_spell_damage_+%_final': 1.5, 'staff_mod_all_spell_damage_+%_final': 1.5, 'foci_mod_all_spell_damage_+%_final': 1.5,
       'spell_skill_gem_level_+': 15, 'fire_spell_skill_gem_level_+': 9, 'cold_spell_skill_gem_level_+': 9, 'lightning_spell_skill_gem_level_+': 9,
@@ -54,6 +64,8 @@ export const GOALS: Goal[] = [
       'spell_critical_strike_chance_+%': 0.25, 'base_spell_critical_strike_multiplier_+': 0.4,
       'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
       'base_maximum_mana': 0.03, 'mana_regeneration_rate_+%': 0.05,
+      // 1.0 wand / staff suffix: like the bow's "chance to fire an additional arrow", for projectile spells.
+      'spell_skills_fire_2_additional_projectiles_final_chance_%': 0.5,
     },
   },
   {
@@ -63,6 +75,12 @@ export const GOALS: Goal[] = [
       'minion_skill_gem_level_+': 15, 'allies_in_presence_damage_+%': 1, 'allies_in_presence_attack_speed_+%': 1.2, 'allies_in_presence_cast_speed_+%': 1.2,
       'allies_in_presence_critical_strike_chance_+%': 0.25, 'allies_in_presence_critical_strike_multiplier_+': 0.4, 'local_spirit_+%': 0.6,
       'base_spirit_from_equipment': 0.4, 'minion_maximum_life_+%': 0.4, 'allies_in_presence_resist_all_elements_%': 0.5, 'presence_area_+%': 0.05,
+      // Sceptre "Allies in your Presence deal X to Y added Attack Damage": per point of each end, so 0.6 per point of the
+      // average. A T1 fire roll (~34 average) is ~20, less than a T1 Spirit or damage prefix: it helps attacking minions only.
+      ...Object.fromEntries(['physical', 'fire', 'cold', 'lightning'].flatMap((e) => ['minimum', 'maximum'].map((k) => [`allies_in_presence_attack_${k}_added_${e}_damage`, 0.3]))),
+      // Jewels: the same stats as the sceptre's presence ones, for minions only; companions are minions too.
+      'minion_damage_+%': 1, 'minion_attack_and_cast_speed_+%': 1.2, 'minion_critical_strike_multiplier_+': 0.4, 'companion_damage_+%': 0.5,
+      ...NOTABLE,
     },
   },
   {
@@ -72,8 +90,12 @@ export const GOALS: Goal[] = [
       base_maximum_life: 1, 'maximum_life_+%': 8, ...res, 'base_chaos_damage_resistance_%': 1.5, 'base_resist_all_elements_%': 3.6,
       additional_strength: 0.3, additional_dexterity: 0.3, additional_intelligence: 0.3, additional_all_attributes: 0.9,
       'base_movement_velocity_+%': 6, base_maximum_energy_shield: 0.6, local_energy_shield: 0.4, base_spirit_from_equipment: 0.3,
+      base_maximum_ward: 0.6, // 1.0 Runic Ward (alloys): a pool like energy shield
       'damage_taken_goes_to_life_over_4_seconds_%': 1,
       base_life_regeneration_rate_per_minute: 0.3 / 60, // the stat is per minute: 0.3 per life per second
+      // Belt flask sustain (1.0 added the "Flasks gain 0.57-0.62 charges per Second" prefix; the stat is per minute):
+      // a T1 roll is ~29 points, about a mid life roll, so a life + three resistances belt is no longer "perfect".
+      generate_x_charges_for_any_flask_per_minute: 0.8, 'flask_life_recovery_rate_+%': 0.4, 'flask_charges_gained_+%': 0.3, 'flask_charges_used_+%': -0.4,
     },
   },
   {
@@ -85,11 +107,14 @@ export const GOALS: Goal[] = [
       'local_armour_and_evasion_+%': 1.5, 'local_armour_and_energy_shield_+%': 1.5, 'local_evasion_and_energy_shield_+%': 1.5,
       'local_armour_and_evasion_and_energy_shield_+%': 1.5,
       base_maximum_life: 0.7, ...res, 'base_chaos_damage_resistance_%': 1, 'base_movement_velocity_+%': 5,
+      // Jewels: global "% increased Armour / Evasion / Energy Shield" (amulets roll them too, but are not graded on defences).
+      'physical_damage_reduction_rating_+%': 0.5, 'evasion_rating_+%': 0.5, 'maximum_energy_shield_+%': 0.5, ...NOTABLE,
+      base_maximum_ward: 0.6, // 1.0 Runic Ward (alloys)
     },
   },
   {
     id: 'attack', label: 'Attack damage', kind: 'weights', unit: '% dmg', addedAttack: 1,
-    description: 'Attack damage from jewellery, quivers and gloves: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.',
+    description: 'Attack damage from jewellery, quivers, gloves and jewels: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.',
     weights: {
       'attack_speed_+%': 1, 'melee_skill_gem_level_+': 10, 'projectile_skill_gem_level_+': 10, 'damage_+%_with_bow_skills': 0.5,
       'trap_skill_gem_level_+': 10, 'trap_damage_+%': 0.5,
@@ -97,6 +122,12 @@ export const GOALS: Goal[] = [
       'attack_critical_strike_multiplier_+': 0.2, 'base_critical_strike_multiplier_+': 0.2, accuracy_rating: 0.03, 'base_chance_to_pierce_%': 0.1,
       'chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks': 0.5,
       'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
+      // Jewels: "increased" attack damage is diluted by the other increases (~1/3 of a "more"), half the weight of attack
+      // speed like the bow skills damage above; narrower kinds (one weapon, melee or projectile only) a little less.
+      'attack_damage_+%': 0.5, 'melee_damage_+%': 0.4, 'projectile_damage_+%': 0.4, 'physical_damage_+%': 0.4, 'elemental_damage_+%': 0.4,
+      'bow_damage_+%': 0.4, 'crossbow_damage_+%': 0.4, 'dagger_damage_+%': 0.4, 'mace_damage_+%': 0.4, 'quarterstaff_damage_+%': 0.4,
+      'spear_damage_+%': 0.4, 'sword_damage_+%': 0.4, 'damage_+%_to_rare_and_unique_enemies': 0.3, 'empowered_attack_damage_+%': 0.25,
+      ...PEN, ...NOTABLE,
     },
   },
   {
@@ -121,6 +152,12 @@ export const GOALS: Goal[] = [
 
 const goalById = (id: string) => GOALS.find((g) => g.id === id)!;
 
+/** Special variants nobody crafts on, left out of "best base" figures: runeforged / runemastered and demigod
+ *  (not_for_sale) bases, and unreleased placeholders ("[DNT] Banded Flail": the 1.0 data has two dozen such axes and flails). */
+export function specialBase(b: BaseDef): boolean {
+  return b.name.startsWith('[') || /^Rune(forged|mastered) /.test(b.name) || b.tags.some((t) => t === 'runeforged' || t === 'not_for_sale');
+}
+
 /** Default goal by item class / base. */
 export function defaultGoal(game: Game, s: ItemState): Goal {
   const base = game.base(s.base);
@@ -132,6 +169,8 @@ export function defaultGoal(game: Game, s: ItemState): Goal {
   if (/Sceptre/.test(cls)) return goalById('minion');
   if (isArmourClass(cls)) return goalById('defences');
   if (/Quiver/.test(cls)) return goalById('attack');
+  // Jewels roll no life and no resistances: Sapphires are caster jewels, the others attack jewels.
+  if (isJewelPool(s.pool)) return goalById(/Sapphire/.test(s.pool) ? 'spell' : 'attack');
   return goalById('life-res');
 }
 
@@ -190,7 +229,12 @@ export function score(game: Game, s: ItemState, goal: Goal): number {
     const d = weaponDps(game, s, t);
     if (!d) return extra;
     let total = d.total;
-    if (goal.crit) total *= 1 + (Math.min(100, d.crit) / 100) * (1 + (t['local_critical_strike_multiplier_+'] ?? 0) / 100);
+    // Expected hit multiplier with crit (PoE2 base Critical Damage Bonus +100%), over the base's own: 1.0 turned the
+    // martial weapon crit suffix into "% increased Critical Hit Chance", worth more on a 15% dagger than a 5% mace.
+    if (goal.crit) {
+      const c0 = Math.min(100, game.base(s.base)?.props?.crit ?? 5) / 100;
+      total *= (1 + (Math.min(100, d.crit) / 100) * (1 + (t['local_critical_strike_multiplier_+'] ?? 0) / 100)) / (1 + c0);
+    }
     return total * (1 + extra / 100);
   }
   return extra;
@@ -217,7 +261,7 @@ export function referenceHit(game: Game, ilvl: number): number {
     const best = new Map<string, number>();
     for (const b of game.data.bases) {
       const p = b.props;
-      if (!p?.physMax || b.dropLevel > lvl || b.tags.some((t) => t === 'runeforged' || t === 'not_for_sale')) continue;
+      if (!p?.physMax || b.dropLevel > lvl || specialBase(b)) continue;
       best.set(b.itemClass, Math.max(best.get(b.itemClass) ?? 0, (p.physMin! + p.physMax) / 2));
     }
     const v = [...best.values()].sort((a, b) => a - b);

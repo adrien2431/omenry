@@ -11,7 +11,8 @@ import type { GameData, ModDef, ClassPool, PoolEntry, BaseDef, EssenceDef, Side,
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CACHE = join(HERE, '..', 'cache');
-const DIST = join(HERE, '..', 'dist');
+// OMENRY_DATA_OUT: write game-data.json and the reports elsewhere (to compare a build with dist/ without replacing it).
+const DIST = process.env.OMENRY_DATA_OUT || join(HERE, '..', 'dist');
 
 const readJson = async (p: string) => JSON.parse(await readFile(p, 'utf-8'));
 
@@ -71,20 +72,27 @@ type DbRow = {
   Name: string; Level: string; ModGenerationTypeID: string; ModFamilyList: string[]; DropChance: string | number;
   str: string; fossil_no?: string[]; spawn_no?: string[]; Code?: string; type?: string;
 };
-const numbersOf = (s: string) => (s.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
 
 function sideOf(gen: string): Side | null {
   return gen === '1' ? 'prefix' : gen === '2' ? 'suffix' : null;
 }
 
 function cleanText(t: string) {
-  return t.replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1');
+  return t.replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
+    // RePoE writes negative stats shown as "reduced" high-to-low: "(10-8)% reduced Flask Charges used".
+    .replace(/\((\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\)/g, (m, a, b) => (Number(a) > Number(b) ? `(${b}-${a})` : m));
 }
+/** Text compare key: lower case, no spaces, one entry per line, lines sorted (poe2db and RePoE order lines differently). */
+const normLine = (s: string) => s.toLowerCase().replace(/[\u2014\u2013]/g, '-').replace(/\s+/g, '');
+const numsToHash = (s: string) => s.replace(/[-+]?\d+(?:\.\d+)?/g, '#');
+const absNumbers = (xs: number[]) => xs.map(Math.abs).sort((a, b) => a - b).join(',');
 
 const LICH_TAGS: Record<string, 'ulaman' | 'amanamu' | 'kurgal'> = { ulaman_mod: 'ulaman', amanamu_mod: 'amanamu', kurgal_mod: 'kurgal' };
 
 function toModDef(id: string, m: RMod, sideOverride?: ModDef['side']): ModDef {
-  const lich = m.implicit_tags.map((t) => LICH_TAGS[t]).find(Boolean);
+  // 1.0.0.2.4: the new dagger / trap / sword desecrated mods carry no lich tag; their id names the lich.
+  const lich = m.implicit_tags.map((t) => LICH_TAGS[t]).find(Boolean)
+    ?? (m.domain === 'desecrated' ? (/^AbyssMod\w*?(Ulaman|Amanamu|Kurgal)/.exec(id)?.[1].toLowerCase() as ModDef['lich']) : undefined);
   return {
     id,
     affix: m.name,
@@ -112,17 +120,19 @@ async function main() {
   const bases: BaseDef[] = [];
   const pageBases = new Map<string, RBase[]>();
   const unmappedClasses = new Map<string, number>();
-  const noPage = new Map<string, number>(); // page wanted but not downloaded -> bases
+  const noPage = new Map<string, number>(); // pool left empty -> bases left out
   for (const [id, b] of Object.entries(rbases)) {
     if (b.release_state !== 'released' || !(b.domain === 'item' || b.domain === 'misc' || b.domain === 'flask')) continue;
+    if (b.name.startsWith('[')) continue; // "[DNT] ..." placeholder bases: not in the game
     const rule = CLASS_TO_PAGE[b.item_class] ?? (SHIELD_CLASS.test(b.item_class) ? (x: RBase) => shieldPages(x) : undefined);
     if (!rule) {
       if (!IGNORED_CLASSES.has(b.item_class) && b.tags.some((t) => EQUIPMENT_TAGS.has(t))) unmappedClasses.set(b.item_class, (unmappedClasses.get(b.item_class) ?? 0) + 1);
       continue;
     }
     const want = typeof rule === 'string' ? [rule] : [rule(b) ?? []].flat();
-    const page = want.find((p) => cachedPages.has(p));
-    if (!page) { if (want.length) noPage.set(want.join(' | '), (noPage.get(want.join(' | ')) ?? 0) + 1); continue; }
+    // No poe2db page (Helmets_str_dex_int...): the pool is built from RePoE alone under the first page name.
+    const page = want.find((p) => cachedPages.has(p)) ?? want[0];
+    if (!page) continue;
     bases.push({
       id, name: b.name, itemClass: b.item_class, pool: page, tags: b.tags, implicits: b.implicits,
       dropLevel: b.drop_level, reqLevel: b.requirements?.level ?? 1, props: baseProps(b.properties),
@@ -147,41 +157,55 @@ async function main() {
   const essenceMap = new Map<string, EssenceDef>();
   const stats = { matched: 0, ambiguous: 0, unmatched: 0, unknownWeight: 0 };
   const unmatched: string[] = [];
+  const ambiguous: string[] = [];
 
-  const files = (await readdir(join(CACHE, 'poe2db'))).filter((f) => f.endsWith('.html'));
-  for (const f of files) {
-    const page = f.replace(/\.html$/, '');
-    const pb = pageBases.get(page);
-    if (!pb) continue; // reference pages (Essence, Omen...) are not pools
-    const html = await readFile(join(CACHE, 'poe2db', f), 'utf-8');
-    const view = extractModsView(html);
-    if (!view) { console.warn('no ModsView in', page); continue; }
+  // RePoE spawn gate per bucket: the mods the game can roll on at least one base of the pool. On 1.0.0.2.4 it gives
+  // exactly poe2db's normal, desecrated and corrupted lists on every class poe2db models fully, except for the rows
+  // noted below. RePoE spawn weights themselves are only 0/1 (GGG does not ship weights), so weights stay poe2db's.
+  const JEWEL_PAGE = /^(Time-Lost_)?(Ruby|Emerald|Sapphire|Diamond)$/;
+  const normalDomain = (page: string) => (JEWEL_PAGE.test(page) ? 'misc' : FLASK_PAGES.has(page) ? 'flask' : 'item');
+  const gate = (page: string, tagSets: Set<string>[], kind: 'normal' | 'desecrated' | 'corrupted') =>
+    Object.entries(rmods).filter(([, m]) =>
+      (kind === 'normal' ? m.domain === normalDomain(page) && (m.generation_type === 'prefix' || m.generation_type === 'suffix')
+        : kind === 'desecrated' ? m.domain === 'desecrated' && (m.generation_type === 'prefix' || m.generation_type === 'suffix')
+        : m.domain === (JEWEL_PAGE.test(page) ? 'misc' : 'item') && m.generation_type === 'corrupted')
+      && tagSets.some((t) => spawnable(m.spawn_weights, t))).map(([id]) => id);
+  const fromRepoe = new Map<string, string>();   // page -> why the pool comes from RePoE alone
+  const supplemented: string[] = [];             // RePoE mods poe2db's list lacks (Traps: its tag set misses "weapon")
+  const dropped: string[] = [];                  // poe2db rows no base of the class can roll
+
+  for (const [page, pb] of [...pageBases].sort(([a], [b]) => a.localeCompare(b))) {
+    const html = cachedPages.has(page) ? await readFile(join(CACHE, 'poe2db', `${page}.html`), 'utf-8') : '';
+    const view: Record<string, any> = extractModsView(html) ?? {};
+    if (!html) fromRepoe.set(page, 'no poe2db page');
+    else if (!view.normal) fromRepoe.set(page, 'poe2db page has no modifier table');
     const tagUnion = pb.map((b) => new Set(b.tags));
 
+    // poe2db rows carry the family and level, not the mod id. Several RePoE mods often share both (hybrid defences,
+    // jewel radius variants, local/global, lich variants...), so narrow down by the row's spawn tags, the base tags, the
+    // lich, then the text line by line (poe2db prefixes radius jewel lines with "Small Passive Skills in Radius also
+    // grant"), then the numbers. Each step only applies when it keeps at least one candidate.
     const pick = (row: DbRow, side: string, domains: string[], wantLich?: string): string | null => {
       const fam = row.ModFamilyList ?? [];
       let cands = (idx.get(keyOf(side, fam, row.Level)) ?? []).filter((id) => domains.includes(rmods[id].domain));
-      if (cands.length > 1) {
-        const sp = cands.filter((id) => tagUnion.some((t) => spawnable(rmods[id].spawn_weights, t)));
-        if (sp.length) cands = sp;
-      }
-      if (cands.length > 1 && wantLich) {
-        const l = cands.filter((id) => rmods[id].implicit_tags.includes(wantLich));
-        if (l.length) cands = l;
-      }
-      if (cands.length > 1) {
-        const want = numbersOf(stripHtml(row.str)).join(',');
-        const exact = cands.filter((id) => rmods[id].stats.flatMap((s) => (s.min === s.max ? [s.min] : [s.min, s.max])).join(',') === want);
-        if (exact.length) cands = exact;
-      }
-      if (cands.length > 1) {
-        // Same numbers on several rows (e.g. local vs global): compare text.
-        const txt = stripHtml(row.str).replace(/[-\d.()+%]/g, '').toLowerCase();
-        const t = cands.filter((id) => cleanText(rmods[id].text).replace(/[-\d.()+%]/g, '').toLowerCase() === txt);
-        if (t.length) cands = t;
-      }
+      const step = (keep: (id: string) => boolean) => {
+        if (cands.length < 2) return;
+        const k = cands.filter(keep);
+        if (k.length) cands = k;
+      };
+      const rowLines = row.str.split(/<br\s*\/?>/i).map((l) => normLine(stripHtml(l))).sort();
+      const modLines = (id: string) => cleanText(rmods[id].text ?? '').split('\n').map(normLine).sort();
+      if (row.spawn_no) step((id) => rmods[id].spawn_weights.map((x) => x.tag).join(',') === row.spawn_no!.join(','));
+      step((id) => tagUnion.some((t) => spawnable(rmods[id].spawn_weights, t)));
+      if (wantLich) step((id) => rmods[id].implicit_tags.includes(wantLich));
+      step((id) => modLines(id).join('|') === rowLines.join('|'));
+      step((id) => modLines(id).every((l) => rowLines.some((r) => r.includes(l))));
+      step((id) => modLines(id).map(numsToHash).join('|') === rowLines.map(numsToHash).join('|'));
+      step((id) => absNumbers(rmods[id].stats.flatMap((x) => (x.min === x.max ? [x.min] : [x.min, x.max])))
+        === absNumbers((stripHtml(row.str).match(/\d+(?:\.\d+)?/g) ?? []).map(Number)));
+      step((id) => !/Crafted$/.test(id)); // Genesis tree (breach) mods exist twice, plain and "Crafted"
       if (!cands.length) return null;
-      if (cands.length > 1) stats.ambiguous++;
+      if (cands.length > 1) { stats.ambiguous++; ambiguous.push(`${page} ${side} ${fam.join('+')} L${row.Level} ${stripHtml(row.str)} -> ${cands.join(', ')}`); }
       return cands.sort()[0];
     };
 
@@ -209,10 +233,30 @@ async function main() {
         if (!bucket.some((e) => e.mod === id)) bucket.push({ mod: id, w: known ? w : 0, known });
       }
     };
-    add(pool.normal, view.normal, page.match(/^(Time-Lost_)?(Ruby|Emerald|Sapphire|Diamond)$/) ? ['misc'] : FLASK_PAGES.has(page) ? ['flask'] : ['item'], 'normal');
+    add(pool.normal, view.normal, [normalDomain(page)], 'normal');
     add(pool.desecrated, view.desecrated, ['desecrated', 'misc', 'item'], 'desecrated');
     add(pool.otherworldly, view.breach_otherworldly, ['desecrated', 'item', 'misc'], 'otherworldly');
     add(pool.corrupted, view.corrupted, ['item', 'misc'], 'corrupted');
+
+    // Reconcile with the RePoE gate. poe2db lists the wand/staff ailment suffixes (Flammability, Freeze Buildup, Shock
+    // chance) on every class and the minion life recovery on mana flasks: no base of the class can roll them. Its
+    // Traps page only uses the tags default/twohand/trap (not weapon, ranged, two_hand_weapon), so it misses the
+    // generic weapon mods, and its Crossbows page misses the Trarthan Cannon grenade suffixes.
+    // A row stays if a base can roll it as is, or once another mod of the pool has added its tags (adds_tags).
+    const adds = [...new Set(pool.normal.map((e) => rmods[e.mod].adds_tags.join(',')).filter(Boolean))].map((a) => a.split(','));
+    const tagVariants = [...tagUnion, ...tagUnion.flatMap((t) => adds.map((a) => new Set([...t, ...a])))];
+    const before = pool.normal.length;
+    pool.normal = pool.normal.filter((e) => tagVariants.some((t) => spawnable(rmods[e.mod].spawn_weights, t)));
+    if (pool.normal.length < before) dropped.push(`${page}: ${before - pool.normal.length}`);
+    for (const [bucket, kind] of [[pool.normal, 'normal'], [pool.desecrated, 'desecrated'], [pool.corrupted, 'corrupted']] as const) {
+      const have = new Set(bucket.map((e) => e.mod));
+      const extra = gate(page, tagUnion, kind).filter((id) => !have.has(id));
+      for (const id of extra) {
+        if (!mods[id]) mods[id] = toModDef(id, rmods[id]);
+        bucket.push({ mod: id, w: 0, known: false });
+      }
+      if (extra.length && !fromRepoe.has(page)) supplemented.push(`${page} ${kind}: +${extra.length}`);
+    }
 
     // Essences: rows carry the game mod id ("Code") and the essence name in HTML.
     for (const [bucket, perfect] of [['essence', false], ['perfect_essence', true]] as const) {
@@ -224,11 +268,29 @@ async function main() {
         if (!mods[modId]) mods[modId] = toModDef(modId, rmods[modId], side);
         pool.essences.push({ essence: name, mod: modId, perfect });
         if (!essenceMap.has(name)) essenceMap.set(name, { name, tier: essenceTier(name, perfect), mods: {} });
-        essenceMap.get(name)!.mods[page] = modId;
+        essenceMap.get(name)!.mods[page] ??= modId; // several rows (Enhancement: armour, evasion...): keep the first
       }
     }
     pools[page] = pool;
   }
+
+  // Pools built from RePoE alone have no essence list: take the essences of the pools of the same item class
+  // (Helmets_str_dex_int <- Helmets_*), shields from Bucklers (poe2db's Essence page has one "Shield" line for all
+  // four classes). The engine keeps, per base, the variant its tags can roll (Enhancement: armour% on a Tower Shield).
+  for (const page of fromRepoe.keys()) {
+    const pool = pools[page];
+    const sib = Object.values(pools).filter((p) => !fromRepoe.has(p.key) && (p.itemClass === pool.itemClass || (SHIELD_CLASS.test(pool.itemClass) && p.itemClass === 'Buckler')));
+    const seen = new Set<string>();
+    for (const e of sib.flatMap((p) => p.essences)) {
+      const k = `${e.essence}|${e.mod}|${e.perfect}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      pool.essences.push({ ...e });
+      essenceMap.get(e.essence)!.mods[page] ??= e.mod;
+    }
+  }
+
+  for (const p of Object.values(pools)) if (!p.normal.length) { delete pools[p.key]; fromRepoe.delete(p.key); }
 
   // Unknown normal weights (known=false), in order of preference:
   //  1. the same mod id's weight measured on other classes (median),
@@ -252,9 +314,13 @@ async function main() {
     p.weightCoverage = p.normal.length ? known.length / p.normal.length : 0;
   }
 
-  // A base whose page had no ModsView has no pool: drop it rather than ship a pool key the engine cannot load.
+  // Mods only a dropped poe2db row referenced.
+  const used = new Set(Object.values(pools).flatMap((p) => [...p.normal, ...p.desecrated, ...p.otherworldly, ...p.corrupted, ...p.essences].map((e) => e.mod)));
+  for (const id of Object.keys(mods)) if (!used.has(id)) delete mods[id];
+
+  // A base without a usable pool is left out rather than shipped with a pool key the engine cannot load.
   const poolless = bases.filter((b) => !pools[b.pool]);
-  for (const b of poolless) noPage.set(`${b.pool} (no ModsView)`, (noPage.get(`${b.pool} (no ModsView)`) ?? 0) + 1);
+  for (const b of poolless) noPage.set(b.pool, (noPage.get(b.pool) ?? 0) + 1);
   const shipped = bases.filter((b) => pools[b.pool]);
 
   const data: GameData = {
@@ -265,7 +331,8 @@ async function main() {
         'RePoE fork PoE2 export (structure, GGG game data) https://repoe-fork.github.io/poe2/',
         'poe2db.tw class pools and community weights (CC BY-NC-SA; weights by Krakenbul / Prohibited Library)',
       ],
-      notes: 'Spawn weights are community estimates; entries with known=false use a fallback weight.',
+      notes: 'Spawn weights are community estimates; entries with known=false use a fallback weight. Which mods can roll '
+        + 'comes from the RePoE spawn tags; pools poe2db does not model (see build-report.txt) come from RePoE alone.',
     },
     mods, pools, bases: shipped, essences: [...essenceMap.values()],
   };
@@ -279,11 +346,18 @@ async function main() {
     `pools ${Object.keys(pools).length}  mods ${Object.keys(mods).length}  bases ${shipped.length}  essences ${essenceMap.size}`,
     '', 'Equipment classes with no pool rule (add them to CLASS_TO_PAGE in build.ts):',
     ...(unmappedClasses.size ? [...unmappedClasses].map(([c, n]) => `  ${c}: ${n} bases`) : ['  none']),
-    '', 'Bases left out, their poe2db page is missing (add the page to POE2DB_PAGES in fetch.ts):',
+    '', 'Pools built from RePoE alone (modifiers from the spawn tags, essences from sibling classes, every weight a fallback):',
+    ...(fromRepoe.size ? [...fromRepoe].map(([p, why]) => `  ${p}: ${pools[p].bases.length} bases, ${pools[p].normal.length} modifiers (${why})`) : ['  none']),
+    '', 'Bases left out (no modifier of RePoE or poe2db can roll on them):',
     ...(noPage.size ? [...noPage].map(([p, n]) => `  ${p}: ${n} bases`) : ['  none']),
+    '', 'RePoE mods added to a poe2db list (poe2db misses them; weights are fallbacks):',
+    ...(supplemented.length ? supplemented.map((x) => `  ${x}`) : ['  none']),
+    '', 'poe2db rows dropped (no base of the class can roll them):',
+    ...(dropped.length ? dropped.map((x) => `  ${x}`) : ['  none']),
     '', 'Pools where under half the weights are known (poe2db weight 1 = unknown):',
     ...Object.values(pools).filter((p) => (p.weightCoverage ?? 0) < 0.5).map((p) => `  ${p.key}: ${Math.round((p.weightCoverage ?? 0) * 100)}%`),
     '', `Unmatched poe2db rows: ${unmatched.length} (see unmatched.txt)`,
+    `Ambiguous poe2db rows (several RePoE mods fit, the first id is kept): ${ambiguous.length}`, ...ambiguous.map((a) => `  ${a}`),
   ];
   await writeFile(join(DIST, 'build-report.txt'), lines.join('\n') + '\n');
   console.log(lines.join('\n'));

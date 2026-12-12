@@ -115,8 +115,8 @@ export const FR: Record<string, string> = {
   'old listing': 'annonce ancienne',
   'price fixing?': 'prix d’appât ?',
   // goal descriptions (engine score.ts)
-  'Physical + elemental damage per second shown on the weapon, plus skill levels and attack bonuses.':
-    "DPS physique + élémentaire affiché sur l'arme, plus les niveaux de gemmes et les bonus d'attaque.",
+  'Physical + elemental damage per second shown on the weapon, plus crit, skill levels and attack bonuses.':
+    "DPS physique + élémentaire affiché sur l'arme, plus le critique, les niveaux de gemmes et les bonus d'attaque.",
   'Spell damage, spell levels, cast speed and crit, in "% more damage" equivalents.':
     'Dégâts des sorts, niveaux de sorts, vitesse d’incantation et critique, en équivalent « % de dégâts en plus ».',
   'Minion levels, minion damage and speed, Spirit.': 'Niveaux, dégâts et vitesse des sbires, Esprit.',
@@ -124,8 +124,8 @@ export const FR: Record<string, string> = {
     'Vie maximale, résistances élémentaires et au chaos, puis attributs et vitesse de déplacement.',
   'Armour / evasion / energy shield of the piece, then life and resistances.':
     "Armure / évasion / bouclier d'énergie de la pièce, puis vie et résistances.",
-  'Attack damage from jewellery, quivers and gloves: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.':
-    "Dégâts d'attaque des bijoux, carquois et gants : dégâts ajoutés, vitesse d'attaque, critique, niveaux de compétences, en équivalent « % de dégâts en plus ».",
+  'Attack damage from jewellery, quivers, gloves and jewels: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.':
+    "Dégâts d'attaque des bijoux, carquois, gants et joyaux : dégâts ajoutés, vitesse d'attaque, critique, niveaux de compétences, en équivalent « % de dégâts en plus ».",
   'Life and mana flasks: more recovery, faster or instant recovery, and more charges, in "% better flask" equivalents.':
     'Flacons de vie et de mana : plus de récupération, plus rapide ou instantanée, et plus de charges, en équivalent « % de flacon en mieux ».',
   'Charms: longer effect, life, mana or guard on use, and more charges, in "% better charm" equivalents.':
@@ -551,6 +551,7 @@ export const FR_PATTERNS: [RegExp, Replacement][] = [
   [/^Unknown base type "(.+)": not in the game data \(patch (.+)\) yet, or not an English client\.$/, 'Type de base inconnu « $1 » : absent des données de jeu (patch $2) pour l’instant, ou client non anglais.'],
   [/^Unknown base type "(.+)": not in the game data yet, or not an English client\.$/, 'Type de base inconnu « $1 » : absent des données de jeu pour l’instant, ou client non anglais.'],
   [/^(\d+) modifier\(s\) not recognised; odds ignore them\.$/, '$1 modificateur(s) non reconnu(s) ; les chances les ignorent.'],
+  [/^(\d+) modifier\(s\) are not in Omenry's modifier pool for this base yet; odds may be off until Omenry updates\.$/, '$1 modificateur(s) absent(s) du pool de modificateurs d’Omenry pour cette base ; les chances peuvent être faussées jusqu’à la mise à jour d’Omenry.'],
   [/^(\d+) modifier\(s\) changed side since the game data was built; odds may be off until Omenry updates\.$/, '$1 modificateur(s) ont changé de côté depuis les données de jeu ; les chances peuvent être faussées jusqu’à la mise à jour d’Omenry.'],
   [/^No modifier matches "(.+)" on (.+)\.$/, 'Aucun modificateur ne correspond à « $1 » sur $2.'],
   [/^Unknown base "(.+)"\.$/, 'Base inconnue « $1 ».'],

@@ -366,7 +366,7 @@ describe('estimate and verdict', () => {
     // No market table at all (poe.ninja down): rough fallbacks are not used for listings either.
     const none = currencyToEx(emptyPrices(), names);
     expect(none(1, 'chaos')).toBeUndefined();
-    expect(none(1, 'divine')).toBe(500);
+    expect(none(1, 'divine')).toBe(emptyPrices().divineInEx); // the fallback rate
   });
   it('under 1 ex: vendor', () => {
     expect(v([L(0.2), L(0.3), L(0.3), L(0.4)], 40).kind).toBe('vendor');

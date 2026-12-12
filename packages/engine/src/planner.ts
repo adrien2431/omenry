@@ -6,7 +6,7 @@
 // base" action is always available, so dead ends are priced instead of ignored.
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
-import { apply, actionItems, describeAction, essenceMods, LEGACY_OMENS, type Action, type OmenId, type Strength } from './actions.ts';
+import { apply, actionItems, bonesFor, describeAction, essenceMods, lichOf, LEGACY_OMENS, type Action, type FluxElement, type OmenId, type Strength } from './actions.ts';
 import { type ItemState, type Bone, clone, VEILED, isJewelPool, isArmourPool, openSlots } from './state.ts';
 import { evaluate, type Target, type ReqStatus } from './target.ts';
 import { priceOf, type PriceTable } from './prices.ts';
@@ -102,6 +102,8 @@ export class Planner {
   private index = new Map<string, number>();
   private sets: Set<string>[];
   private fams: Set<string>[];
+  /** 1.0 Fluxes worth trying: those turning another resistance into one the target asks for. */
+  private fluxes: FluxElement[];
   private priceCache = new Map<string, { ex: number; estimate: boolean }>();
   readonly estimates = new Set<string>();
   readonly approx = new Set<string>();
@@ -115,6 +117,8 @@ export class Planner {
     };
     this.sets = target.requirements.map((r) => new Set(r.mods));
     this.fams = target.requirements.map((r) => new Set(r.mods.flatMap((id) => game.mod(id).families)));
+    const types = new Set(target.requirements.flatMap((r) => r.mods.map((id) => game.mod(id).type)));
+    this.fluxes = (['fire', 'cold', 'lightning'] as FluxElement[]).filter((e) => types.has(`${e[0].toUpperCase()}${e.slice(1)}Resistance`));
   }
 
   /** What adding this modifier means for the target: satisfies req i, takes req i's family with a bad tier, or junk. */
@@ -209,6 +213,7 @@ export class Planner {
       for (const k of st) push({ kind: 'regal', strength: k, omens: [] });
       if (this.o.allowLegacyOmens) for (const om of ['sinistral-coronation', 'dextral-coronation'] as OmenId[]) push({ kind: 'regal', strength: 'normal', omens: [om] });
       for (const e of relevantEss(false)) push({ kind: 'essence', essence: e, omens: [] });
+      for (const e of this.fluxes) push({ kind: 'flux', element: e, omens: [] });
       push({ kind: 'annul', omens: [] });
       for (const om of ['sinistral-annulment', 'dextral-annulment'] as OmenId[]) push({ kind: 'annul', omens: [om] });
     } else {
@@ -228,12 +233,12 @@ export class Planner {
         push({ kind: 'essence', essence: e, omens: ['sinistral-crystallisation'] });
         push({ kind: 'essence', essence: e, omens: ['dextral-crystallisation'] });
       }
+      for (const e of this.fluxes) push({ kind: 'flux', element: e, omens: [] });
       if (this.o.fracture) push({ kind: 'fracture', omens: [] });
       if (this.o.desecration && !s.mods.some((m) => m.desecrated)) {
-        const jewel = /^(Rings|Amulets|Belts)$/.test(s.pool);
-        const bones: Bone[] = ['preserved', 'ancient', ...(s.ilvl <= 64 ? ['gnawed' as Bone] : []), ...(jewel ? ['altered' as Bone] : [])];
+        const bones = bonesFor(s);
         const liches = new Set<string>();
-        for (const set of this.sets) for (const id of set) { const l = this.game.mod(id).lich; if (l) liches.add(l); }
+        for (const set of this.sets) for (const id of set) { const l = lichOf(this.game.mod(id)); if (l) liches.add(l); }
         const lichOmen: Record<string, OmenId> = { ulaman: 'sovereign', amanamu: 'liege', kurgal: 'blackblooded' };
         const armourish = isJewelPool(s.pool) || isArmourPool(s.pool);
         for (const b of bones) {
