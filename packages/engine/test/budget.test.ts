@@ -104,5 +104,5 @@ describe('budget answers from the planner', () => {
       const p = planOf(r.spec);
       expect(p.expected, r.label).toBeLessThan(full.expected);
     }
-  });
+  }, 20_000); // one planner run per easier target: ~1.6 s locally, 4-5 s on the CI runner (the 5 s default is too tight)
 });
