@@ -247,44 +247,62 @@ async function alternatives(text: string, full: Analysis, seq: number, asked = f
 }
 
 // The user's own Ctrl+Alt+C puts the item text on the clipboard. The hook only listens (it never blocks or sends a
-// key); when C is released after a Ctrl+C / Ctrl+Alt+C made in the game, we read the clipboard exactly once.
-function readItemFromClipboard() {
-  const t = clipboard.readText();
-  if (isItemText(t)) void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
+// key); when C is released after a Ctrl+C / Ctrl+Alt+C made in the game, we wait for that copy, once per key press.
+// The game writes the clipboard a moment after the key, sometimes after it is released (currency stacks): a single
+// read could find the previous copy and show the previous item again. Like Exiled Exchange 2, the clipboard is read
+// until it differs from what it held when C went down, for 600 ms at most. Copying the same item twice gives the same
+// text: it is read when the wait ends.
+const COPY_POLL_MS = 40, COPY_WAIT_MS = 600;
+function readItemFromClipboard(before: string) {
+  const t0 = Date.now();
+  const poll = () => {
+    const t = clipboard.readText();
+    const waited = Date.now() - t0;
+    if (t === before && waited < COPY_WAIT_MS) { setTimeout(poll, COPY_POLL_MS); return; }
+    const name = t.replace(/\r/g, '').split('\n').slice(0, 4).find((l, i) => i > 0 && !/^(Item Class|Rarity):/.test(l));
+    log('copy', isItemText(t) ? name : '(not an item)', t === before ? `unchanged after ${waited} ms` : `${waited} ms`);
+    if (isItemText(t)) void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
+  };
+  poll();
 }
 let injecting = false; // our own Ctrl+Alt+C (custom copy key) is on its way: the listener ignores it
 function watchCopyKey() {
   // Ctrl is tracked from its own key events: the hook's ctrlKey flag can miss it.
   const CTRL = new Set<number>([UiohookKey.Ctrl, UiohookKey.CtrlRight]);
-  let ctrl = false, armed = false;
+  let ctrl = false, armed = false, before = '';
   // Ctrl is tracked even while our own Ctrl+Alt+C is on its way: the user may let go of Ctrl meanwhile.
   uIOhook.on('keydown', (e) => {
     if (CTRL.has(e.keycode)) ctrl = true;
-    else if (!injecting && e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) armed = STANDALONE || gameActive;
+    else if (!injecting && e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) {
+      // The clipboard before this copy (key repeat while C is held must not take the new copy for the old one).
+      if (!armed) before = clipboard.readText();
+      armed = STANDALONE || gameActive;
+    }
   });
   uIOhook.on('keyup', (e) => {
     if (CTRL.has(e.keycode)) { ctrl = false; return; }
     if (injecting || e.keycode !== UiohookKey.C || !armed) return;
     armed = false;
-    setTimeout(readItemFromClipboard, 60);
+    readItemFromClipboard(before);
   });
   uIOhook.start();
 }
 
 // A custom copy key (Settings), like Exiled Exchange 2: each press sends the game's own Ctrl+Alt+C once, then the
-// clipboard is read once. With the default Ctrl+Alt+C nothing is ever sent: the game copies by itself.
+// copy is read from the clipboard. With the default Ctrl+Alt+C nothing is ever sent: the game copies by itself.
 const MODS: Record<string, number> = { Ctrl: UiohookKey.Ctrl, Alt: UiohookKey.Alt };
 function normKey(k: string) { return k.replace(/\s+/g, '').replace(/CommandOrControl|CmdOrCtrl|Control/gi, 'Ctrl'); }
 function isNativeCopyKey(k: string) { return /^ctrl\+(alt\+)?c$|^alt\+ctrl\+c$/i.test(normKey(k)); }
 function copyFromGame(held: string[]) {
   if (!gameActive || interactive || injecting) return;
   injecting = true;
+  const before = clipboard.readText();
   // Press only the modifiers the user is not already holding for their own key.
   const press = ['Ctrl', 'Alt'].filter((m) => !held.includes(m)).map((m) => MODS[m]);
   for (const k of press) uIOhook.keyToggle(k, 'down');
   uIOhook.keyTap(UiohookKey.C);
   for (const k of press.reverse()) uIOhook.keyToggle(k, 'up');
-  setTimeout(() => { injecting = false; readItemFromClipboard(); }, 150);
+  setTimeout(() => { injecting = false; readItemFromClipboard(before); }, 150);
 }
 
 // ---------------- overlay window ----------------
