@@ -498,6 +498,31 @@ export const FR: Record<string, string> = {
   'Update {v} ready · restart': 'Mise à jour {v} prête · redémarrer',
   '{l} prices': 'prix {l}',
   'est. prices': 'prix estimés',
+  // ---- currency stacks: market value and the live exchange
+  'Stack size': 'Taille de pile',
+  'Market value': 'Valeur marché',
+  'each · poe.ninja': 'l’unité · poe.ninja',
+  'no poe.ninja price': 'pas de prix poe.ninja',
+  'Average exchange rate on poe.ninja ({l}).': 'Taux moyen de l’échange sur poe.ninja ({l}).',
+  'Stack of {n}': 'Pile de {n}',
+  'at market value': 'à la valeur marché',
+  Exchange: 'Échange',
+  'cheapest · typical ': 'moins cher · courant ',
+  'cheapest offer': 'offre la moins chère',
+  'Cheapest live offer on the official currency exchange. Typical: the middle of the ten cheapest.':
+    'Offre la moins chère en ce moment sur l’échange de monnaie officiel. Courant : le milieu des dix moins chères.',
+  'no offer online': 'aucune offre en ligne',
+  'Currency exchange': 'Échange de monnaie',
+  'Official trade site, read only: one exchange search per check, rate limits respected.':
+    'Site d’échange officiel, en lecture seule : une recherche par estimation, limites de requêtes respectées.',
+  'Nobody online sells {n} right now.': 'Personne en ligne ne vend {n} en ce moment.',
+  Each: 'Unité',
+  Ratio: 'Ratio',
+  Stock: 'Stock',
+  Listed: 'En vente',
+  '{n} offers online, cheapest first.': '{n} offres en ligne, les moins chères d’abord.',
+  'Press Check for the live offers on the official currency exchange.': 'Appuyez sur Estimer pour voir les offres de l’échange de monnaie officiel.',
+  'Copy a currency stack first.': 'Copiez d’abord une pile de monnaie.',
 };
 
 /** Sentences with numbers or names inside, applied in order. Game names in them stay in English. */

@@ -97,7 +97,7 @@ b { color: var(--value); font-weight: 600; }
   background: linear-gradient(180deg, color-mix(in srgb, var(--rc) 13%, #0d0a07), #0d0a07 85%);
   border-bottom: 1px solid color-mix(in srgb, var(--rc) 40%, #000);
 }
-.head.r-normal { --rc: var(--normal); } .head.r-magic { --rc: var(--magic); } .head.r-rare { --rc: var(--rare); } .head.r-unique { --rc: var(--unique); }
+.head.r-currency { --rc: #aa9e82; } .head.r-normal { --rc: var(--normal); } .head.r-magic { --rc: var(--magic); } .head.r-rare { --rc: var(--rare); } .head.r-unique { --rc: var(--unique); }
 .head-text { min-width: 0; max-width: 100%; display: flex; flex-direction: column; align-items: center; }
 .item-name { font-size: 20px; line-height: 1.15; color: var(--rc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .item-sub { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 14px; color: var(--ash); font-size: 12.5px; }
@@ -375,6 +375,8 @@ details[open] > summary::before { content: "▾ "; }
 .tgl:checked { border-color: var(--brass); background: var(--slab-2); }
 .tgl:checked::after { content: ""; position: absolute; left: 4px; top: 1px; width: 3px; height: 7px; border: solid var(--title); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .listings table { margin-top: 2px; }
+table.offers { margin: 4px 0 2px; }
+table.offers td .money b { font-weight: normal; }
 .key-input { cursor: pointer; text-align: center; color: var(--value); }
 .key-input:focus { border-color: var(--rare); }
 

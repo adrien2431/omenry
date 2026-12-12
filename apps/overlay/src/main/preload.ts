@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('api', {
   refreshPrices: () => ipcRenderer.invoke('refresh-prices'),
   priceFilters: () => ipcRenderer.invoke('price-filters'),
   priceCheck: (filters: unknown, fresh?: boolean) => ipcRenderer.invoke('price-check', filters, fresh),
+  exchangeCheck: (fresh?: boolean) => ipcRenderer.invoke('exchange-check', fresh),
   ladders: () => ipcRenderer.invoke('ladders'),
   findAlternatives: () => ipcRenderer.invoke('find-alternatives'),
   catalog: () => ipcRenderer.invoke('catalog'),

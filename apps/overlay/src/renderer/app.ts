@@ -1,7 +1,7 @@
 // The panel: the copied item at a glance (tier, price, DPS), then two columns: what to click next (craft) and what it
 // sells for (price check). Odds, the target planner, the AI coach and settings sit under the craft column.
-import type { Analysis, CatalogView, Config, OptionView, PlanView, SpendView, UpdateStatus } from '../shared/types.ts';
-import type { PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } from '../shared/trade-types.ts';
+import type { Analysis, CatalogView, Config, CurrencyView, OptionView, PlanView, SpendView, UpdateStatus } from '../shared/types.ts';
+import type { ExchangeResult, PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } from '../shared/trade-types.ts';
 import { getLang, LANGS, pickLang, setLang, t, tr } from '../shared/i18n.ts';
 
 interface Api {
@@ -13,6 +13,7 @@ interface Api {
   refreshPrices(): Promise<void>;
   priceFilters(): Promise<PriceCheckFilters | null>;
   priceCheck(f: PriceCheckFilters, fresh?: boolean): Promise<PriceCheckResult>;
+  exchangeCheck(fresh?: boolean): Promise<ExchangeResult>;
   ladders(): Promise<LadderInfo[]>;
   findAlternatives(): Promise<void>;
   aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }>;
@@ -52,6 +53,8 @@ const S = {
   mode: 'overlay' as 'overlay' | 'standalone',
   cfg: undefined as unknown as Config,
   a: undefined as (Analysis & { planPending?: boolean }) | undefined,
+  /** The item shown before a copied currency stack: its draft, price check and coach answer wait for it. */
+  itemA: undefined as (Analysis & { planPending?: boolean }) | undefined,
   goals: [] as GoalInfo[],
   prices: undefined as PriceInfo | undefined,
   interactive: false,
@@ -74,6 +77,8 @@ const S = {
   tPrices: false,
   allMoves: false,
   price: { filters: undefined as PriceCheckFilters | undefined, result: undefined as PriceCheckResult | undefined, busy: false, error: '', dirty: false, listings: false, more: false },
+  /** Live exchange offers for a copied currency stack. */
+  exch: { result: undefined as ExchangeResult | undefined, busy: false, error: '' },
   icons: {} as Record<string, string>,
   dataPatch: undefined as string | undefined,
   catalog: undefined as CatalogView | undefined,
@@ -159,10 +164,13 @@ function keepFocus(root: HTMLElement, draw: () => void) {
 }
 
 function renderHead() {
-  const it = S.a?.item;
-  $('drag').className = `head ${it ? `r-${it.rarity}` : ''}`;
-  $('item-name').textContent = it ? it.name || it.base : 'Omenry';
-  if (it) {
+  const it = S.a?.item, cur = S.a?.currency;
+  $('drag').className = `head ${it ? `r-${it.rarity}` : cur ? 'r-currency' : ''}`;
+  $('item-name').textContent = it ? it.name || it.base : cur ? cur.name : 'Omenry';
+  if (cur) {
+    fill($('item-sub'), h('span', { class: 'prop' }, cur.itemClass || t('Currency')),
+      h('span', { class: 'prop' }, `${t('Stack size')} `, h('b', {}, cur.stack.toLocaleString(loc()))));
+  } else if (it) {
     fill($('item-sub'),
       it.name && it.name !== it.base ? h('span', { class: 'sub-base' }, it.base) : null,
       h('span', { class: 'prop' }, `${t('Item level')} `, h('b', {}, String(it.ilvl))),
@@ -190,6 +198,7 @@ const VERDICT_CARD: Record<string, [string, string, string]> = {
 };
 function renderCards() {
   const el = $('cards'), a = S.a;
+  if (a?.ok && a.currency) { el.hidden = false; fill(el, currencyCards(a.currency)); return; }
   if (!a?.ok || !a.item) { el.hidden = true; el.replaceChildren(); return; }
   el.hidden = false;
   const card = (cls: string, k: string, v: Kids, s: Kids, title = '', onclick?: () => void) =>
@@ -245,6 +254,7 @@ function priceCard() {
 
 function renderGoals() {
   const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
+  if (S.a?.currency) { $('goals').replaceChildren(); return; }
   const custom = S.cfg.customGoal;
   const labelOf = (id: string) => (id === 'custom' ? custom?.label ?? '' : short[id] ? t(short[id]) : tr(S.goals.find((g) => g.id === id)?.label ?? id));
   // The chip in effect: a chosen goal that does not fit this item (a weapon goal on a ring) gives way to Auto, as in
@@ -290,6 +300,7 @@ function renderBody() {
     return;
   }
   if (!a.ok) { fill(body, h('div', { class: 'notice' }, tr(a.error) || t('Cannot read this item.'))); return; }
+  if (a.currency) { fill(body, exchangeCard(a.currency)); return; }
   const kids: HTMLElement[] = [];
   const banner = currencyBanner();
   if (banner) kids.push(banner);
@@ -472,6 +483,7 @@ function renderTab() {
 }
 
 function optionsTab() {
+  if (S.a?.currency) return null;
   if (S.cfg.target && S.a?.plan?.ranked.length) {
     const p = S.a.plan;
     return [h('table', {},
@@ -692,6 +704,74 @@ function targetTab() {
 const shortName = (label: string) => label.split(' / ')[0].replace(/[#%+]/g, '').replace(/^\s*(to|of)\s+/i, '').replace(/\s+/g, ' ').trim().split(' ').slice(0, 4).join(' ');
 // The saved name stays in English (it is data); tr() shows the "Any N: " prefix in the panel language.
 const targetName = (labels: string[], need?: number) => `${need && need < labels.length ? `Any ${need}: ` : ''}${labels.map(shortName).join(' + ')}`.slice(0, 60);
+
+// ---------- currency stacks: market value and live exchange offers (like Exiled Exchange 2) ----------
+const hasCurrency = () => !!S.a?.ok && !!S.a.currency;
+async function runExchange(fresh = false) {
+  if (!hasCurrency()) return;
+  // Results land in this stack's state: another copy meanwhile has its own.
+  const st = S.exch;
+  st.busy = true; st.error = ''; rerenderCurrency();
+  try { const r = await api.exchangeCheck(fresh); if (S.exch === st) st.result = r; } catch (e) { st.error = errText(e); }
+  st.busy = false;
+  if (S.exch === st) rerenderCurrency();
+}
+function rerenderCurrency() { renderCards(); renderBody(); reportRect(); }
+const currencyKey = (c: CurrencyView) => `${c.name}|${c.league}|${c.tradeLeague}|${c.copy}`;
+/** A unit price: divines from one divine (not for the Divine Orb itself: its price in exalts is the point), whole exalts
+ *  from 10, else up to two significant digits (0.05 ex). */
+function unitMoney(n: number, size = 16) {
+  const div = S.a?.currency?.name === CUR_NAMES.divine ? 0 : S.exch.result?.divineInEx || S.prices?.divineInEx || 0;
+  if (div && n >= div) return money(Math.round((n / div) * 10) / 10, 'divine', size);
+  const amount = n >= 10 ? Math.round(n) : n >= 1 ? Math.round(n * 10) / 10 : Number(n.toPrecision(2));
+  return h('span', { class: 'money', title: CUR_NAMES.exalted }, h('b', {}, String(amount)), icon(CUR_NAMES.exalted, size));
+}
+function currencyCards(c: CurrencyView) {
+  const card = (cls: string, k: string, v: Kids, s: Kids, title = '', onclick?: () => void) =>
+    h('div', { class: `kcard ${cls} ${onclick ? 'click' : ''}`, title, onclick }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), h('div', { class: 's' }, s));
+  const x = S.exch, r = x.result;
+  const kids: HTMLElement[] = [
+    card('price', t('Market value'), c.each != null ? unitMoney(c.each, 22) : '—', c.each != null ? t('each · poe.ninja') : t('no poe.ninja price'),
+      c.each != null ? t('Average exchange rate on poe.ninja ({l}).', { l: c.league }) : ''),
+  ];
+  if (c.stack > 1 && c.each != null) kids.push(card('price', t('Stack of {n}', { n: c.stack.toLocaleString(loc()) }), unitMoney(c.each * c.stack, 22), t('at market value')));
+  kids.push(x.busy ? card('price busy', t('Exchange'), h('span', { class: 'spin lg' }), t('Checking…'))
+    : x.error ? card('price err', t('Exchange'), '—', h('span', { class: 'bad' }, t('Error')), tr(x.error))
+    : r?.cheapestEx != null ? card('price', t('Exchange'), unitMoney(r.cheapestEx, 22),
+      r.typicalEx != null && r.typicalEx > r.cheapestEx * 1.05 ? [t('cheapest · typical '), unitMoney(r.typicalEx, 12)] : t('cheapest offer'),
+      t('Cheapest live offer on the official currency exchange. Typical: the middle of the ten cheapest.'))
+    : r ? card('price p-trash', t('Exchange'), '—', t('no offer online'))
+    : card('price none', t('Exchange'), h('button', { class: 'btn primary sm', onclick: () => void runExchange() }, t('Check')), t('trade site')));
+  return kids;
+}
+/** The cheapest live offers on the official exchange. */
+function exchangeCard(c: CurrencyView) {
+  const x = S.exch, r = x.result;
+  // The ratio only says more than the unit price for bulk offers ("1 ex : 20") or another currency than exalts.
+  const ratio = !!r?.offers.some((o) => o.get !== 1 || o.currency !== 'exalted');
+  return h('div', { class: 'card' },
+    h('div', { class: 'col-head' },
+      h('span', { class: 'col-title' }, t('Currency exchange')),
+      h('button', { class: `chip sm ${autoPrice() ? 'on' : ''}`, title: t('Price check as soon as an item is copied'), onclick: () => void setConfig({ autoPrice: !autoPrice() }) }, t('Auto')),
+      h('span', { style: 'flex:1' }),
+      r?.url ? h('button', { class: 'icon-btn', title: t('Open on trade site'), onclick: () => api.openExternal(r.url) }, '↗') : null,
+      h('button', { class: `btn ${r ? '' : 'primary'}`, disabled: x.busy, onclick: () => void runExchange(true), title: t('Official trade site, read only: one exchange search per check, rate limits respected.') },
+        x.busy ? h('span', { class: 'spin' }) : null, t(x.busy ? 'Searching…' : r ? 'Search again' : 'Check'))),
+    x.error ? h('div', { class: 'notice' }, tr(x.error)) : null,
+    r?.warning ? h('div', { class: 'hint' }, tr(r.warning)) : null,
+    r && !r.offers.length ? h('div', { class: 'hint' }, t('Nobody online sells {n} right now.', { n: c.name })) : null,
+    r?.offers.length ? [
+      h('table', { class: 'offers' },
+        h('tr', {}, h('th', {}, t('Each')), ratio ? h('th', {}, t('Ratio')) : null, h('th', { class: 'num' }, t('Stock')), h('th', { class: 'num' }, t('Listed'))),
+        r.offers.map((o) => h('tr', {},
+          h('td', {}, o.unitEx != null ? unitMoney(o.unitEx, 15) : h('span', { class: 'faint' }, '?')),
+          ratio ? h('td', { class: 'faint' }, money(o.pay, o.currency, 15), ` : ${o.get.toLocaleString(loc())}`) : null,
+          h('td', { class: 'num' }, o.stock.toLocaleString(loc())),
+          h('td', { class: 'num faint' }, o.indexed ? age(o.indexed) : '')))),
+      h('div', { class: 'hint' }, t('{n} offers online, cheapest first.', { n: r.total.toLocaleString(loc()) })),
+    ] : null,
+    !r && !x.busy && !x.error ? h('div', { class: 'hint' }, t('Press Check for the live offers on the official currency exchange.')) : null);
+}
 
 // ---------- price check ----------
 async function runPrice(fresh = false) {
@@ -928,11 +1008,11 @@ function aiTab() {
   return [
     h('h4', {}, t('Say what you want')),
     wish,
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: busy || !S.a?.ok, onclick: () => void doAiGoal(wish.value) }, t('Set my goal')),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: busy || !hasItem(), onclick: () => void doAiGoal(wish.value) }, t('Set my goal')),
       h('span', { class: 'faint' }, t('Uses your own claude (no API key).'))),
     S.ai.note ? h('div', { class: 'sub good' }, S.ai.note) : null,
     h('h4', {}, t('Coach')),
-    h('div', { class: 'row' }, q, h('button', { class: 'btn', disabled: busy || !S.a?.ok, onclick: () => void doAiExplain(q.value) }, t('Ask')),
+    h('div', { class: 'row' }, q, h('button', { class: 'btn', disabled: busy || !hasItem(), onclick: () => void doAiExplain(q.value) }, t('Ask')),
       busy ? h('button', { class: 'btn', onclick: () => api.aiCancel() }, t('Stop')) : null),
     S.ai.status && busy ? h('div', { class: 'hint' }, h('span', { class: 'spin' }), ` ${tr(S.ai.status)}`) : null,
     S.ai.out ? h('div', { class: 'ai-out', id: 'ai-out' }, S.ai.out) : null,
@@ -1147,16 +1227,30 @@ async function boot() {
   window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.picker.open) closePicker(); });
   watchPointer();
   api.onAnalysis((a) => {
-    const newItem = !S.a?.item || !a.item || S.a.item.base !== a.item.base || S.a.item.pool !== a.item.pool;
-    const sameItem = sameItemAs(S.a, a);
+    // A currency stack shows over the item and leaves its state alone: copying the item again finds its target draft,
+    // price check and coach answer. A new copy, or another league, checks the exchange again.
+    if (a.ok && a.currency) {
+      const same = !!S.a?.currency && currencyKey(S.a.currency) === currencyKey(a.currency);
+      if (S.a?.item) S.itemA = S.a;
+      S.a = a;
+      if (!same) { S.exch = { result: undefined, busy: false, error: '' }; if (autoPrice()) queueMicrotask(() => void runExchange()); }
+      if (S.mode === 'overlay') $('panel').hidden = false;
+      render();
+      return;
+    }
+    const fromCurrency = !!S.a?.currency;
+    const prev = fromCurrency ? S.itemA : S.a;
+    S.itemA = undefined;
+    const newItem = !prev?.item || !a.item || prev.item.base !== a.item.base || prev.item.pool !== a.item.pool;
+    const sameItem = sameItemAs(prev, a);
     // While a plan is recomputed (budget or target change), keep showing the last one for this item.
-    if (a.planPending && !a.plan && sameItem && S.a?.plan) a = { ...a, plan: S.a.plan };
+    if (a.planPending && !a.plan && sameItem && prev?.plan) a = { ...a, plan: prev.plan };
     S.a = a; if (newItem) { S.ladders = []; if (!S.cfg.target) resetDraft(); if (S.tab === 'target') void loadLadders(); }
     // Another item, even on the same base: its simulation and coach answer belong to the old one.
     if (!sameItem) { S.spend = undefined; if (!S.ai.busy) { S.ai.out = ''; S.ai.note = ''; } }
     if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false, listings: S.price.listings, more: S.price.more }; if (a.ok && a.item && autoPrice()) queueMicrotask(() => void runPrice()); }
     if (a.ok && a.item && S.mode === 'overlay') $('panel').hidden = false;
-    if (sameItem && S.tab === 'target') { renderHead(); renderCards(); renderGoals(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else render();
+    if (sameItem && S.tab === 'target' && !fromCurrency) { renderHead(); renderCards(); renderGoals(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else render();
   });
   api.onConfig((c) => { const had = !!S.cfg.target; S.cfg = keepUnsaved(c); applyLang(); if (had && !c.target) resetDraft(); syncDraft(); render(); });
   api.onToast(toast);
@@ -1176,5 +1270,6 @@ async function boot() {
   window.addEventListener('paste', (e) => { const txt = e.clipboardData?.getData('text') ?? ''; if (/^(Item Class|Rarity):/m.test(txt)) void api.analyzeText(txt); });
   render();
   if (hasItem() && autoPrice()) void runPrice();
+  if (hasCurrency() && autoPrice()) void runExchange();
 }
 void boot();

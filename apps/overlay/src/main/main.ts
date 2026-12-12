@@ -171,8 +171,17 @@ async function priceCheck(filters: PriceCheckFilters, fresh = false) {
 function send(channel: string, payload: unknown) { win?.webContents.send(channel, payload); }
 
 async function analyze(text: string, show = false) {
-  // A currency stack is not an item to craft: it must not cancel the item's analysis in progress either.
-  if (parseCurrencyStack(text)) return;
+  // A currency stack (currency, essences, bones, omens...): its market value, like Exiled Exchange 2.
+  const stack = parseCurrencyStack(text);
+  if (stack) {
+    ++analyzeSeq;
+    if (show) currencyCopy++;
+    currentText = text;
+    lastAnalysis = currencyAnalysis(stack); lastSeq = analyzeSeq;
+    send('analysis', lastAnalysis);
+    if (show) showPanel();
+    return;
+  }
   const seq = ++analyzeSeq;
   const quick = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: false });
   if (seq !== analyzeSeq) return;
@@ -193,6 +202,22 @@ async function analyze(text: string, show = false) {
     send('analysis', full);
     await alternatives(text, full, seq);
   }
+}
+let currencyCopy = 0;
+function currencyAnalysis(stack: { name: string; count: number; itemClass: string }): Analysis {
+  const known = stack.name in prices.ex;
+  return {
+    ok: true, warnings: [], ms: 0,
+    currency: {
+      name: stack.name, itemClass: stack.itemClass, stack: stack.count, each: known ? prices.ex[stack.name] : undefined,
+      league: prices.league, tradeLeague: config.league || '', copy: currencyCopy,
+    },
+  };
+}
+async function exchangeCheck(fresh = false) {
+  const stack = currentText ? parseCurrencyStack(currentText) : undefined;
+  if (!stack) throw new Error('Copy a currency stack first.');
+  return trade().exchangeCheck(stack.name, { prices, league: config.league || undefined, fresh });
 }
 /** The copied item again, after a setting or prices changed. */
 function reanalyze() {
@@ -449,6 +474,7 @@ function ipc() {
   // Only on the plan of the latest analysis: one still on its way would be overwritten by these.
   ipcMain.handle('find-alternatives', () => (currentText && lastAnalysis?.plan && lastSeq === analyzeSeq ? alternatives(currentText, lastAnalysis, analyzeSeq, true) : undefined));
   ipcMain.handle('price-check', (_e, filters: PriceCheckFilters, fresh?: boolean) => priceCheck(filters, fresh));
+  ipcMain.handle('exchange-check', (_e, fresh?: boolean) => exchangeCheck(fresh));
   ipcMain.on('focus-game', () => setInteractive(false));
   ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });
   ipcMain.on('panel-hold', (_e, v: boolean) => { setHold(v === true); });
@@ -470,7 +496,8 @@ const aiLangNote = (fr: string) => (getLang() === 'fr' ? `\n\n${fr}` : '');
 const aiOpts = () => ({ claudePath: config.claudePath || undefined, model: config.aiModel, workDir: join(USER, 'ai') });
 
 async function aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }> {
-  if (!currentText) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
+  // A copied currency stack is not an item: nothing to build a goal on.
+  if (!currentText || !lastAnalysis?.item) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
   // The answer takes seconds: it applies to this item, not to one copied meanwhile.
   const forText = currentText, pool = lastAnalysis?.item?.pool;
   const ladders = await rpc<LadderBrief[]>({ type: 'ladders', text: forText });
@@ -507,7 +534,7 @@ async function aiGoal(wish: string): Promise<{ note: string; kind: string; error
 
 let recipes = '';
 async function aiExplain(question: string): Promise<string> {
-  if (!lastAnalysis?.ok) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
+  if (!lastAnalysis?.ok || !lastAnalysis.item) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
   if (!recipes) { try { recipes = readFileSync(join(DIST, 'recipes.md'), 'utf8'); } catch { recipes = '(none)'; } }
   const a = lastAnalysis;
   const ctx: AiContext = {

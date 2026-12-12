@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { emptyPrices, parseItemText, type PriceTable } from '@omenry/engine';
 import { LIFE_RES_RING, MAGIC_MACE, RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
 import {
-  buildQuery, currencyCheck, currencyToEx, currencyNames, defaultFilters, itemProps, q20Factor, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
+  buildQuery, currencyCheck, exchangeEstimate, exchangeHave, exchangeOffers, exchangeQuery, exchangeTag, currencyToEx, currencyNames, defaultFilters, itemProps, q20Factor, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
   pseudoTotals, RateLimiter, RateLimitError, statIndexOf, TradeClient, tradeCategory, verdictFor, type FetchLike, type Listing, type TradeData,
 } from '../src/main/trade.ts';
 
@@ -561,5 +561,77 @@ describe('Path of Exile 2 1.0', () => {
     const client = new TradeClient({ fetch: s.fetch, cacheDir: mkdtempSync(join(tmpdir(), 'omenry-trade-')), sleep: async () => undefined });
     expect(await client.league('Forbidden Rites')).toBe('Conquerors of Wraeclast');
     expect(await client.league('Standard')).toBe('Standard');
+  });
+});
+
+// Recorded 2026-12-12 on Conquerors of Wraeclast (have exalted + divine, want preserved-jawbone), accounts stripped.
+describe('currency exchange (bulk)', () => {
+  const answer = fx('live-jawbone-exchange.json');
+  const toEx = currencyToEx(prices, currencyNames(data));
+
+  it('finds the trade id of a stackable item by its name', () => {
+    expect(exchangeTag(data, 'Preserved Jawbone')).toBe('preserved-jawbone');
+    expect(exchangeTag(data, 'Not A Currency')).toBeUndefined();
+  });
+
+  it('offers exalts, or divines when one unit is worth a divine or more', () => {
+    expect(exchangeHave('preserved-jawbone', 6.5, 62)).toEqual(['exalted']);
+    expect(exchangeHave('preserved-jawbone', undefined, 62)).toEqual(['exalted']);
+    expect(exchangeHave('mirror', 50_000, 62)).toEqual(['divine', 'exalted']);
+    expect(exchangeHave('exalted', 1, 62)).toEqual(['divine']);
+    expect(exchangeHave('divine', 62, 62)).toEqual(['exalted']);
+    expect(exchangeQuery('preserved-jawbone', ['exalted'])).toEqual({
+      engine: 'new', query: { status: { option: 'online' }, have: ['exalted'], want: ['preserved-jawbone'] }, sort: { have: 'asc' },
+    });
+  });
+
+  it('reads the offers, cheapest unit price first, divines converted', () => {
+    const offers = exchangeOffers(answer, 'preserved-jawbone', toEx);
+    expect(offers).toHaveLength(61);
+    expect(offers[0]).toMatchObject({ pay: 1, currency: 'exalted', get: 1, unitEx: 1 });
+    expect(offers.every((o, i) => i === 0 || o.unitEx! >= offers[i - 1].unitEx!)).toBe(true);
+    // The site sorts by raw ratio: "1 divine" came first, it is the most expensive here.
+    expect(offers.at(-1)).toMatchObject({ currency: 'divine', unitEx: 5 * 393 });
+    const est = exchangeEstimate(offers);
+    expect(est.cheapestEx).toBe(1);
+    expect(est.typicalEx).toBe(2);
+  });
+
+  it('skips multi-offer listings, other items and unknown currencies', () => {
+    const offers = exchangeOffers({ result: {
+      a: { listing: { indexed: '2026-12-12T00:00:00Z', offers: [{ exchange: { currency: 'exalted', amount: 3 }, item: { currency: 'preserved-jawbone', amount: 2, stock: 8 } }] } },
+      b: { listing: { offers: [{ exchange: { currency: 'exalted', amount: 1 }, item: { currency: 'preserved-jawbone', amount: 1 } }, { exchange: { currency: 'divine', amount: 1 }, item: { currency: 'preserved-jawbone', amount: 60 } }] } },
+      c: { listing: { offers: [{ exchange: { currency: 'exalted', amount: 1 }, item: { currency: 'gnawed-jawbone', amount: 1 } }] } },
+      d: { listing: { offers: [{ exchange: { currency: 'mirror', amount: 1 }, item: { currency: 'preserved-jawbone', amount: 1 } }] } },
+    } }, 'preserved-jawbone', toEx);
+    expect(offers.map((o) => [o.unitEx, o.stock])).toEqual([[1.5, 8], [undefined, 1]]);
+    expect(exchangeEstimate([])).toEqual({});
+  });
+
+  it('one exchange request, the exchange URL, cached on repeat', async () => {
+    const calls: { url: string; body?: string }[] = [];
+    const res = (body: unknown, h: Record<string, string> = {}) => ({
+      ok: true, status: 200, headers: { get: (k: string) => h[k.toLowerCase()] ?? null }, json: async () => body, text: async () => JSON.stringify(body),
+    });
+    const fetch: FetchLike = async (url, init) => {
+      calls.push({ url, body: init?.body });
+      const d = /\/data\/(\w+)$/.exec(url);
+      if (d) return res(fx(`data-${d[1]}.json`));
+      if (url.includes('/exchange/')) return res(answer, { 'x-rate-limit-rules': 'Ip', 'x-rate-limit-ip': '5:15:60,10:90:300,30:300:1800', 'x-rate-limit-ip-state': '1:15:0,1:90:0,1:300:0' });
+      throw new Error(`unexpected ${url}`);
+    };
+    const client = new TradeClient({ fetch, cacheDir: mkdtempSync(join(tmpdir(), 'omenry-trade-')), sleep: async () => undefined });
+    const p = { ...prices, ex: { ...prices.ex, 'Preserved Jawbone': 6.5 } };
+    const r = await client.exchangeCheck('Preserved Jawbone', { prices: p });
+    const ex = calls.filter((c) => c.url.includes('/exchange/'));
+    expect(ex.map((c) => c.url)).toEqual(['https://www.pathofexile.com/api/trade2/exchange/poe2/Forbidden%20Rites']);
+    expect(JSON.parse(ex[0].body!).query.have).toEqual(['exalted']);
+    expect(r.url).toBe(`https://www.pathofexile.com/trade2/exchange/poe2/Forbidden%20Rites/${answer.id}`);
+    expect(r.total).toBe(61);
+    expect(r.offers).toHaveLength(10);
+    expect(r.cheapestEx).toBe(1);
+    expect((await client.exchangeCheck('Preserved Jawbone', { prices: p })).cached).toBe(true);
+    expect(calls.filter((c) => c.url.includes('/exchange/'))).toHaveLength(1);
+    await expect(client.exchangeCheck('Not A Currency', { prices: p })).rejects.toThrow('not on the currency exchange');
   });
 });

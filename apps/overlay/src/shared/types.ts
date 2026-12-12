@@ -140,8 +140,15 @@ export interface Analysis {
   plan?: PlanView;
   /** Advice limited to the ticked currencies. */
   tracking?: boolean;
+  /** A copied stack of currency (no item): its market value. The panel asks for the live exchange offers. */
+  currency?: CurrencyView;
   ms: number;
 }
+
+/** A stack of currency, essences, bones, omens...: poe.ninja value per unit (undefined: no market line). `league`:
+ *  the price table's; `tradeLeague`: the one set in Settings (empty: the current one). `copy` counts the player's copies,
+ *  so copying the same stack again checks the exchange again (a re-analysis after a setting change does not). */
+export interface CurrencyView { name: string; itemClass: string; stack: number; each?: number; league: string; tradeLeague: string; copy: number }
 
 export interface SpendView { runs: number; mean: number; p10: number; p50: number; p90: number; used: Record<string, number>; firstSteps: string[]; from: number; unit: string }
 

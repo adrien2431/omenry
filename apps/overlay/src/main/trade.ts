@@ -7,7 +7,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { priceOf, type ParsedItem, type ParsedMod, type PriceTable } from '@omenry/engine';
 import type {
-  DefaultFilterOptions, ItemFilters, Listing, PriceCheckFilters, PriceCheckResult, PriceEstimate, PropFilter, PropId,
+  DefaultFilterOptions, ExchangeOffer, ExchangeResult, ItemFilters, Listing, PriceCheckFilters, PriceCheckResult, PriceEstimate, PropFilter, PropId,
   StatFilter, TradeRarity, TradeStatKind, TradeStatus, Verdict,
 } from '../shared/trade-types.ts';
 
@@ -999,6 +999,58 @@ export function currencyCheck(parsed: ParsedItem, prices: PriceTable, league?: s
   };
 }
 
+// ---------------------------------------------------------------- bulk exchange (currency stacks)
+
+/** Trade id of a stackable item ("Preserved Jawbone" -> "preserved-jawbone"), from the site's static data. */
+export function exchangeTag(data: Pick<TradeData, 'static'>, name: string): string | undefined {
+  for (const g of data.static.result ?? []) for (const e of g.entries) if (e.id && e.id !== 'sep' && e.text === name) return e.id;
+  return undefined;
+}
+
+export function exchangeUrl(league: string, queryId: string): string {
+  return `${TRADE_SITE}/trade2/exchange/poe2/${encodeURIComponent(league)}${queryId ? `/${queryId}` : ''}`;
+}
+
+/** What to offer for the item. The site sorts offers by their raw ratio whatever the currency, and returns 100 at most:
+ *  under a divine a unit (poe.ninja) only exalts, so "1 divine" offers (never the cheapest) do not crowd out the exalt
+ *  ones; from a divine, divines and exalts, as the cheap exalt offers ("50 ex") sort after the divine ones. */
+export function exchangeHave(tag: string, unitEx: number | undefined, divineInEx: number): string[] {
+  if (tag === 'exalted') return ['divine'];
+  if (tag === 'divine') return ['exalted'];
+  return unitEx != null && divineInEx > 0 && unitEx >= divineInEx ? ['divine', 'exalted'] : ['exalted'];
+}
+
+export function exchangeQuery(tag: string, have: string[]) {
+  return { engine: 'new', query: { status: { option: 'online' }, have, want: [tag] }, sort: { have: 'asc' } };
+}
+
+/** Offers of a bulk exchange answer, cheapest unit price first. Listings with several offers (a seller trading many
+ *  things in one listing) are left out, as in Exiled Exchange 2. */
+export function exchangeOffers(answer: any, tag: string, toEx: (amount: number, currency: string) => number | undefined): ExchangeOffer[] {
+  const out: ExchangeOffer[] = [];
+  for (const r of Object.values(answer?.result ?? {}) as any[]) {
+    const offers = r?.listing?.offers;
+    if (!Array.isArray(offers) || offers.length !== 1) continue;
+    const o = offers[0];
+    const pay = Number(o?.exchange?.amount), get = Number(o?.item?.amount);
+    if (!(pay > 0) || !(get > 0) || (o.item.currency && o.item.currency !== tag)) continue;
+    const payEx = toEx(pay, String(o.exchange.currency));
+    out.push({
+      pay, currency: String(o.exchange.currency), get, stock: Number(o.item.stock) || get,
+      unitEx: payEx != null ? round4(payEx / get) : undefined, indexed: String(r.listing.indexed ?? ''), online: !!r.listing.account?.online,
+    });
+  }
+  return out.sort((a, b) => (a.unitEx ?? Infinity) - (b.unitEx ?? Infinity));
+}
+function round4(n: number) { return Math.round(n * 10000) / 10000; }
+
+/** Cheapest unit price, and the median of the ten cheapest sellers. */
+export function exchangeEstimate(offers: ExchangeOffer[]): { cheapestEx?: number; typicalEx?: number } {
+  const units = offers.map((o) => o.unitEx).filter((u): u is number => u != null);
+  if (!units.length) return {};
+  return { cheapestEx: units[0], typicalEx: median(units.slice(0, 10)) };
+}
+
 // ---------------------------------------------------------------- client
 
 export interface TradeClientOptions {
@@ -1026,11 +1078,12 @@ export interface PriceCheckOptions {
 
 export class TradeClient {
   /** Start conservative; the first answer's headers set the real rules. */
-  readonly limiters: { search: RateLimiter; fetch: RateLimiter; data: RateLimiter };
+  readonly limiters: { search: RateLimiter; fetch: RateLimiter; data: RateLimiter; exchange: RateLimiter };
   private data?: TradeData;
   private dataAt = 0;
   private dataLoading?: Promise<TradeData>;
   private results = new Map<string, { at: number; value: PriceCheckResult }>();
+  private exchanges = new Map<string, { at: number; value: ExchangeResult }>();
   private ua: string;
   private now: () => number;
   private sleep: (ms: number) => Promise<void>;
@@ -1042,6 +1095,8 @@ export class TradeClient {
     this.limiters = {
       search: new RateLimiter('search', [{ max: 1, period: 5, penalty: 60 }], this.now),
       fetch: new RateLimiter('fetch', [{ max: 1, period: 4, penalty: 10 }], this.now),
+      // Its own policy (trade-exchange-request-limit, 5:15:60 on 2026-12-12).
+      exchange: new RateLimiter('exchange', [{ max: 1, period: 5, penalty: 60 }], this.now),
       // Data endpoints are CDN-cached and send no rate headers: a loose rule, only to avoid hammering.
       data: new RateLimiter('data', [{ max: 6, period: 10, penalty: 60 }], this.now),
     };
@@ -1152,6 +1207,39 @@ export class TradeClient {
     }
     this.results.set(key, { at: this.now(), value: result });
     for (const [k, v] of this.results) if (this.now() - v.at > ttl) this.results.delete(k);
+    return result;
+  }
+
+  /** Bulk exchange check of a stackable item (currency, essences, bones, omens...): the cheapest live offers. */
+  async exchangeCheck(name: string, opts: PriceCheckOptions): Promise<ExchangeResult> {
+    const data = await this.loadData();
+    const league = await this.league(opts.league);
+    const tag = exchangeTag(data, name);
+    if (!tag) throw new TradeApiError(`${name} is not on the currency exchange.`);
+    const p = priceOf(opts.prices, name);
+    const have = exchangeHave(tag, p.estimate ? undefined : p.ex, opts.prices.divineInEx);
+    const body = exchangeQuery(tag, have);
+    const key = createHash('sha1').update(JSON.stringify(['exchange', league, body])).digest('hex');
+    const hit = this.exchanges.get(key);
+    const ttl = this.opts.resultTtlMs ?? RESULT_TTL;
+    if (hit && !opts.fresh && this.now() - hit.at < ttl) return { ...hit.value, cached: true };
+
+    const maxWait = this.opts.maxWaitMs ?? 5000;
+    await this.limiters.exchange.acquire(maxWait, this.sleep);
+    const res = await this.opts.fetch(`${TRADE_SITE}/api/trade2/exchange/poe2/${encodeURIComponent(league)}`, {
+      method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    this.limiters.exchange.update(res.headers, res.status);
+    const answer = await this.readJson(res, 'exchange');
+    const offers = exchangeOffers(answer, tag, currencyToEx(opts.prices, currencyNames(data)));
+    const queryId = String(answer.id ?? '');
+    const result: ExchangeResult = {
+      league, tag, queryId, url: exchangeUrl(league, queryId), total: Number(answer.total ?? offers.length), offers: offers.slice(0, 10),
+      ...exchangeEstimate(offers), divineInEx: opts.prices.divineInEx, checkedAt: new Date(this.now()).toISOString(),
+    };
+    if (opts.prices.league && opts.prices.league !== league) result.warning = `Currency values are from ${opts.prices.league}, listings from ${league}.`;
+    this.exchanges.set(key, { at: this.now(), value: result });
+    for (const [k, v] of this.exchanges) if (this.now() - v.at > ttl) this.exchanges.delete(k);
     return result;
   }
 

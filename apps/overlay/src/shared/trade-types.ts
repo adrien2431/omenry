@@ -123,3 +123,34 @@ export interface PriceCheckResult {
 
 /** What the UI can show while the limiter is busy. */
 export interface RateLimitInfo { kind: string; waitMs: number; rules: string }
+
+/** One seller on the bulk exchange (currency, essences, bones...): pays `pay` of `currency` for `get` of the item. */
+export interface ExchangeOffer {
+  pay: number;
+  currency: string;          // trade currency id the seller asks for ("exalted", "divine")
+  get: number;
+  stock: number;
+  /** Price of one unit in Exalted Orbs (undefined: the asked currency has no known price). */
+  unitEx?: number;
+  indexed: string;           // ISO date
+  online?: boolean;
+}
+
+/** Bulk exchange check of a stackable item: the cheapest live offers, like Exiled Exchange 2's "Bulk" tab. */
+export interface ExchangeResult {
+  league: string;
+  /** Trade id of the item ("preserved-jawbone"). */
+  tag: string;
+  queryId: string;
+  url: string;
+  total: number;
+  /** Cheapest first (at most 10). */
+  offers: ExchangeOffer[];
+  /** Per unit, in exalts: the cheapest offer, and the median of the cheapest ten (one bait offer does not move it). */
+  cheapestEx?: number;
+  typicalEx?: number;
+  divineInEx: number;
+  warning?: string;
+  cached?: boolean;
+  checkedAt: string;
+}

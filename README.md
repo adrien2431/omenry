@@ -18,6 +18,8 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
   know at a glance whether to keep, sell or vendor it.
 - **Price check.** Searches the official trade site like Exiled Exchange 2 does, right beside the moves. You tick
   the modifiers to match, and you get a price range, a suggested listing price, or a plain "vendor it".
+- **Currency value.** Copy a stack of currency, essences, bones, omens or runes: the panel shows its poe.ninja value,
+  the value of the stack, and the cheapest live offers on the official currency exchange.
 - **Target planner.** Pick the modifiers you want, sorted by how likely they are to roll at this item level (from
   the game's spawn weights); the planner finds the cheapest sequence of currency to get there and simulates the
   budget it takes.
