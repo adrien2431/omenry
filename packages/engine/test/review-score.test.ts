@@ -29,7 +29,7 @@ describe('goal weights on the 1.0 data', () => {
   it('the new 1.0 stats count: belt flask charge prefix, trap levels on amulets, wand projectile suffix, sceptre added damage', () => {
     for (const id of ['BeltFlaskChargeGeneration5', 'GlobalTrapSkillGemLevel3', 'SpellChanceForTwoAdditionalProjectiles2', 'NearbyAlliesAddedFireDamage9']) expect(game.hasMod(id), id).toBe(true);
     expect(score(game, item('Rawhide Belt', ['BeltFlaskChargeGeneration5']), goal('life-res'))).toBeGreaterThan(20);
-    expect(score(game, item('Gold Amulet', ['GlobalTrapSkillGemLevel3']), goal('attack'))).toBe(30);
+    expect(score(game, item('Gold Amulet', ['GlobalTrapSkillGemLevel3']), goal('attack'))).toBeCloseTo(3 * 7.2, 6); // measured: +7.2% damage per trap level
     expect(score(game, item('Bone Wand', ['SpellChanceForTwoAdditionalProjectiles2']), goal('spell'))).toBeGreaterThan(5);
     const fire = score(game, item('Shrine Sceptre', ['NearbyAlliesAddedFireDamage9']), goal('minion'));
     // Less than a T1 "Allies in your Presence deal (105-119)% increased Damage" (112).
@@ -66,7 +66,7 @@ describe('weapon DPS (1.0)', () => {
     expect(d.ele).toBeCloseTo(fire * p.aps!, 6);
     expect(dq.ele).toBeCloseTo(d.ele, 6);
     expect(dq.phys).toBeCloseTo(d.phys * 1.2, 6);
-    const extras = 5 * 10 + 2 * 10 + 35 * 0.3; // +5 trap levels, +2 trap limit, 35% trap cooldown recovery
+    const extras = 5 * 7.2 + 2 * 10 + 35 * 0.3; // +5 trap levels (7.2% each, measured), +2 trap limit, 35% trap cooldown recovery
     expect(score(game, s, goal('attack-dps'))).toBeCloseTo(d.total * (1 + extras / 100), 6);
     expect(defaultGoal(game, s).id).toBe('attack-dps');
     expect(gradeItem(game, s).goal.id).toBe('attack-dps');
@@ -236,5 +236,49 @@ describe('prices (poe.ninja, 1.0 league)', () => {
       expect(p.estimate, n).toBe(true);
       expect(p.ex, n).toBeGreaterThan(1);
     }
+  });
+});
+
+describe('attack skill levels count on attack weapons', () => {
+  // A player's Masterwork Trap: Perfect Essence of Battle (+3 to Level of all Attack Skills) turned a ~50 div item
+  // into a ~100 div one, while the advisor scored the mod 0 and called the essence a pure loss.
+  const trap = item('Masterwork Trap', ['LocalIncreasedPhysicalDamagePercent7', 'LocalAddedPhysicalDamageTwoHand9', 'LocalIncreasedAccuracy4',
+    'LocalIncreasedAttackSpeed4', 'LifeGainedFromEnemyDeath8', 'LocalLightRadiusAndAccuracy3']);
+
+  it('+3 to Level of all Attack Skills is worth more than the attack speed suffix it may replace', () => {
+    const dps = goal('attack-dps');
+    const swap = (from: string, to: string) => ({ ...trap, mods: trap.mods.map((m) => (m.id === from ? { id: to, side: 'suffix' as Side } : m)) });
+    expect(score(game, swap('LocalIncreasedAttackSpeed4', 'EssenceAttackSkillLevel2H1'), dps)).toBeGreaterThan(score(game, trap, dps));
+  });
+
+  it('the advisor sees a gain in Perfect Essence of Battle on that trap', () => {
+    const a = new Advisor(game, goal('attack-dps'), { prices: emptyPrices(), samples: 40 });
+    const ess = a.options(trap).find((o) => o.action.kind === 'essence' && o.action.essence === 'Perfect Essence of Battle');
+    expect(ess?.gain).toBeGreaterThan(0);
+  });
+});
+
+describe('skill level weights are the measured "% more damage" per gem level', () => {
+  // scripts/research/gem-levels.mjs on RePoE PoE2 1.0: attacks 5.35, traps 7.18, spells 15.86 (median, levels 20 -> 23).
+  const lv = (base: string, id: string, g: string) => score(game, item(base, [id]), goal(g)) / game.mod(id).stats[0].max;
+  it('attack, trap and spell levels', () => {
+    expect(lv('Gold Amulet', 'GlobalTrapSkillGemLevel3', 'attack')).toBeCloseTo(7.2, 6);
+    const melee = game.pool('Amulets').normal.map((e) => game.mod(e.mod)).find((m) => m.stats[0]?.id === 'melee_skill_gem_level_+')!;
+    expect(lv('Gold Amulet', melee.id, 'attack')).toBeCloseTo(5.3, 6);
+  });
+
+  it('"+1 to Level of all Skills" counts in the attack, spell and minion goals', () => {
+    const all = Object.values(game.data.mods).find((m) => m.stats.length === 1 && m.stats[0].id === 'all_skill_gem_level_+')!;
+    expect(all, 'all skills mod').toBeDefined();
+    for (const g of ['attack', 'spell', 'minion']) expect(goal(g).weights['all_skill_gem_level_+'], g).toBeGreaterThan(0);
+  });
+
+  it('on a trap weapon, "all Attack Skills" levels are trap levels', () => {
+    const t = item('Masterwork Trap', []);
+    const plus = (id: string) => score(game, { ...t, mods: [{ id, side: 'suffix' }] }, goal('attack-dps'));
+    expect(plus('EssenceAttackSkillLevel2H1')).toBeCloseTo(plus('GlobalTrapSkillGemLevelWeapon3'), 6);
+    // A custom goal weighting attack levels only still counts them on a trap weapon.
+    const custom: Goal = { id: 'c', label: 'levels', kind: 'weights', unit: 'pts', weights: { 'attack_skill_gem_level_+': 5.3 } };
+    expect(score(game, { ...t, mods: [{ id: 'EssenceAttackSkillLevel2H1', side: 'suffix' }] }, custom)).toBeCloseTo(3 * 5.3, 6);
   });
 });

@@ -102,8 +102,9 @@ Two kinds of answers:
 1. The player wants the item to get better at something (leveling, "more DPS", "best I can with my currency", "focus fire spells"):
    {"mode":"improve","goal":{"label":"<short>","unit":"pts","weights":{"<stat id>":<points per stat point>,...}},"note":"<one sentence>"}
    Use only stat ids from the list. Weights express how much one point of that stat is worth for the player's wish:
-   e.g. for fire spells: "spell_damage_+%":1, "fire_damage_+%":1, "fire_spell_skill_gem_level_+":15, "base_cast_speed_+%":1.2.
-   Typical scale: +1 skill level ~ 10-15, 1% increased damage = 1, 1 flat life = 1, 1% resistance = 1.2.
+   e.g. for fire spells: "spell_damage_+%":1, "fire_damage_+%":1, "fire_spell_skill_gem_level_+":16, "base_cast_speed_+%":1.2.
+   Typical scale (one gem level, measured in the game files): spell skill +16, trap skill +7.2, other attack skill +5.3;
+   1% increased damage = 1, 1 flat life = 1, 1% resistance = 1.2.
    Prefer a preset whenever one matches the wish: answer {"mode":"improve","preset":"<id>","note":"..."} instead.
    Presets: "attack-dps" (weapon attack DPS), "attack" (attack damage on rings, amulets, quivers and gloves: added damage,
    attack speed, crit), "spell", "minion", "life-res", "defences", "flask", "charm".
