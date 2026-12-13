@@ -94,7 +94,8 @@ export function parseItemText(text: string): ParsedItem {
     rest.push(stripMarkup(l));
   }
   if (item.rarity === 'Rare' || item.rarity === 'Unique') { item.name = rest[0] ?? ''; item.baseType = rest[1] ?? rest[0] ?? ''; }
-  else { item.name = rest[0] ?? ''; item.baseType = item.rarity === 'Normal' ? rest[0] ?? '' : ''; }
+  // Normal items prefix the base with their quality/socket tier ("Superior", "Exceptional"), which no base type carries.
+  else { item.name = rest[0] ?? ''; item.baseType = item.rarity === 'Normal' ? (rest[0] ?? '').replace(/^(Superior|Exceptional) /, '') : ''; }
 
   // Plain Ctrl+C: the explicit block is the first unannotated section after "Item Level" (see plainExplicits).
   const plain = !item.advanced && (item.rarity === 'Rare' || item.rarity === 'Magic');
