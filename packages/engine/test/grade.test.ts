@@ -35,12 +35,15 @@ describe('grade', () => {
     expect(['A', 'B']).toContain(g.tier);
   });
 
-  it('junk rare ring and low-level magic mace: C, vendor', () => {
-    for (const [n, t] of [['junk ring', S.RARE_RING], ['magic mace', S.MAGIC_MACE]] as const) {
-      const g = grade(t); show(n, g);
-      expect(g.tier).toBe('C');
-      expect(g.verdict).toBe('Vendor it');
-    }
+  it('junk rare ring and low-level magic mace: C; the ring is vendor trash, the mace a borderline leveling weapon', () => {
+    const ring = grade(S.RARE_RING), mace = grade(S.MAGIC_MACE);
+    show('junk ring', ring); show('magic mace', mace);
+    expect(ring.tier).toBe('C');
+    expect(ring.verdict).toBe('Vendor it');
+    // Measured melee levels (5.3%/level, not 10) shrink the ilvl 32 ideal: its 1-50 lightning is ~40% of it.
+    expect(mace.tier).toBe('C');
+    expect(mace.levelScore).toBeGreaterThan(0.38);
+    expect(mace.levelScore).toBeLessThan(0.45);
   });
 
   it('magic ilvl 82 top base with one low mod, and a white ilvl 82 top base: B "Good crafting base"', () => {

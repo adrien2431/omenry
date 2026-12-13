@@ -32,6 +32,11 @@ const PEN = { 'base_reduce_enemy_fire_resistance_%': 0.7, 'base_reduce_enemy_col
  *  its radius give, so every build goal values it. ~3.6 points at 24%: about one top Time-Lost damage roll. */
 const NOTABLE = { 'local_jewel_notable_passive_in_radius_effect_+%': 0.15 };
 
+/** "% more damage" per skill gem level, measured in the game files (median over released gems, levels 20 -> 23):
+ *  scripts/research/gem-levels.mjs on RePoE PoE2 1.0. Attacks scale by "Attack Damage: X% of base" (melee 5.25,
+ *  projectile 5.35, all attacks 5.35), the damage skills traps trigger 7.18, spells by their base damage 15.86. */
+const LEVEL = { attack: 5.3, trap: 7.2, spell: 16 };
+
 const CHARGES = {
   'local_max_charges_+%': 0.3, 'local_charges_added_+%': 0.5, 'local_charges_used_+%': -1, 'local_flask_gain_X_charges_every_minute': 2.5,
   'local_%_chance_to_gain_flask_charge_on_kill': 0.6,
@@ -42,12 +47,13 @@ export const GOALS: Goal[] = [
     id: 'attack-dps', label: 'Weapon DPS', kind: 'dps', unit: 'DPS', crit: true,
     description: 'Physical + elemental damage per second shown on the weapon, plus crit, skill levels and attack bonuses.',
     weights: {
-      // "% more damage" equivalents for non-local damage mods on a weapon
-      'melee_skill_gem_level_+': 10, 'projectile_skill_gem_level_+': 10, 'elemental_damage_with_attack_skills_+%': 0.5,
-      'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
+      // "% more damage" equivalents for non-local damage mods on a weapon. "all Attack Skills" (Perfect Essence of Battle).
+      'attack_skill_gem_level_+': LEVEL.attack, 'melee_skill_gem_level_+': LEVEL.attack, 'projectile_skill_gem_level_+': LEVEL.attack,
+      'elemental_damage_with_attack_skills_+%': 0.5,
+      'non_skill_base_all_damage_%_to_gain_as_physical': 1, 'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
       'chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks': 0.5,
       // 1.0 trap weapons (Shadow) are attack weapons: their trap levels, trap limit and trap cooldown.
-      'trap_skill_gem_level_+': 10, base_number_of_traps_allowed: 10, 'placing_traps_cooldown_recovery_+%': 0.3,
+      'trap_skill_gem_level_+': LEVEL.trap, base_number_of_traps_allowed: 10, 'placing_traps_cooldown_recovery_+%': 0.3,
     },
   },
   {
@@ -59,10 +65,13 @@ export const GOALS: Goal[] = [
       'elemental_damage_+%': 0.6, ...PEN, ...NOTABLE, // jewels
       // 1.0 wand / staff / focus prefixes: "% more Spell Damage", not diluted by other increases.
       'wand_mod_all_spell_damage_+%_final': 1.5, 'staff_mod_all_spell_damage_+%_final': 1.5, 'foci_mod_all_spell_damage_+%_final': 1.5,
-      'spell_skill_gem_level_+': 15, 'fire_spell_skill_gem_level_+': 9, 'cold_spell_skill_gem_level_+': 9, 'lightning_spell_skill_gem_level_+': 9,
+      'spell_skill_gem_level_+': LEVEL.spell, 'all_skill_gem_level_+': LEVEL.spell, 'fire_spell_skill_gem_level_+': 9, 'cold_spell_skill_gem_level_+': 9, 'lightning_spell_skill_gem_level_+': 9,
       'chaos_spell_skill_gem_level_+': 7, 'physical_spell_skill_gem_level_+': 6, 'base_cast_speed_+%': 1.2,
       'spell_critical_strike_chance_+%': 0.25, 'base_spell_critical_strike_multiplier_+': 0.4,
       'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
+      'non_skill_base_all_damage_%_to_gain_as_physical': 1, 'non_skill_base_all_damage_%_to_gain_as_chaos': 1,
+      // "of Elemental Damage" only: elemental spells, like "increased Elemental Damage" above.
+      'non_skill_base_elemental_damage_%_to_gain_as_cold': 0.6,
       'base_maximum_mana': 0.03, 'mana_regeneration_rate_+%': 0.05,
       // 1.0 wand / staff suffix: like the bow's "chance to fire an additional arrow", for projectile spells.
       'spell_skills_fire_2_additional_projectiles_final_chance_%': 0.5,
@@ -72,7 +81,8 @@ export const GOALS: Goal[] = [
     id: 'minion', label: 'Minions', kind: 'weights', unit: 'pts',
     description: 'Minion levels, minion damage and speed, Spirit.',
     weights: {
-      'minion_skill_gem_level_+': 15, 'allies_in_presence_damage_+%': 1, 'allies_in_presence_attack_speed_+%': 1.2, 'allies_in_presence_cast_speed_+%': 1.2,
+      // shortcut: 15 per minion level is not measured (RePoE has no gem level -> minion level table); measure it when it does.
+      'minion_skill_gem_level_+': 15, 'all_skill_gem_level_+': 15, 'allies_in_presence_damage_+%': 1, 'allies_in_presence_attack_speed_+%': 1.2, 'allies_in_presence_cast_speed_+%': 1.2,
       'allies_in_presence_critical_strike_chance_+%': 0.25, 'allies_in_presence_critical_strike_multiplier_+': 0.4, 'local_spirit_+%': 0.6,
       'base_spirit_from_equipment': 0.4, 'minion_maximum_life_+%': 0.4, 'allies_in_presence_resist_all_elements_%': 0.5, 'presence_area_+%': 0.05,
       // Sceptre "Allies in your Presence deal X to Y added Attack Damage": per point of each end, so 0.6 per point of the
@@ -116,11 +126,11 @@ export const GOALS: Goal[] = [
     id: 'attack', label: 'Attack damage', kind: 'weights', unit: '% dmg', addedAttack: 1,
     description: 'Attack damage from jewellery, quivers, gloves and jewels: added damage, attack speed, crit, skill levels, in "% more damage" equivalents.',
     weights: {
-      'attack_speed_+%': 1, 'melee_skill_gem_level_+': 10, 'projectile_skill_gem_level_+': 10, 'damage_+%_with_bow_skills': 0.5,
-      'trap_skill_gem_level_+': 10, 'trap_damage_+%': 0.5,
+      'attack_speed_+%': 1, 'attack_skill_gem_level_+': LEVEL.attack, 'all_skill_gem_level_+': LEVEL.attack, 'melee_skill_gem_level_+': LEVEL.attack,
+      'projectile_skill_gem_level_+': LEVEL.attack, 'damage_+%_with_bow_skills': 0.5, 'trap_skill_gem_level_+': LEVEL.trap, 'trap_damage_+%': 0.5,
       'elemental_damage_with_attack_skills_+%': 0.5, 'attack_critical_strike_chance_+%': 0.15, 'critical_strike_chance_+%': 0.15,
       'attack_critical_strike_multiplier_+': 0.2, 'base_critical_strike_multiplier_+': 0.2, accuracy_rating: 0.03, 'base_chance_to_pierce_%': 0.1,
-      'chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks': 0.5,
+      'chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks': 0.5, 'non_skill_base_all_damage_%_to_gain_as_physical': 1,
       'non_skill_base_all_damage_%_to_gain_as_fire': 1, 'non_skill_base_all_damage_%_to_gain_as_cold': 1, 'non_skill_base_all_damage_%_to_gain_as_lightning': 1,
       // Jewels: "increased" attack damage is diluted by the other increases (~1/3 of a "more"), half the weight of attack
       // speed like the bow skills damage above; narrower kinds (one weapon, melee or projectile only) a little less.
@@ -220,6 +230,13 @@ export function weaponDps(game: Game, s: ItemState, t = totals(game, s)): Weapon
 
 export function score(game: Game, s: ItemState, goal: Goal): number {
   const t = totals(game, s);
+  // A trap weapon's attacks are its trap skills: its "all Attack Skills" levels are trap levels (7.2%, not 5.3%).
+  // Only for goals that value trap levels above attack levels: a custom goal on attack levels alone keeps them.
+  const w = (k: string) => goal.weights[k] ?? 0;
+  if (t['attack_skill_gem_level_+'] && w('trap_skill_gem_level_+') > w('attack_skill_gem_level_+') && game.base(s.base)?.tags.includes('trap')) {
+    t['trap_skill_gem_level_+'] = (t['trap_skill_gem_level_+'] ?? 0) + t['attack_skill_gem_level_+'];
+    delete t['attack_skill_gem_level_+'];
+  }
   let extra = 0;
   const def = goal.kind === 'weights' ? localDefence(game, s, t, goal) : undefined;
   for (const [k, w] of Object.entries(goal.weights)) if (t[k] && !def?.priced.has(k)) extra += w * t[k];
