@@ -4,6 +4,12 @@ import { parseCurrencyStack, parseItemText, stripMarkup } from '../src/index.ts'
 import * as S from './samples.ts';
 
 describe('parser', () => {
+  it('drops the Superior/Exceptional prefix from a normal item base type', () => {
+    const text = 'Item Class: Boots\nRarity: Normal\nExceptional Drakeskin Boots\n--------\nEvasion Rating: 255\n--------\nItem Level: 80';
+    expect(parseItemText(text).baseType).toBe('Drakeskin Boots');
+    expect(parseItemText(text.replace('Exceptional', 'Superior')).baseType).toBe('Drakeskin Boots');
+  });
+
   it('reads mod headers: side, name, tier and tags', () => {
     const it = parseItemText(S.RARE_AMULET);
     expect(it.itemClass).toBe('Amulets');

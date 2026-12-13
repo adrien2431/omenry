@@ -486,7 +486,7 @@ const PROP_TEXT: Record<PropId, string> = {
 
 /** Resolves the base type of a magic item from its name with the trade items list (longest match). */
 export function resolveBaseType(parsed: ParsedItem, data?: Pick<TradeData, 'items'>): string {
-  if (parsed.baseType) return parsed.baseType.replace(/^Superior /, '');
+  if (parsed.baseType) return parsed.baseType;
   if (!data) return '';
   let best = '';
   for (const g of data.items.result) {
