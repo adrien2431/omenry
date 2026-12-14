@@ -307,11 +307,14 @@ describe('query', () => {
     expect(q.query.stats[1]).toMatchObject({ type: 'count', value: { min: 1 } });
     expect(q.query.stats[1].filters).toHaveLength(2);
     expect(q.query.type).toBeUndefined();
+    // "Exalted Orb Equivalent" sorts currencies the site cannot convert (1 Orb of Chance, worth ~24 ex) before 1 ex listings.
+    expect(q.query.filters.trade_filters.filters.price).toEqual({ option: 'exalted_divine' });
   });
-  it('matches the query recorded in the live run (minus flat evasion, now off by default)', () => {
+  it('matches the query recorded in the live run (minus flat evasion, now off by default; plus the price currency)', () => {
     const f = defaultFilters(parseItemText(RARE_RING), { data });
     const recorded = fx('live-ring-query.json');
     recorded.query.stats[0].filters = recorded.query.stats[0].filters.filter((x: { id: string }) => x.id !== 'explicit.stat_2144192055');
+    recorded.query.filters.trade_filters.filters.price = { option: 'exalted_divine' };
     expect(buildQuery(f)).toEqual(recorded);
   });
 });

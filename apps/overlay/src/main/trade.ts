@@ -771,6 +771,8 @@ export function buildQuery(filters: PriceCheckFilters, status: TradeStatus = 'av
   if (item.fractured?.enabled) set('misc_filters', 'fractured_item', { option: String(item.fractured.value) });
   // Group listings by account so one seller with 10 copies does not fill the page.
   set('trade_filters', 'collapse', { option: 'true' });
+  // Not "Exalted Orb Equivalent": it sorts currencies the site cannot convert (1 Orb of Chance, ~24 ex) before 1 ex listings.
+  set('trade_filters', 'price', { option: 'exalted_divine' });
 
   for (const s of stats) {
     if (!s.enabled) continue;
