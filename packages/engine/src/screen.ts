@@ -6,7 +6,11 @@
 export interface Pixels { data: Uint8Array; width: number; height: number; channels: 3 | 4; rgb?: boolean }
 export interface Rect { x: number; y: number; w: number; h: number }
 /** One line read by the OCR, its box in the pixels of what was read. */
-export interface OcrLine { text: string; x: number; y: number; w: number; h: number }
+export interface OcrLine {
+  text: string; x: number; y: number; w: number; h: number;
+  /** Where each word of the text ends, from the line's left (the OCR's own boxes); unset when not known. */
+  ends?: number[];
+}
 
 /** Whether a pixel belongs to what a finder looks for, from its red, green and blue. */
 export type ColorTest = (r: number, g: number, b: number) => boolean;
@@ -45,7 +49,7 @@ export function findCardStack(img: Pixels, lit: ColorTest): (Rect & { cards: num
     if (run[y] < 0.2 * w) { y++; continue; }
     const top = y;
     while (y < h && run[y] >= 0.12 * w) y++;
-    if (y - top >= 2) bands.push(band(on, luma, w, top, y - 1));
+    if (y - top >= 2) bands.push(...bandOrCards(on, luma, w, top, y - 1));
   }
   // The stack: the most cards sharing a left edge.
   let cards: Band[] = [];
@@ -64,6 +68,30 @@ export function findCardStack(img: Pixels, lit: ColorTest): (Rect & { cards: num
   for (const b of inside) if (b.top > bottom && b.top - bottom <= tall) bottom = b.bottom;
   const x1 = Math.min(w - 1, right + 3);
   return { x: 0, y: top, w: x1 + 1, h: bottom - top + 1, cards: cards.length };
+}
+
+/** A band, or the cards it holds: on a panel drawn bright, the gaps between cards and the page around them are of the
+ *  cards' colour, so the cards run together into one band too tall to be a card. The gaps stay clearly darker than
+ *  the cards (under 0.66 of the brightest row, a row of runes over 0.75): the band is cut there, and its parts kept
+ *  when one of them is a card. */
+function bandOrCards(on: Uint8Array, luma: Uint8Array, w: number, top: number, bottom: number): Band[] {
+  const whole = band(on, luma, w, top, bottom);
+  if (whole.card || whole.right < whole.left) return [whole];
+  const mean: number[] = [];
+  for (let y = top; y <= bottom; y++) {
+    let t = 0;
+    for (let x = whole.left; x <= whole.right; x++) t += luma[y * w + x];
+    mean.push(t / (whole.right - whole.left + 1));
+  }
+  const lit = 0.7 * Math.max(...mean);
+  const parts: Band[] = [];
+  for (let y = top; y <= bottom;) {
+    if (mean[y - top] < lit) { y++; continue; }
+    const start = y;
+    while (y <= bottom && mean[y - top] >= lit) y++;
+    if (y - start >= 2 && y - start < bottom - top + 1) parts.push(band(on, luma, w, start, y - 1));
+  }
+  return parts.some((b) => b.card) ? parts : [whole];
 }
 
 /** The columns a band of rows fills (more than half its rows matching, small gaps bridged), and whether it is a card:

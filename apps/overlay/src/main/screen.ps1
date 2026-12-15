@@ -105,7 +105,8 @@ function Read-Text([string]$path, [double]$scale) {
       $r = $w.BoundingRect
       $x0 = [Math]::Min($x0, $r.X); $y0 = [Math]::Min($y0, $r.Y); $x1 = [Math]::Max($x1, $r.X + $r.Width); $y1 = [Math]::Max($y1, $r.Y + $r.Height)
     }
-    @{ text = $line.Text; x = [int]($x0 / $s); y = [int]($y0 / $s); w = [int](($x1 - $x0) / $s); h = [int](($y1 - $y0) / $s) }
+    $ends = @(foreach ($w in $line.Words) { [int](($w.BoundingRect.X + $w.BoundingRect.Width - $x0) / $s) })
+    @{ text = $line.Text; x = [int]($x0 / $s); y = [int]($y0 / $s); w = [int](($x1 - $x0) / $s); h = [int](($y1 - $y0) / $s); ends = $ends }
   }
   @{ lang = $engine.RecognizerLanguage.LanguageTag; lines = @($lines | Where-Object { $_ }) }
 }
@@ -124,7 +125,7 @@ while ($true) {
         $small = [Math]::Min([double]$q.scale, 1); if ($small -le 0) { $small = 1 }
         [ScreenGrab]::Save($q.x, $q.y, $q.w, $q.h, [Math]::Max(1, [int]($q.w * $small)), [Math]::Max(1, [int]($q.h * $small)), $q.file)
         $out = Read-Text $q.file $q.scale
-        if ($small -lt 1) { foreach ($l in $out.lines) { $l.x = [int]($l.x / $small); $l.y = [int]($l.y / $small); $l.w = [int]($l.w / $small); $l.h = [int]($l.h / $small) } }
+        if ($small -lt 1) { foreach ($l in $out.lines) { $l.x = [int]($l.x / $small); $l.y = [int]($l.y / $small); $l.w = [int]($l.w / $small); $l.h = [int]($l.h / $small); $l.ends = @($l.ends | ForEach-Object { [int]($_ / $small) }) } }
       }
       'ocrFile' { $out = Read-Text $q.file $q.scale }
       default { throw "Unknown op $($q.op)" }

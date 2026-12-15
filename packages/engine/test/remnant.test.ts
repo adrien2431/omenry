@@ -97,6 +97,28 @@ describe('runic remnant', () => {
     expect(readRemnantRewards([{ text: '1x Masterwork Rune ab', x: 700, y: 0, w: 380, h: 30 }], p).map((x) => x.name)).toEqual(['Masterwork Rune']);
     expect(readRemnantRewards([{ text: '1x Perfect Orb of Nothing', x: 600, y: 0, w: 470, h: 30 }], p).map((x) => x.known)).toEqual([]);
   });
+
+  it('cuts a line at the end of its last kept word when the OCR gives word boxes', () => {
+    const p = prices();
+    Object.assign(p.ex, { 'Greater Regal Orb': 1.82, 'Greater Chaos Orb': 18.93, 'Greater Exalted Orb': 12.81 });
+    // Windows OCR, read 2x larger, of a 6-reward panel at 2000x1113 (December 2026): a rune's edge is read as "C" a
+    // gap after the name, so cutting by letter count would end it 17 px past the others and drop the best reward.
+    const r = readRemnantRewards([
+      { text: 'Ruweshape Combinatjows', x: 222, y: 42, w: 194, h: 31, ends: [82, 194] },
+      { text: '3x Greater Regal Orb', x: 402, y: 140, w: 200, h: 22, ends: [20, 100, 156, 200] },
+      { text: '3x Greater Chaos Orb C', x: 395, y: 234, w: 247, h: 22, ends: [20, 99, 164, 206, 247] },
+      { text: '3x Greater Exalted Orb', x: 384, y: 328, w: 218, h: 19, ends: [20, 99, 176, 218] },
+      { text: 'lx Greater Chaos Orb', x: 398, y: 378, w: 204, h: 18, ends: [17, 96, 161, 204] },
+      { text: 'lx Greater Exalted Orb', x: 386, y: 432, w: 214, h: 18, ends: [17, 96, 173, 214] },
+      { text: 'lx Greater Regal Orb', x: 404, y: 487, w: 196, h: 22, ends: [17, 96, 154, 196] },
+    ], p);
+    expect(r.map((x) => `${x.count}x ${x.name}`)).toEqual([
+      '3x Greater Regal Orb', '3x Greater Chaos Orb', '3x Greater Exalted Orb', '1x Greater Chaos Orb', '1x Greater Exalted Orb', '1x Greater Regal Orb',
+    ]);
+    expect(r[1].line.x + r[1].line.w).toBe(601);
+    expect(pickRemnant(r, 10).best?.name).toBe('Greater Chaos Orb');
+    expect(pickRemnant(r, 10).best?.count).toBe(3);
+  });
 });
 
 // Small GDI-like captures (200 px wide, blue first) of the left half of the game window: Runeshape Combinations panels
@@ -139,6 +161,18 @@ describe('runic remnant panel on screen', () => {
     expect(r.y + r.h).toBeGreaterThan(59);
   });
 
+  it('finds a panel drawn bright, its page and the gaps between cards of the cards\' colour', () => {
+    // 2000x1113, December 2026: 6 cards (three of two rows: runes, then the reward) from row 28 to 115, the page under
+    // them nearly as light as the cards; the whole capture brighter than usual.
+    const r = findRemnantPanel(fixture('panel-7'))!;
+    // The last card starts with two highlighted runes: it joins the stack as the band just below it.
+    expect(r.cards).toBeGreaterThanOrEqual(5);
+    expect(r.x).toBe(0);
+    expect(r.y).toBeLessThanOrEqual(28);
+    expect(r.y + r.h).toBeGreaterThan(115);
+    expect(r.y + r.h).toBeLessThan(125);
+  });
+
   // The game's brightness and gamma settings, HDR, and a smaller UI change the capture; the panel stays a panel.
   const LOOKS: [string, (img: Pixels) => Pixels][] = [
     ['darker', (img) => tone(img, (v) => v * 0.7)],
@@ -151,7 +185,7 @@ describe('runic remnant panel on screen', () => {
     ['UI 75%', (img) => shrink(img, 0.75)],
   ];
   it.each(LOOKS)('finds every panel %s', (_, look) => {
-    for (const name of ['panel-1', 'panel-2', 'panel-3', 'panel-4', 'panel-5', 'panel-6']) expect(findRemnantPanel(look(fixture(name))), name).toBeDefined();
+    for (const name of ['panel-1', 'panel-2', 'panel-3', 'panel-4', 'panel-5', 'panel-6', 'panel-7']) expect(findRemnantPanel(look(fixture(name))), name).toBeDefined();
   });
   it.each(LOOKS)('finds nothing in game scenes %s', (_, look) => {
     for (const name of ['world-1', 'world-2', 'world-3', 'world-4', 'world-5']) expect(findRemnantPanel(look(fixture(name))), name).toBeUndefined();
