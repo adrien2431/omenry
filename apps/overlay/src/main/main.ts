@@ -2,21 +2,26 @@
 // In game: a transparent click-through overlay attached to the "Path of Exile 2" window (electron-overlay-window,
 // the same model as Exiled Exchange 2). It reacts when YOU copy an item with Ctrl+Alt+C: a passive key listener sees
 // the key press and we read the clipboard once for it (GGG: one read per manual key press). We never send keys or
-// clicks to the game, never read its memory or files. The one exception to "never its screen": the Remnant key reads the
-// Runeshape Combinations panel, which the game cannot copy (ocr.ts), once per press.
+// clicks to the game, never read its memory or files. The one exception to "never its screen": while the game has focus,
+// a small capture a few times a second looks for the panels the game cannot copy (the Runeshape Combinations of a
+// Runic Remnant, the Well of Souls) and reads them (screen-watch.ts, scanners/). Settings turn it off.
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, screen, shell, Tray } from 'electron';
 import { Worker } from 'node:worker_threads';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OverlayController, OVERLAY_WINDOW_OPTS } from 'electron-overlay-window';
-import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, pickRemnant, readRemnantRewards, GOALS, type PriceTable, type RemnantReward, type TargetSpec } from '@omenry/engine';
+import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, GOALS, type PriceTable, type TargetSpec } from '@omenry/engine';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
 import { TradeClient } from './trade.ts';
 import { startUpdater, type Updater } from './updater.ts';
-import { captureWindow, ocrImage } from './ocr.ts';
+import { ScreenReader } from './screen.ts';
+import { ScreenWatcher, type Scanner } from './screen-watch.ts';
+import { remnantScanner } from './scanners/remnant.ts';
+import { wellScanner } from './scanners/well.ts';
 import { getLang, pickLang, setLang, t } from '../shared/i18n.ts';
 import type { PriceCheckFilters } from '../shared/trade-types.ts';
-import { DEFAULT_CONFIG, type Analysis, type AltView, type Config, type AiContext, type RemnantView, type UpdateStatus } from '../shared/types.ts';
+import { DEFAULT_CONFIG, type Analysis, type AltView, type Config, type AiContext, type UpdateStatus } from '../shared/types.ts';
 import { ask, cancelAll, cleanAiDir, GOAL_SYSTEM, goalPrompt, parseJsonAnswer, strategySystem, strategyPrompt, type LadderBrief } from './ai.ts';
 
 const STANDALONE = process.argv.includes('--no-overlay') || process.argv.includes('--standalone');
@@ -77,6 +82,8 @@ function loadConfig() {
   // Older configs counted stacks (inventory); the currency picker replaced that.
   delete (config as Partial<Config> & { inventory?: unknown; useInventory?: unknown }).inventory;
   delete (config as Partial<Config> & { useInventory?: unknown }).useInventory;
+  // 0.9.0 read the Remnant on a key press; it is watched now.
+  delete (config as Partial<Config> & { remnantKey?: unknown }).remnantKey;
   applyLang();
 }
 /** Tray and toasts follow the panel language. */
@@ -179,6 +186,7 @@ async function analyze(text: string, show = false) {
     ++analyzeSeq;
     if (show) currencyCopy++;
     currentText = text;
+    screenWatch.reread();
     lastAnalysis = currencyAnalysis(stack); lastSeq = analyzeSeq;
     send('analysis', lastAnalysis);
     if (show) showPanel();
@@ -189,6 +197,8 @@ async function analyze(text: string, show = false) {
   if (seq !== analyzeSeq) return;
   if (!quick.ok && quick.error === 'currency') return;
   currentText = text;
+  // A panel read against the copied item (the Well of Souls) is judged again on this one.
+  screenWatch.reread();
   lastAnalysis = quick; lastSeq = seq;
   send('analysis', { ...quick, planPending: !!config.target });
   if (show) showPanel();
@@ -263,7 +273,7 @@ function readItemFromClipboard(before: string) {
     if (t === before && waited < COPY_WAIT_MS) { setTimeout(poll, COPY_POLL_MS); return; }
     const name = t.replace(/\r/g, '').split('\n').slice(0, 4).find((l, i) => i > 0 && !/^(Item Class|Rarity):/.test(l));
     log('copy', isItemText(t) ? name : '(not an item)', t === before ? `unchanged after ${waited} ms` : `${waited} ms`);
-    if (isItemText(t)) { clearRemnant(); void analyze(t, true).catch((err) => send('toast', String(err.message ?? err))); }
+    if (isItemText(t)) void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
   };
   poll();
 }
@@ -274,7 +284,6 @@ function watchCopyKey() {
   let ctrl = false, armed = false, before = '';
   // Ctrl is tracked even while our own Ctrl+Alt+C is on its way: the user may let go of Ctrl meanwhile.
   uIOhook.on('keydown', (e) => {
-    if (e.keycode === UiohookKey.Escape) clearRemnant(); // Esc closes the game's Remnant panel too
     if (CTRL.has(e.keycode)) ctrl = true;
     else if (!injecting && e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) {
       // The clipboard before this copy (key repeat while C is held must not take the new copy for the old one).
@@ -308,59 +317,46 @@ function copyFromGame(held: string[]) {
   setTimeout(() => { injecting = false; readItemFromClipboard(before); }, 150);
 }
 
-// ---------------- Runic Remnant ----------------
-// The Remnant key captures the game window, reads the Runeshape Combinations with the Windows OCR, prices each reward
-// and frames the one to take over the game's own row (or says skip). Shown until Esc, another copy, or a minute.
-const REMNANT_SHOW_MS = 60_000;
-let remnantBusy = false, remnantTimer: NodeJS.Timeout | undefined;
-/** The last rewards read, kept to re-price them when the threshold changes. k: image pixels per window DIP. */
-let lastRemnant: { rewards: RemnantReward[]; k: number; image?: string } | undefined;
-function remnantView(): RemnantView | null {
-  if (!lastRemnant) return null;
-  const { rewards, k, image } = lastRemnant;
-  const pick = pickRemnant(rewards, config.remnantMinEx);
-  return {
-    skip: pick.skip, minEx: pick.minEx, image,
-    rows: rewards.map((r) => ({
-      name: r.name, count: r.count, known: r.known, each: r.each, estimate: r.estimate, value: r.value, best: r === pick.best && !pick.skip,
-      box: { x: r.line.x / k, y: r.line.y / k, w: r.line.w / k, h: r.line.h / k },
-    })),
-  };
+// ---------------- screen scanners ----------------
+// While the game has focus, the watcher looks for the panels the game cannot copy and writes over them (screen-watch.ts);
+// each scanner knows one panel (scanners/).
+let screenReader: ScreenReader | undefined;
+const reader = () => (screenReader ??= new ScreenReader(log));
+const scanners: Scanner<any>[] = [
+  remnantScanner(() => ({ on: config.remnantWatch, minEx: config.remnantMinEx, prices, overrides: config.priceOverrides })),
+  // Judged on the last copied item when it is the one in the Well (engine well.ts).
+  wellScanner({ on: () => config.wellWatch, rate: (panel) => rpc({ type: 'well', panel, text: currentText, config }) }),
+];
+const screenWatch = new ScreenWatcher({
+  game: gameRect,
+  grab: (r, width) => unseen(() => reader().grab(r, width)),
+  // The last capture of each panel read stays in the settings folder (remnant.png), to see what was read; a search's
+  // (the whole window) is deleted once read.
+  ocr: async (r, { id, scale, keep }) => {
+    const file = keep ? join(USER, `${id}.png`) : join(tmpdir(), `omenry-${id}-search.png`);
+    try { return await unseen(() => reader().ocr(r, { file, scale })); } finally { if (!keep) rmSync(file, { force: true }); }
+  },
+  draw: (id, marks) => send('marks', { id, marks }),
+  log,
+}, scanners);
+/** The game window in physical screen pixels, and physical pixels per window DIP. */
+function gameRect() {
+  if (!win) return undefined;
+  const b = win.getBounds(), p = screen.dipToScreenRect(null, b);
+  return p.width > 0 && b.width > 0 ? { rect: { x: p.x, y: p.y, w: p.width, h: p.height }, k: p.width / b.width } : undefined;
 }
-function showRemnant(rewards: RemnantReward[], k: number, image?: string) {
-  clearTimeout(remnantTimer);
-  lastRemnant = { rewards, k, image };
-  send('remnant', remnantView());
-  if (!image) remnantTimer = setTimeout(clearRemnant, REMNANT_SHOW_MS);
+/** The overlay stays out of its own captures (Windows display affinity): its marks are never read as the game. The
+ *  screen shows the change on the next frames, so the capture waits for them. */
+const UNSEEN_MS = 50;
+async function unseen<T>(fn: () => Promise<T>): Promise<T> {
+  if (!win) return fn();
+  win.setContentProtection(true);
+  try { await new Promise((r) => setTimeout(r, UNSEEN_MS)); return await fn(); } finally { win?.setContentProtection(false); }
 }
-function clearRemnant() {
-  clearTimeout(remnantTimer);
-  if (!lastRemnant) return;
-  lastRemnant = undefined;
-  send('remnant', null);
-}
-async function readRemnant(file: string, k: number, image?: string) {
-  const t0 = Date.now();
-  const { lines } = await ocrImage(file);
-  const rewards = readRemnantRewards(lines, prices, config.priceOverrides);
-  log('remnant', rewards.map((r) => `${r.count}x ${r.name}${r.value !== undefined ? ` ${r.value.toFixed(1)} ex` : ' ?'}`).join(', ') || `nothing in ${lines.length} lines`, `ocr ${Date.now() - t0} ms`);
-  if (!rewards.length) { clearRemnant(); send('toast', t('No Runeshape Combinations read. Open the Runic Remnant panel, then press {k}.', { k: config.remnantKey })); return; }
-  showRemnant(rewards, k, image);
-}
-async function scanRemnant() {
-  if (remnantBusy || !win) return;
-  remnantBusy = true;
-  try {
-    const file = join(USER, 'remnant.png');
-    // The overlay stays out of its own capture (Windows display affinity), so old frames are never read as text.
-    win.setContentProtection(true);
-    let k: number;
-    try { await new Promise((r) => setTimeout(r, 50)); ({ k } = await captureWindow(win.getBounds(), file)); } finally { win.setContentProtection(false); }
-    await readRemnant(file, k);
-  } catch (err) {
-    log('remnant', String(err));
-    send('toast', String((err as Error).message ?? err));
-  } finally { remnantBusy = false; }
+/** Watches while the game has focus; forgets every panel once the game window is gone. */
+function watchScreen() {
+  if (!attached) screenWatch.forgetAll();
+  screenWatch.update(!STANDALONE && attached && gameActive);
 }
 
 // ---------------- overlay window ----------------
@@ -426,7 +422,6 @@ function registerShortcuts() {
     else { send('panel', { visible: true }); setInteractive(true); }
   });
   if (!ok) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.overlayKey }));
-  if (config.remnantKey && !globalShortcut.register(normKey(config.remnantKey), () => void scanRemnant())) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.remnantKey }));
   if (!config.copyKey || isNativeCopyKey(config.copyKey)) return;
   const copy = normKey(config.copyKey);
   const held = copy.split('+').slice(0, -1).map((m) => (/^ctrl$/i.test(m) ? 'Ctrl' : /^alt$/i.test(m) ? 'Alt' : m));
@@ -463,10 +458,11 @@ function createWindow() {
     registerShortcuts();
     attached = true;
     send('attached', true);
+    watchScreen();
   });
-  OverlayController.events.on('focus', () => { gameActive = true; hold = false; if (interactive) { interactive = false; send('interactive', false); } registerShortcuts(); });
-  OverlayController.events.on('blur', () => { gameActive = false; if (!interactive) globalShortcut.unregisterAll(); });
-  OverlayController.events.on('detach', () => { gameActive = false; attached = false; send('attached', false); });
+  OverlayController.events.on('focus', () => { gameActive = true; hold = false; if (interactive) { interactive = false; send('interactive', false); } registerShortcuts(); watchScreen(); });
+  OverlayController.events.on('blur', () => { gameActive = false; if (!interactive) globalShortcut.unregisterAll(); watchScreen(); });
+  OverlayController.events.on('detach', () => { gameActive = false; attached = false; send('attached', false); watchScreen(); });
   OverlayController.attachByTitle(win, config.windowTitle, { hasTitleBarOnMac: true });
 }
 
@@ -534,13 +530,16 @@ function ipc() {
   ipcMain.handle('catalog', () => rpc({ type: 'catalog' }));
   ipcMain.handle('set-config', async (_e, patch: Partial<Config>) => {
     const leagueChanged = patch.league !== undefined && patch.league !== config.league;
-    const keyChanged = (['overlayKey', 'copyKey', 'remnantKey'] as const).some((k) => patch[k] !== undefined && patch[k] !== config[k]);
+    const keyChanged = (['overlayKey', 'copyKey'] as const).some((k) => patch[k] !== undefined && patch[k] !== config[k]);
     config = { ...config, ...patch };
     saveConfig();
     if (keyChanged && gameActive) registerShortcuts();
     if (patch.lang !== undefined) { applyLang(); refreshTray(); }
     if (leagueChanged) void refreshPrices(true);
-    if (patch.remnantMinEx !== undefined && lastRemnant) send('remnant', remnantView());
+    watchScreen();
+    // What is shown may rest on a setting (the goal, the skip threshold, the language): judged and drawn again.
+    screenWatch.reread();
+    screenWatch.refresh();
     reanalyze();
     return config;
   });
@@ -561,10 +560,14 @@ function ipc() {
   ipcMain.handle('ai-goal', async (_e, wish: string) => aiGoal(wish));
   ipcMain.handle('ai-explain', async (_e, question: string) => aiExplain(question));
   ipcMain.on('ai-cancel', () => cancelAll());
-  // Standalone test: read a saved screenshot of the Remnant panel, shown under the frames.
-  ipcMain.handle('remnant-image', async (_e, file: string) => {
+  // Standalone test: every scanner reads a saved screenshot of the game, its marks drawn over it (1 image pixel = 1 DIP).
+  ipcMain.handle('scan-image', async (_e, file: string) => {
     if (!STANDALONE) return;
-    await readRemnant(file, 1, `data:image/jpeg;base64,${nativeImage.createFromPath(file).toJPEG(85).toString('base64')}`);
+    const image = `data:image/jpeg;base64,${nativeImage.createFromPath(file).toJPEG(85).toString('base64')}`;
+    for (const s of scanners) {
+      const value = await s.read(await reader().ocrFile(file, s.ocrScale));
+      send('marks', { id: s.id, marks: value === undefined ? [] : s.marks(value), image });
+    }
   });
 }
 
@@ -646,4 +649,4 @@ app.whenReady().then(async () => {
   setInterval(() => void refreshPrices(), 30 * 60_000);
 });
 app.on('before-quit', () => { quitting = true; });
-app.on('will-quit', () => { quitting = true; globalShortcut.unregisterAll(); uIOhook.stop(); cancelAll(); });
+app.on('will-quit', () => { quitting = true; globalShortcut.unregisterAll(); uIOhook.stop(); cancelAll(); screenWatch.update(false); screenReader?.stop(); });

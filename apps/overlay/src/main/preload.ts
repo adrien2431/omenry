@@ -28,7 +28,7 @@ contextBridge.exposeInMainWorld('api', {
   openExternal: (url: string) => ipcRenderer.send('open-external', url),
   checkUpdate: () => ipcRenderer.invoke('update-check'),
   installUpdate: () => ipcRenderer.send('update-install'),
-  remnantImage: (file: string) => ipcRenderer.invoke('remnant-image', file),
+  scanImage: (file: string) => ipcRenderer.invoke('scan-image', file),
   onAnalysis: on('analysis'),
   onConfig: on('config'),
   onToast: on('toast'),
@@ -40,5 +40,5 @@ contextBridge.exposeInMainWorld('api', {
   onAiStatus: on('ai-status'),
   onUpdate: on('update'),
   onEscape: on('escape'),
-  onRemnant: on('remnant'),
+  onMarks: on('marks'),
 });

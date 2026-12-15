@@ -1,10 +1,16 @@
 // Runic Remnant: the game's "Runeshape Combinations" panel lists rewards as "1x Olroth's Saga", "3x Artificer's Orb".
-// The panel cannot be copied, so the overlay reads it with the Windows OCR; this file turns the OCR lines into priced
-// rewards and picks the one to take.
+// The panel cannot be copied, so the overlay watches the screen (screen.ts): findRemnantPanel spots it on a small
+// capture, the Windows OCR reads it, and this file turns the OCR lines into priced rewards and picks the one to take.
 import { priceOf, type PriceTable } from './prices.ts';
+import { findCardStack, type OcrLine, type Pixels, type Rect } from './screen.ts';
 
-/** One line read by the OCR, its box in image pixels. */
-export interface OcrLine { text: string; x: number; y: number; w: number; h: number }
+/** Light warm parchment, the colour of the panel's reward cards (dark text and icons excluded). */
+const parchment = (r: number, g: number, b: number) => r >= 120 && r >= g && g >= b && r - b >= 15 && r - b <= 90 && r - g <= 45;
+
+/** The reward list of an open Runeshape Combinations panel on a small capture: a stack of parchment cards. */
+export function findRemnantPanel(img: Pixels): (Rect & { cards: number }) | undefined {
+  return findCardStack(img, parchment);
+}
 
 export interface RemnantReward {
   /** The OCR line the reward was read from (its box locates the row on screen). */
@@ -29,6 +35,8 @@ export interface RemnantPick {
   minEx: number;
 }
 
+/** The numbers of a name, as words ("Level 19"): a 0 the OCR reads for an O inside a word ("0rb") is not one. */
+const numbers = (s: string) => s.match(/\b\d+\b/g)?.join(' ') ?? '';
 const key = (s: string) => s.toLowerCase().replace(/[’‘`´]/g, "'").replace(/[^a-z0-9']+/g, '');
 
 /** Edit distance, stopped early once over `max`. */
@@ -54,9 +62,12 @@ export function matchItemName(text: string, names: Iterable<string>): string | u
   const k = key(text);
   if (k.length < 3) return undefined;
   let best: string | undefined, bestD = Math.max(1, Math.floor(k.length * 0.15)) + 1;
+  // A letter may slip, never a number: "Level 5" is not "Level 4", whatever the rest.
+  const digits = numbers(text);
   for (const n of names) {
     const nk = key(n);
     if (nk === k) return n;
+    if (numbers(n) !== digits) continue;
     const d = distance(k, nk, bestD - 1);
     if (d < bestD) { best = n; bestD = d; }
   }

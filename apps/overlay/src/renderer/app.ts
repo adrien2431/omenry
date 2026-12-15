@@ -1,8 +1,9 @@
 // The panel: the copied item at a glance (tier, price, DPS), then two columns: what to click next (craft) and what it
 // sells for (price check). Odds, the target planner, the AI coach and settings sit under the craft column.
-import type { Analysis, CatalogView, Config, CurrencyView, OptionView, PlanView, RemnantView, SpendView, UpdateStatus } from '../shared/types.ts';
+import type { Analysis, CatalogView, Config, CurrencyView, Mark, MarkLayer, OptionView, PlanView, SpendView, UpdateStatus } from '../shared/types.ts';
 import type { ExchangeResult, PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } from '../shared/trade-types.ts';
 import { getLang, LANGS, pickLang, setLang, t, tr } from '../shared/i18n.ts';
+import { formatEx } from '../shared/format.ts';
 
 interface Api {
   getState(): Promise<{ config: Config; analysis?: Analysis; mode: 'overlay' | 'standalone'; goals: GoalInfo[]; prices: PriceInfo; interactive: boolean; attached?: boolean; icons: Record<string, string>; update?: UpdateStatus; dataPatch?: string }>;
@@ -25,7 +26,7 @@ interface Api {
   openExternal(url: string): void;
   checkUpdate(): Promise<UpdateStatus | undefined>;
   installUpdate(): void;
-  remnantImage(file: string): Promise<void>;
+  scanImage(file: string): Promise<void>;
   onAnalysis(cb: (a: Analysis & { planPending?: boolean }) => void): void;
   onConfig(cb: (c: Config) => void): void;
   onToast(cb: (t: string) => void): void;
@@ -37,7 +38,7 @@ interface Api {
   onAiStatus(cb: (s: string) => void): void;
   onUpdate(cb: (s: UpdateStatus) => void): void;
   onEscape(cb: () => void): void;
-  onRemnant(cb: (r: RemnantView | null) => void): void;
+  onMarks(cb: (layer: MarkLayer) => void): void;
 }
 interface GoalInfo { id: string; label: string; unit: string; description?: string }
 interface PriceInfo { league: string; updated: string; divineInEx: number; count: number }
@@ -111,12 +112,7 @@ const loc = () => (getLang() === 'fr' ? 'fr-FR' : 'en-US');
 const pctS = (s: string) => (getLang() === 'fr' ? `${s} %` : `${s}%`);
 const pct = (p: number) => (p >= 0.995 ? pctS('100') : p >= 0.1 ? pctS(String(Math.round(p * 100))) : p >= 0.001 ? pctS((p * 100).toFixed(1)) : p > 0 ? `<${pctS('0.1')}` : pctS('0'));
 const oneIn = (p: number) => (p > 0 && p < 0.5 ? t('1 in {n}', { n: p > 0.01 ? (1 / p).toFixed(0) : Math.round(1 / p).toLocaleString(loc()) }) : pct(p));
-function ex(n: number, est = false) {
-  if (!isFinite(n)) return '—';
-  const div = S.prices?.divineInEx || 0;
-  const s = div && n >= div ? `${(n / div).toFixed(n / div >= 10 ? 0 : 1)} div` : `${n >= 100 ? Math.round(n) : n >= 10 ? n.toFixed(0) : n.toFixed(1)} ex`;
-  return est ? `~${s}` : s;
-}
+const ex = (n: number, est = false) => formatEx(n, S.prices?.divineInEx || 0, est);
 // Decimals keep the dot in every language: the engine and trade texts write them that way.
 const num = (n: number) => (Math.abs(n) >= 100 ? Math.round(n).toLocaleString(loc()) : n.toFixed(1));
 const sign = (n: number) => (n > 0 ? '+' : '') + num(n);
@@ -185,7 +181,6 @@ function renderHead() {
   $('btn-close').title = S.mode === 'overlay' ? t('Hide ({k} shows it again)', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Close');
 }
 const copyKey = () => S.cfg.copyKey || 'Ctrl+Alt+C';
-const remnantKey = () => S.cfg.remnantKey || 'Ctrl+Alt+R';
 
 // ---------- at a glance: tier, price, DPS, target ----------
 const TIER_TEXT: Record<string, string> = { S: 'Top item', A: 'Strong item', B: 'Decent item', C: 'Weak item' };
@@ -1048,11 +1043,6 @@ function settingsTab() {
     keyField('copyKey', t('Copy item key'), 'Ctrl+Alt+C'),
     h('div', { class: 'hint' }, isNativeCopy(c.copyKey) ? t("The game's own copy key: nothing is sent to the game.") : t('Each press of {k} makes Omenry press Ctrl+Alt+C once in the game. Backspace on the field: back to Ctrl+Alt+C.', { k: c.copyKey })),
     keyField('overlayKey', t('Show/hide key'), 'Shift+Space'),
-    keyField('remnantKey', t('Remnant key'), 'Ctrl+Alt+R'),
-    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Skip a Remnant under')),
-      h('input', { type: 'number', min: 0, step: 1, value: String(c.remnantMinEx ?? 10), style: 'width:70px', onchange: (e: Event) => { const v = Number((e.target as HTMLInputElement).value); if (v >= 0) void setConfig({ remnantMinEx: v }); } }),
-      h('span', { class: 'faint' }, 'ex')),
-    h('div', { class: 'hint' }, t('With the Runeshape Combinations of a Runic Remnant open, {k} reads them on screen and frames the most valuable reward, or says skip.', { k: remnantKey() })),
     text('windowTitle', t('Game window'), 'Path of Exile 2'),
     check('allowDesecration', t('Plans may use desecration (bones)')),
     check('allowFracture', t('Plans may use Fracturing Orbs')),
@@ -1060,13 +1050,22 @@ function settingsTab() {
     h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('AI model')), h('select', { onchange: (e: Event) => void setConfig({ aiModel: (e.target as HTMLSelectElement).value as Config['aiModel'] }) },
       ['haiku', 'sonnet', 'opus'].map((m) => h('option', { value: m, selected: c.aiModel === m }, m)))),
     text('claudePath', t('claude path'), 'auto'),
+    h('h4', {}, t('Runic Remnant')),
+    check('remnantWatch', t('Price the Runeshape Combinations when the panel opens')),
+    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Skip a Remnant under')),
+      h('input', { type: 'number', min: 0, step: 1, value: String(c.remnantMinEx ?? 10), style: 'width:70px', onchange: (e: Event) => { const v = Number((e.target as HTMLInputElement).value); if (v >= 0) void setConfig({ remnantMinEx: v }); } }),
+      h('span', { class: 'faint' }, 'ex')),
+    h('div', { class: 'hint' }, t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR, priced, and the most valuable one is framed, or a sign says skip.')),
+    h('h4', {}, t('Well of Souls')),
+    check('wellWatch', t('Rate the modifiers the Well offers')),
+    h('div', { class: 'hint' }, t('Each option gets its tier and roll from the game data, and the one that adds most to your goal is framed. Copy the item (Ctrl+Alt+C) before you reveal it to judge on that item; otherwise every base that can be offered these options is checked, and there is a pick only when they all agree.')),
     h('h4', {}, t('Prices')),
     h('div', { class: 'hint' }, p && p.count ? `poe.ninja · ${p.league} · ${t('{n} items', { n: p.count })} · 1 div = ${Math.round(p.divineInEx)} ex · ${new Date(p.updated).toLocaleTimeString(loc())}` : t('Estimated prices (poe.ninja not loaded yet).')),
     h('button', { class: 'btn', onclick: () => void api.refreshPrices().then(() => toast(t('Prices refreshed'))) }, t('Refresh prices')),
     h('h4', {}, t('Updates')),
     updateBlock(),
     h('h4', {}, t('Fair play')),
-    h('div', { class: 'hint' }, t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only when you press the Remnant key, for the panel the game cannot copy. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.')),
+    h('div', { class: 'hint' }, t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only to spot and read the panels the game cannot copy: the Runic Remnant and the Well of Souls. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.')),
   ];
 }
 
@@ -1079,8 +1078,7 @@ function accelerator(e: KeyboardEvent): string | undefined {
   return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', k].filter(Boolean).join('+');
 }
 function isNativeCopy(k: string) { return /^ctrl\+(alt\+)?c$/i.test(k.replace(/\s+/g, '')); }
-type KeyName = 'copyKey' | 'overlayKey' | 'remnantKey';
-function keyField(key: KeyName, label: string, def: string) {
+function keyField(key: 'copyKey' | 'overlayKey', label: string, def: string) {
   const shown = () => S.cfg[key] || def;
   return h('div', { class: 'row' }, h('label', { style: 'width:120px' }, label),
     h('input', {
@@ -1094,7 +1092,7 @@ function keyField(key: KeyName, label: string, def: string) {
         const acc = accelerator(e);
         if (!acc) return;
         if (key === 'copyKey' && !isNativeCopy(acc) && /Shift/.test(acc)) { toast(t('Use a copy key without Shift: F-keys, Ctrl+key or Alt+key.')); return; }
-        if ((['copyKey', 'overlayKey', 'remnantKey'] as KeyName[]).some((o) => o !== key && acc === S.cfg[o])) { toast(t('{k} is already the other key.', { k: acc })); return; }
+        if (key === 'copyKey' && acc === S.cfg.overlayKey || key === 'overlayKey' && acc === S.cfg.copyKey) { toast(t('{k} is already the other key.', { k: acc })); return; }
         void setConfig({ [key]: acc }); el.blur();
       },
     }));
@@ -1164,29 +1162,33 @@ function toast(msg: string) {
   clearTimeout(toastTimer); toastTimer = window.setTimeout(() => { el.hidden = true; }, 4000);
 }
 
-// ---------- Runic Remnant ----------
-/** Frames over the game's Runeshape Combinations: the value beside each reward, the one to take outlined, or skip. */
-function renderRemnant(r: RemnantView | null) {
-  const el = $('remnant');
-  if (!r) { el.hidden = true; el.replaceChildren(); return; }
-  el.hidden = false;
-  el.classList.toggle('test', !!r.image);
-  el.style.backgroundImage = r.image ? `url("${r.image}")` : '';
-  const PAD = 6;
-  const rows = r.rows.map((row) => {
-    const b = row.box;
-    const tag = h('div', { class: `rm-tag ${row.best ? 'best' : ''} ${row.known ? '' : 'unknown'}`, style: `left:${Math.round(b.x + b.w + PAD + 14)}px;top:${Math.round(b.y + b.h / 2)}px` },
-      row.best ? h('span', { class: 'rm-take' }, t('Take')) : null,
-      row.value !== undefined ? h('b', {}, ex(row.value, row.estimate)) : h('span', {}, t('no price')),
-      row.count > 1 && row.each !== undefined ? h('span', { class: 'rm-each' }, `${row.count} × ${ex(row.each, row.estimate)}`) : null);
-    const frame = row.best ? h('div', { class: 'rm-frame', style: `left:${Math.round(b.x - PAD * 2)}px;top:${Math.round(b.y - PAD)}px;width:${Math.round(b.w + PAD * 3)}px;height:${Math.round(b.h + PAD * 2)}px` }) : null;
-    return [frame, tag];
-  });
-  const first = r.rows[0]?.box, best = r.rows.reduce<RemnantView['rows'][number] | undefined>((a, x) => (x.value !== undefined && (!a || x.value > a.value!) ? x : a), undefined);
-  const banner = r.skip && first ? h('div', { class: 'rm-skip', style: `left:${Math.round(Math.max(...r.rows.map((x) => x.box.x + x.box.w)) + 140)}px;top:${Math.round(first.y)}px` },
-    h('div', { class: 'rm-skip-k' }, t('Skip')),
-    h('div', { class: 'rm-skip-sub' }, best ? t('Best: {name} {v}, under {m}', { name: best.name, v: ex(best.value!, best.estimate), m: ex(r.minEx) }) : t('No reward with a known price'))) : null;
-  fill(el, rows, banner);
+// ---------- marks over the game ----------
+// What the screen scanners read in the game (main/screen-watch.ts), written next to it: one layer per scanner.
+const layers = new Map<string, MarkLayer>();
+function renderMarks(layer: MarkLayer) {
+  if (layer.marks.length) layers.set(layer.id, layer); else layers.delete(layer.id);
+  drawMarks();
+}
+function drawMarks() {
+  const el = $('marks');
+  const image = [...layers.values()].find((l) => l.image)?.image;
+  el.hidden = !layers.size;
+  el.classList.toggle('test', !!image);
+  el.style.backgroundImage = image ? `url("${image}")` : '';
+  fill(el, [...layers.values()].map((l) => l.marks.map(mark)));
+}
+const px = (n: number) => `${Math.round(n)}px`;
+function mark(m: Mark): HTMLElement {
+  switch (m.kind) {
+    case 'frame':
+      return h('div', { class: `mk-frame ${m.tone}`, style: `left:${px(m.box.x)};top:${px(m.box.y)};width:${px(m.box.w)};height:${px(m.box.h)}` });
+    case 'tag':
+      return h('div', { class: `mk-tag ${m.tone}`, style: `left:${px(m.x)};top:${px(m.y)}` },
+        m.parts.map((p) => h(p.style === 'value' ? 'b' : 'span', { class: p.style ? `mk-${p.style}` : '' }, p.text)));
+    case 'sign':
+      return h('div', { class: `mk-sign ${m.tone}`, style: `left:${px(m.x)};top:${px(m.y)}` },
+        h('div', { class: 'mk-sign-title' }, m.title), m.text ? h('div', { class: 'mk-sign-text' }, m.text) : null);
+  }
 }
 
 // ---------- panel position (overlay) ----------
@@ -1295,9 +1297,9 @@ async function boot() {
   api.onPrices((p) => { S.prices = p; if (S.picker.open) void api.catalog().then((c) => { S.catalog = c; renderPicker(); }, () => undefined); else S.catalog = undefined; render(); });
   // Overlay: main keeps Esc (it hands the mouse back to the game), and tells the panel so the picker closes too.
   api.onEscape(() => { if (S.picker.open) closePicker(); });
-  api.onRemnant(renderRemnant);
-  // Standalone test of the Remnant frames on a screenshot: a click closes it.
-  $('remnant').onclick = () => renderRemnant(null);
+  api.onMarks(renderMarks);
+  // Standalone test of the marks on a screenshot: a click closes it.
+  $('marks').onclick = () => { layers.clear(); drawMarks(); };
   api.onAiDelta((d) => { S.ai.out += d; const el = document.getElementById('ai-out'); if (el) el.textContent = S.ai.out; else if (S.tab === 'ai') renderTab(); });
   api.onUpdate((u) => { S.update = u; renderFoot(); if (S.tab === 'settings') renderTab(); });
   api.onAiStatus((s) => { S.ai.status = s; if (S.tab === 'ai' && S.ai.busy) renderTabKeepFocus(); });

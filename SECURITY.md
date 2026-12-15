@@ -12,10 +12,13 @@ not in a public issue. You will get an answer within a week.
   game copies the item by itself and a passive keyboard listener only notices the key. With a custom copy key set in
   Settings, each press of that key makes the app press Ctrl+Alt+C once in the game, as Exiled Exchange 2 does: one
   key press of yours, one action. It never clicks in the game, and never reads game memory or game files.
-- The screen is read in one case only: when you press the Remnant key (Ctrl+Alt+R by default). The app then captures
-  the game window once, without itself in the picture, and reads the Runic Remnant's Runeshape Combinations panel, which
-  the game cannot copy, with the OCR built into Windows. The capture is saved as `remnant.png` in `%APPDATA%\Omenry`
-  (overwritten each time) and never leaves your PC.
+- The screen is read for two panels only, which the game cannot copy: the Runic Remnant's Runeshape Combinations and
+  the Well of Souls. While the game window has focus, the app captures it a few times a second, scaled down to 400
+  pixels wide and without the app itself in the picture, to spot them. The Well of Souls is spotted by its title: when
+  the picture holds still, at most every 2 seconds, the window is captured at half size and read with the OCR built
+  into Windows. When a panel appears, it is captured at full size and read with that OCR; the last capture is saved as
+  `remnant.png` or `well.png` in `%APPDATA%\Omenry` (overwritten each time). Nothing leaves your PC. Settings turn
+  each one off.
 - A passive mouse listener (it never moves or clicks) gives the panel the mouse while you rest on it and gives it back
   to the game when you move off it.
 - Network: [poe.ninja](https://poe.ninja) (prices), the official

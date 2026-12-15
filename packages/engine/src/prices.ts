@@ -9,7 +9,7 @@ export interface PriceTable {
   chaosInEx: number;
 }
 
-export const NINJA_TYPES = ['Currency', 'Essences', 'Ritual', 'Abyss', 'Delirium', 'Runes', 'SoulCores', 'Breach', 'Expedition', 'Verisium', 'Fragments'];
+export const NINJA_TYPES = ['Currency', 'Essences', 'Ritual', 'Abyss', 'Delirium', 'Runes', 'SoulCores', 'Breach', 'Expedition', 'Verisium', 'Fragments', 'UncutGems', 'LineageSupportGems', 'Idols'];
 const UA = 'omenry/0.1 (personal crafting assistant; non-commercial)';
 
 /** Rough fallbacks (exalts) used when an item has no market line. Flagged as estimates in the UI. Rescaled for the 1.0

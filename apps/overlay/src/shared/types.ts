@@ -1,5 +1,5 @@
 // Messages shared by the main process, the engine worker and the panel.
-import type { Goal, TargetSpec } from '@omenry/engine';
+import type { Goal, TargetSpec, WellPanel } from '@omenry/engine';
 import type { LangSetting } from './i18n.ts';
 
 export interface Config {
@@ -30,24 +30,39 @@ export interface Config {
   allowFracture: boolean;
   /** Price check on the trade site as soon as an item is copied (off: on demand). */
   autoPrice: boolean;
-  /** Key that reads the Runeshape Combinations panel of a Runic Remnant on screen (the game cannot copy it). */
-  remnantKey: string;
+  /** Watch the screen for the Runeshape Combinations panel of a Runic Remnant (the game cannot copy it) and price it. */
+  remnantWatch: boolean;
   /** A Remnant whose best reward is worth less than this (exalts) says skip. */
   remnantMinEx: number;
+  /** Watch the screen for the Well of Souls and rate the modifiers it offers (tier, roll, the one to take). */
+  wellWatch: boolean;
 }
 
 export const DEFAULT_CONFIG: Config = {
   goalId: 'auto', budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
   overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
-  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true, remnantKey: 'Ctrl+Alt+R', remnantMinEx: 10,
+  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true, remnantWatch: true, remnantMinEx: 10, wellWatch: true,
 };
 
-/** A Runic Remnant read on screen: its rewards, priced, placed over the game's own rows (window coordinates, DIP). */
-export interface RemnantView {
-  rows: { name: string; count: number; known: boolean; each?: number; estimate?: boolean; value?: number; best: boolean; box: { x: number; y: number; w: number; h: number } }[];
-  skip: boolean;
-  minEx: number;
-  /** Standalone test: the screenshot the boxes were read from, shown under them. */
+// ---------- marks: what a screen scanner writes over the game ----------
+/** good: the thing to do; bad: a warning; plain: information; muted: nothing known. */
+export type Tone = 'good' | 'bad' | 'plain' | 'muted';
+export interface Box { x: number; y: number; w: number; h: number }
+/** A piece of a tag. lead: a word that says what to do; value: a number that matters; note: a detail. */
+export interface MarkText { text: string; style?: 'lead' | 'value' | 'note' }
+/** Something drawn over the game, in window coordinates (DIP), next to what a scanner read there. */
+export type Mark =
+  /** An outline around a part of the game. */
+  | { kind: 'frame'; box: Box; tone: Tone }
+  /** A line of text pieces, its left edge at x, centred on y. */
+  | { kind: 'tag'; x: number; y: number; tone: Tone; parts: MarkText[] }
+  /** A big word with a line under it, its top left corner at x, y. */
+  | { kind: 'sign'; x: number; y: number; tone: Tone; title: string; text?: string };
+/** The marks of one scanner; a new layer replaces its previous one, no marks clears it. */
+export interface MarkLayer {
+  id: string;
+  marks: Mark[];
+  /** Standalone test: the screenshot the marks were read from, shown under them. */
   image?: string;
 }
 
@@ -173,7 +188,8 @@ export type WorkerRequest =
   | { id: number; type: 'ladders'; text: string }
   | { id: number; type: 'alternative'; text: string; config: Config; index: number }
   | { id: number; type: 'resolveTarget'; spec: TargetSpec }
-  | { id: number; type: 'catalog' };
+  | { id: number; type: 'catalog' }
+  | { id: number; type: 'well'; panel: WellPanel; text: string; config: Config };
 
 export interface CatalogView { groups: { id: string; label: string; items: { name: string; ex: number; estimate: boolean }[] }[]; starter: string[] }
 

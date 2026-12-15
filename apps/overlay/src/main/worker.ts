@@ -2,9 +2,9 @@
 import { parentPort } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import {
-  Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds,
+  Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds, rateWellOptions,
   resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, gradeGoals, qualityTip, costStats, relaxTarget,
-  type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec,
+  type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec, type WellPanel, type WellReading,
 } from '@omenry/engine';
 import type { AltView, Analysis, Config, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
 
@@ -249,6 +249,13 @@ function laddersFor(text: string) {
   }));
 }
 
+/** The Well of Souls options read on screen, judged on the last copied item when it is the one in the Well. The
+ *  copied item gets the goal the panel shows for it; a bare base gets the goal chip when it fits, else its class's. */
+function well(panel: WellPanel, text: string, cfg: Config): WellReading {
+  const item = text && isItemText(text) ? safe(() => load(text).state) : undefined;
+  return rateWellOptions(game!, panel, item, (s, copied) => (copied || goalChip(cfg, s) !== 'auto' ? goalOf(cfg, s) : defaultGoal(game!, s)));
+}
+
 parentPort!.on('message', (m: WorkerRequest) => {
   try {
     let result: unknown;
@@ -261,6 +268,7 @@ parentPort!.on('message', (m: WorkerRequest) => {
       case 'alternative': result = alternative(m.text, m.config, m.index); break;
       case 'resolveTarget': result = resolveTarget(game!, m.spec); break;
       case 'catalog': result = catalog(); break;
+      case 'well': result = well(m.panel, m.text, m.config); break;
     }
     parentPort!.postMessage({ id: m.id, result });
   } catch (e) {

@@ -1,5 +1,8 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { emptyPrices, matchItemName, pickRemnant, readRemnantRewards, type OcrLine } from '../src/index.ts';
+import { emptyPrices, findRemnantPanel, matchItemName, pickRemnant, readRemnantRewards, signature, signatureDiff, type OcrLine, type Pixels } from '../src/index.ts';
 
 // Windows OCR of a 2000x1119 screenshot of the Runeshape Combinations panel (1.0, December 2026), cropped to the lines.
 const LINES: OcrLine[] = [
@@ -49,6 +52,20 @@ describe('runic remnant', () => {
     expect(p.skip).toBe(true);
   });
 
+  it('prices an uncut gem at its own level', () => {
+    const p = prices();
+    Object.assign(p.ex, { 'Uncut Spirit Gem (Level 18)': 7.42, 'Uncut Spirit Gem (Level 19)': 12.21, 'Greater Orb of Augmentation': 0.51 });
+    // Windows OCR, read 2x larger, of a panel with 5 rewards (December 2026).
+    const r = readRemnantRewards([
+      { text: '3x Greater Orb of Augmentation', x: 570, y: 50, w: 500, h: 39 },
+      { text: 'lx Uncut spirit Gem (Level 19)', x: 563, y: 145, w: 507, h: 39 },
+    ], p);
+    expect(r.map((x) => `${x.count}x ${x.name} ${x.value}`)).toEqual(['3x Greater Orb of Augmentation 1.53', '1x Uncut Spirit Gem (Level 19) 12.21']);
+    // A level with no price is unknown, never priced as the level next to it.
+    expect(matchItemName('Uncut Spirit Gem (Level 20)', Object.keys(p.ex))).toBeUndefined();
+    expect(matchItemName('Uncut Spirit Gem (Level 1)', Object.keys(p.ex))).toBeUndefined();
+  });
+
   it('matches names despite OCR misreads, and nothing for noise', () => {
     const names = Object.keys(prices().ex);
     expect(matchItemName("Artificer' s 0rb", names)).toBe("Artificer's Orb");
@@ -60,5 +77,48 @@ describe('runic remnant', () => {
     const r = readRemnantRewards([{ text: '2x Mystery Relic Thing', x: 500, y: 100, w: 200, h: 25 }, { text: '1x Another Unknown', x: 520, y: 200, w: 180, h: 25 }], prices());
     expect(r.map((x) => x.known)).toEqual([false, false]);
     expect(pickRemnant(r, 10)).toMatchObject({ best: undefined, skip: true });
+  });
+});
+
+// Small GDI-like captures (200 px wide, blue first) of the left half of the game window: Runeshape Combinations panels
+// at different UI scales offering 2 to 10 rewards, and scenes without it (sand, fire, forest, caves, minimap, quests).
+const fixture = (name: string): Pixels => {
+  const dir = fileURLToPath(new URL('./fixtures/screen/', import.meta.url));
+  const file = readdirSync(dir).find((f) => f.startsWith(`${name}.`))!;
+  const [, w, h] = /\.(\d+)x(\d+)\./.exec(file)!;
+  return { data: gunzipSync(readFileSync(dir + file)), width: Number(w), height: Number(h), channels: 3 };
+};
+
+describe('runic remnant panel on screen', () => {
+  it('finds the reward list of the panel at every UI scale', () => {
+    for (const name of ['panel-1', 'panel-2', 'panel-3', 'panel-5']) {
+      const r = findRemnantPanel(fixture(name));
+      expect(r, name).toBeDefined();
+      expect(r!.cards, name).toBeGreaterThanOrEqual(5);
+      // The list sits in the left half of the capture, from near the top.
+      expect(r!.w, name).toBeGreaterThan(60);
+      expect(r!.w, name).toBeLessThan(200);
+      expect(r!.y, name).toBeLessThan(60);
+    }
+  });
+
+  it('finds a panel offering only two rewards', () => {
+    // 2 cards, rows 31-46 and 48-63, right edge at 112-113.
+    const r = findRemnantPanel(fixture('panel-4'))!;
+    expect(r).toMatchObject({ cards: 2, x: 0, w: 117 });
+    expect(r.y).toBeLessThanOrEqual(31);
+    expect(r.y + r.h).toBeGreaterThan(63);
+  });
+
+  it('finds nothing in game scenes without the panel', () => {
+    for (const name of ['world-1', 'world-2', 'world-3', 'world-4', 'world-5']) expect(findRemnantPanel(fixture(name)), name).toBeUndefined();
+  });
+
+  it('tells a still panel from a changed one', () => {
+    const a = fixture('panel-2'), b = fixture('panel-3');
+    const r = findRemnantPanel(a)!;
+    expect(signatureDiff(signature(a, r), signature(a, r))).toBe(0);
+    expect(signatureDiff(signature(a, r), signature(b, findRemnantPanel(b)!))).toBeGreaterThan(8);
+    expect(signatureDiff(undefined, signature(a, r))).toBe(Infinity);
   });
 });
