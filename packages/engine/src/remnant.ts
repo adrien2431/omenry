@@ -1,7 +1,9 @@
 // Runic Remnant: the game's "Runeshape Combinations" panel lists rewards as "1x Olroth's Saga", "3x Artificer's Orb".
 // The panel cannot be copied, so the overlay watches the screen (screen.ts): findRemnantPanel spots it on a small
-// capture, the Windows OCR reads it, and this file turns the OCR lines into priced rewards and picks the one to take.
+// capture, the Windows OCR reads it, and this file turns the OCR lines into priced rewards with the runes each one
+// brings (runeshape.ts), and picks the one to take.
 import { priceOf, type PriceTable } from './prices.ts';
+import { goodPurple, RECIPES, recipeKey, runePoints, runeTier } from './runeshape.ts';
 import { findCardStack, type OcrLine, type Pixels, type Rect } from './screen.ts';
 
 /** Light warm parchment, the colour of the panel's reward cards (dark text and icons excluded). */
@@ -24,18 +26,43 @@ export interface RemnantReward {
   estimate?: boolean;
   /** count x each, in exalts. */
   value?: number;
+  /** The runes this recipe inscribes, in slot order; undefined when the recipe is not known. */
+  runes?: readonly string[];
 }
+
+/** Why a reward is the one to take. */
+export type RemnantWhy =
+  /** Worth KEEP_DIV divines or more: kept whatever its runes. */
+  | 'value'
+  /** Brings an Opulent rune, the one that makes the loot. */
+  | 'opulent'
+  /** The best runes, with the reward's value weighed in. */
+  | 'runes'
+  /** No rune is known: the most valuable reward. */
+  | 'price';
 
 export interface RemnantPick {
   rewards: RemnantReward[];
-  /** The most valuable reward; undefined when one has no price (it may be worth more) or none is offered. */
+  /** The reward to take; undefined when one has no price (it may be worth more) or none is offered. */
   best?: RemnantReward;
-  /** Every reward has a price and even the best is worth less than the threshold: not worth taking. */
+  why?: RemnantWhy;
+  /** Near the end of an expedition, the most runes make the most loot: the best row of 7 runes or more, when it is
+   *  not `best` (then `best` is the pick early on). */
+  late?: RemnantReward;
+  /** An Opulent row of 8 runes or more: the expedition can end on it. */
+  end: boolean;
+  /** Not worth running as it is: reroll it (Liquid Verisium) or leave it. No row has more than 5 runes nor a good
+   *  purple one, and the best reward is worth less than minEx; or, runes unknown, the best is worth less than minEx. */
   skip: boolean;
   /** The rewards without a price: while there is one, nothing is picked. */
   unpriced: RemnantReward[];
   minEx: number;
 }
+
+/** A reward worth this many divines is kept whatever its runes. */
+export const KEEP_DIV = 3;
+/** Rows of this many runes or more make the most loot near the end of an expedition. */
+export const LATE_RUNES = 7;
 
 /** The numbers of a name, as words ("Level 19"): a 0 the OCR reads for an O inside a word ("0rb") is not one. */
 const numbers = (s: string) => s.match(/\b\d+\b/g)?.join(' ') ?? '';
@@ -110,7 +137,11 @@ export function readRemnantRewards(lines: OcrLine[], prices: PriceTable, overrid
     const count = Number(m[1].replace(/[Il|!]/g, '1'));
     if (!(count > 0)) continue;
     const item = rewardItem(m[2], names);
-    if (!item) { found.push({ line, count, name: m[2], known: false }); continue; }
+    if (!item) {
+      const recipe = recipeOf(m[2], count);
+      found.push({ line, count, name: recipe?.reward ?? m[2], known: false, ...(recipe ? { runes: recipe.runes } : {}) });
+      continue;
+    }
     // The line without what was dropped after the name: its right edge lines up with the other rewards'. It ends where
     // the OCR's box of the last kept word ends, or, without word boxes, as far in as the letters kept.
     const dropped = m[2].split(/\s+/).length - item.kept.split(/\s+/).length;
@@ -119,7 +150,8 @@ export function readRemnantRewards(lines: OcrLine[], prices: PriceTable, overrid
       : line.ends?.length === words ? line.ends[words - 1 - dropped]
       : line.w * (line.text.length - (m[2].length - item.kept.length)) / line.text.length;
     const p = priceOf(prices, item.name, overrides);
-    found.push({ line: { ...line, w }, count, name: item.name, known: true, each: p.ex, estimate: p.estimate, value: p.ex * count });
+    const runes = recipeOf(item.name, count)?.runes;
+    found.push({ line: { ...line, w }, count, name: item.name, known: true, each: p.ex, estimate: p.estimate, value: p.ex * count, ...(runes ? { runes } : {}) });
   }
   if (found.length < 2) return found.filter((r) => r.known);
   const right = (r: RemnantReward) => r.line.x + r.line.w;
@@ -132,10 +164,48 @@ export function readRemnantRewards(lines: OcrLine[], prices: PriceTable, overrid
   return group.sort((a, b) => a.line.y - b.line.y);
 }
 
-/** The reward to take: the most valuable one, or skip when even that one is worth less than `minEx` exalts. */
-export function pickRemnant(rewards: RemnantReward[], minEx: number): RemnantPick {
+/** The recipe of a reward: its name as priced, else the closest recipe offering that many. */
+function recipeOf(name: string, count: number) {
+  const exact = RECIPES.get(recipeKey(name, count));
+  if (exact) return exact;
+  const names = [...RECIPES.values()].filter((r) => r.count === count).map((r) => r.reward);
+  const m = closestItem(name, names);
+  return m && RECIPES.get(recipeKey(m.name, count));
+}
+
+/** What a row is worth, runes and reward together: rune points (runeshape.ts) and 2 points a divine. */
+const score = (r: RemnantReward, divineInEx: number) => runePoints(r.runes ?? []) + 2 * (r.value ?? 0) / divineInEx;
+const most = <T>(xs: T[], ...keys: ((x: T) => number)[]) =>
+  xs.reduce<T | undefined>((a, x) => {
+    if (!a) return x;
+    for (const k of keys) { const d = k(x) - k(a); if (d) return d > 0 ? x : a; }
+    return a;
+  }, undefined);
+
+/** The reward to take, following the Grand Expedition guide: a reward of KEEP_DIV divines or more is kept; else an
+ *  Opulent row, the longest one; else the best runes (each once, by tier) with the reward weighed in. A Remnant of 5
+ *  runes or fewer without a good purple rune nor a reward worth minEx is skipped (rerolled). Near the end, the best
+ *  row of 7 runes or more (`late`). Without known runes, the most valuable reward, skipped under minEx. */
+export function pickRemnant(rewards: RemnantReward[], minEx: number, divineInEx = 80): RemnantPick {
   const unpriced = rewards.filter((r) => r.value === undefined);
-  let best: RemnantReward | undefined;
-  if (!unpriced.length) for (const r of rewards) if (!best || r.value! > best.value!) best = r;
-  return { rewards, best, skip: !!best && best.value! < minEx, unpriced, minEx };
+  const none: RemnantPick = { rewards, skip: false, end: false, unpriced, minEx };
+  if (unpriced.length || !rewards.length) return none;
+  const value = (r: RemnantReward) => r.value!;
+  const n = (r: RemnantReward) => r.runes?.length ?? 0;
+  const points = (r: RemnantReward) => score(r, divineInEx);
+  const rich = rewards.filter((r) => r.value! >= KEEP_DIV * divineInEx);
+  if (rich.length) return { ...none, best: most(rich, value), why: 'value' };
+  if (rewards.some((r) => !r.runes)) {
+    const best = most(rewards, value)!;
+    return { ...none, best, why: 'price', skip: best.value! < minEx };
+  }
+  const opulent = rewards.filter((r) => r.runes!.some((x) => runeTier(x) === 'SS'));
+  if (opulent.length) {
+    const best = most(opulent, n, points)!;
+    return { ...none, best, why: 'opulent', end: n(best) >= 8 };
+  }
+  const best = most(rewards, points, n, value)!;
+  const skip = Math.max(...rewards.map(n)) <= 5 && !rewards.some((r) => r.runes!.some(goodPurple)) && best.value! < minEx;
+  const late = n(best) < LATE_RUNES ? most(rewards.filter((r) => n(r) >= LATE_RUNES), points, n, value) : undefined;
+  return { ...none, best, why: 'runes', skip, ...(late ? { late } : {}) };
 }

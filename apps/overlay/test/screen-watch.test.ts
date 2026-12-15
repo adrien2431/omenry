@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { emptyPrices, type OcrLine, type Pixels, type Rect, type WellReading } from '@omenry/engine';
+import { emptyPrices, RECIPES, recipeKey, type OcrLine, type Pixels, type Rect, type WellReading } from '@omenry/engine';
 import { ScreenWatcher } from '../src/main/screen-watch.ts';
 import { remnantMarks, remnantScanner } from '../src/main/scanners/remnant.ts';
 import { wellMarks, wellScanner } from '../src/main/scanners/well.ts';
@@ -147,6 +147,35 @@ describe('remnant marks', () => {
     const marks = remnantMarks([{ line: line("3x Artificer's Orb", 140), count: 3, name: "Artificer's Orb", known: true, each: 1.14, value: 3.42 }], { minEx: 10, prices: prices() });
     expect(marks.find((m) => m.kind === 'sign')).toMatchObject({ tone: 'bad', title: 'Skip', text: "Best: Artificer's Orb 3.4 ex, under 10 ex" });
     expect(marks.some((m) => m.kind === 'frame')).toBe(false);
+  });
+
+  /** A row with the runes of its recipe. */
+  const runed = (name: string, value: number, y: number) =>
+    ({ line: line(`1x ${name}`, y), count: 1, name, known: true, each: value, value, runes: RECIPES.get(recipeKey(name, 1))!.runes });
+  const tags = (marks: Mark[]) => marks.flatMap((m) => m.kind === 'tag' ? [m.parts.map((x) => x.tier ? `[${x.tier} ${x.text}]` : x.text).join(' ')] : []);
+
+  it('names the runes that matter on each row, best tier first', () => {
+    const marks = remnantMarks([runed("Olroth's Saga", 15, 100), runed("Uhtred's Saga", 40, 140)], { minEx: 10, prices: prices() });
+    expect(tags(marks)).toEqual(['Take 15 ex 6 runes [S Power] [A Time] +4', '40 ex 6 runes [A Time] +5']);
+  });
+
+  it('frames an early and a late pick when the best runes are on a short row', () => {
+    const marks = remnantMarks([runed('Celestial Alloy', 20, 100), runed('Void Flux', 10, 140)], { minEx: 10, prices: prices() });
+    expect(marks.filter((m) => m.kind === 'frame').map((m) => m.kind === 'frame' && m.tone)).toEqual(['plain', 'good']);
+    expect(tags(marks)[0]).toMatch(/^Late 20 ex 7 runes \[S Power\] \[A Rebirth\]/);
+    expect(tags(marks)[1]).toMatch(/^Early 10 ex 6 runes \[S Power\] \[S Death\] \[A Time\]/);
+    expect(marks.find((m) => m.kind === 'sign')).toMatchObject({ title: 'Early or late?' });
+  });
+
+  it('says reroll for a short Remnant without a good purple rune', () => {
+    const marks = remnantMarks([runed('Masterwork Rune', 5, 100), runed('Warding Rune of Obsession', 2, 140)], { minEx: 10, prices: prices() });
+    expect(marks.some((m) => m.kind === 'frame')).toBe(false);
+    expect(marks.find((m) => m.kind === 'sign')).toMatchObject({ tone: 'bad', title: 'Reroll', text: '5 runes at most, no good purple rune. Best: Masterwork Rune 5.0 ex.' });
+  });
+
+  it('shows Opulent and says the expedition can end on an 8-rune Opulent row', () => {
+    const marks = remnantMarks([runed("Katla's Gloom", 18, 100), runed("Olroth's Saga", 15, 140)], { minEx: 10, prices: prices() });
+    expect(tags(marks)[0]).toBe('Take 18 ex 8 runes [SS Opulent] [S Bond] [S Death] [S Power] [A Rebirth] +3 end here');
   });
 });
 

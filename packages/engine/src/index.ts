@@ -17,4 +17,5 @@ export * from './quality.ts';
 export * from './grade.ts';
 export * from './screen.ts';
 export * from './remnant.ts';
+export * from './runeshape.ts';
 export * from './well.ts';

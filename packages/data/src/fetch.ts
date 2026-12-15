@@ -119,7 +119,8 @@ async function main() {
       }
     }
     // Essence + omen reference pages (descriptions)
-    for (const p of ['Essence', 'Omen', 'Desecrated_Modifiers', 'Liquid_Emotions', 'Stackable_Currency']) {
+    // Runeshape_Combinations: the Remnant recipes (runeshapes.ts).
+    for (const p of ['Essence', 'Omen', 'Desecrated_Modifiers', 'Liquid_Emotions', 'Stackable_Currency', 'Runeshape_Combinations']) {
       try { await get(`https://poe2db.tw/us/${p}`, join(CACHE, 'poe2db', `${p}.html`), 1200); } catch (e) { console.warn('FAILED', p); }
     }
   }
