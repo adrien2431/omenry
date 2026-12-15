@@ -15,15 +15,23 @@ export type ColorTest = (r: number, g: number, b: number) => boolean;
 interface Band { top: number; bottom: number; left: number; right: number; card: boolean }
 
 /** A stack of cards on a small capture (about 200 px wide): the rows of a game panel, such as the rewards of the
- *  Runeshape Combinations. A card is a wide, flat rectangle of the colour `lit` with a straight left edge against a
- *  darker frame; the cards of one panel share that edge, however many there are (one or ten). The game world makes
- *  patches of any colour too, never with such an edge. Returns the box around the stack (from the left of the capture,
- *  so an OCR also sees what sits left of the cards) and how many cards it holds, or undefined. */
+ *  Runeshape Combinations. A card is a wide, flat rectangle mostly of the colour `lit`, with a straight left edge
+ *  against a darker frame; the cards of one panel share that edge, however many there are (one or ten). Icons on a
+ *  card may be of any colour (a highlighted rune is purple): the edge is where the brightness drops, not the colour.
+ *  The game world makes patches of any colour too, never with such an edge. Returns the box around the stack (from
+ *  the left of the capture, so an OCR also sees what sits left of the cards) and how many cards it holds, or
+ *  undefined. */
 export function findCardStack(img: Pixels, lit: ColorTest): (Rect & { cards: number }) | undefined {
   const { data, width: w, height: h, channels: c } = img;
   const [ri, bi] = img.rgb ? [0, 2] : [2, 0];
+  const luma = new Uint8Array(w * h);
+  for (let p = 0, i = 0; p < w * h; p++, i += c) luma[p] = (data[i + ri] * 77 + data[i + 1] * 150 + data[i + bi] * 29) >> 8;
+  // A game set darker (brightness, gamma, HDR) is brought back to the usual exposure before the colours are judged:
+  // its brightest pixels as bright as usual, never more than 1.5 times.
+  const gain = Math.min(1.5, Math.max(1, EXPOSURE / Math.max(1, percentile(luma, 0.995))));
+  const at = (v: number) => Math.min(255, v * gain);
   const on = new Uint8Array(w * h);
-  for (let p = 0, i = 0; p < w * h; p++, i += c) on[p] = lit(data[i + ri], data[i + 1], data[i + bi]) ? 1 : 0;
+  for (let p = 0, i = 0; p < w * h; p++, i += c) on[p] = lit(at(data[i + ri]), at(data[i + 1]), at(data[i + bi])) ? 1 : 0;
   // Per row: the longest run of matching pixels.
   const run: number[] = [];
   for (let y = 0; y < h; y++) {
@@ -37,7 +45,7 @@ export function findCardStack(img: Pixels, lit: ColorTest): (Rect & { cards: num
     if (run[y] < 0.2 * w) { y++; continue; }
     const top = y;
     while (y < h && run[y] >= 0.12 * w) y++;
-    if (y - top >= 2) bands.push(band(on, w, top, y - 1));
+    if (y - top >= 2) bands.push(band(on, luma, w, top, y - 1));
   }
   // The stack: the most cards sharing a left edge.
   let cards: Band[] = [];
@@ -59,11 +67,12 @@ export function findCardStack(img: Pixels, lit: ColorTest): (Rect & { cards: num
 }
 
 /** The columns a band of rows fills (more than half its rows matching, small gaps bridged), and whether it is a card:
- *  wide, flat, filled, with nothing matching just left of it. */
-function band(on: Uint8Array, w: number, top: number, bottom: number): Band {
+ *  wide, flat, filled, its left edge against something darker. */
+function band(on: Uint8Array, luma: Uint8Array, w: number, top: number, bottom: number): Band {
   const n = bottom - top + 1;
   const fill = new Float32Array(w);
-  for (let y = top; y <= bottom; y++) for (let x = 0; x < w; x++) fill[x] += on[y * w + x] / n;
+  const light = new Float32Array(w); // mean brightness of each column over the band
+  for (let y = top; y <= bottom; y++) for (let x = 0; x < w; x++) { fill[x] += on[y * w + x] / n; light[x] += luma[y * w + x] / n; }
   let left = 0, right = -1;
   for (let x = 0; x < w;) {
     if (fill[x] < 0.5) { x++; continue; }
@@ -73,15 +82,38 @@ function band(on: Uint8Array, w: number, top: number, bottom: number): Band {
     if (last - start > right - left) { left = start; right = last; }
     x = last + 1;
   }
+  if (right < left) return { top, bottom, left, right, card: false };
+  // The card's brightness, from its middle half (clear of icons at either end).
+  const q = (right - left) >> 2;
+  let bright = 0;
+  for (let x = left + q; x <= right - q; x++) bright += light[x] / (right - left - 2 * q + 1);
+  // An icon at the start of the card can be off colour: the card reaches left over it while the columns stay about
+  // as bright as the card, up to an icon's width.
+  const start = left, icon = Math.round(0.06 * w);
+  while (left > 0 && start - left < icon && light[left - 1] >= 0.65 * bright) left--;
   const width = right - left + 1;
   let filled = 0;
   for (let x = left; x <= right; x++) filled += fill[x];
-  const before = left >= 4 ? Math.max(fill[left - 4], fill[left - 3], fill[left - 2]) : 1;
-  const card = n >= 3 && width >= 0.35 * w && n <= 0.35 * width && filled / width >= 0.8 && before <= 0.15;
+  // Left of the edge: the panel's frame, darker than the card and not of its colour.
+  const before = left >= 4 ? [left - 4, left - 3, left - 2] : [];
+  const edge = before.length > 0 && before.every((x) => fill[x] <= 0.15 && light[x] <= 0.6 * bright);
+  const card = n >= 3 && width >= 0.3 * w && n <= 0.35 * width && filled / width >= 0.75 && edge;
   return { top, bottom, left, right, card };
 }
 
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[v.length >> 1];
+
+/** The brightness of the brightest pixels (99.5th percentile) of a capture at the game's usual settings. */
+const EXPOSURE = 195;
+
+/** The value under which a share `q` of the values fall. */
+function percentile(v: Uint8Array, q: number): number {
+  const count = new Uint32Array(256);
+  for (const x of v) count[x]++;
+  let seen = 0;
+  for (let x = 0; x < 256; x++) if ((seen += count[x]) >= q * v.length) return x;
+  return 255;
+}
 
 /** A 16x16 grey thumbnail of a part of the capture: tells whether an element moved or changed between two captures. */
 export function signature(img: Pixels, r: Rect, n = 16): Uint8Array {

@@ -110,6 +110,34 @@ describe('runic remnant panel on screen', () => {
     expect(r.y + r.h).toBeGreaterThan(63);
   });
 
+  it('finds a panel whose runes are highlighted (purple icons at the start of every card)', () => {
+    // 4K, December 2026: 3 cards, rows 31-39, 41-49, 51-59, from x 11 to 113; the empty panel below.
+    const r = findRemnantPanel(fixture('panel-6'))!;
+    expect(r).toMatchObject({ cards: 3, x: 0 });
+    expect(r.w).toBeGreaterThan(113);
+    expect(r.w).toBeLessThan(125);
+    expect(r.y).toBeLessThanOrEqual(31);
+    expect(r.y + r.h).toBeGreaterThan(59);
+  });
+
+  // The game's brightness and gamma settings, HDR, and a smaller UI change the capture; the panel stays a panel.
+  const LOOKS: [string, (img: Pixels) => Pixels][] = [
+    ['darker', (img) => tone(img, (v) => v * 0.7)],
+    ['brighter', (img) => tone(img, (v) => v * 1.2)],
+    ['gamma 0.8', (img) => tone(img, (v) => 255 * (v / 255) ** 0.8)],
+    ['gamma 1.25', (img) => tone(img, (v) => 255 * (v / 255) ** 1.25)],
+    ['much darker', (img) => tone(img, (v) => v * 0.6)],
+    ['washed out (HDR)', (img) => tone(img, (v) => 40 + v * 0.8)],
+    ['UI 85%', (img) => shrink(img, 0.85)],
+    ['UI 75%', (img) => shrink(img, 0.75)],
+  ];
+  it.each(LOOKS)('finds every panel %s', (_, look) => {
+    for (const name of ['panel-1', 'panel-2', 'panel-3', 'panel-4', 'panel-5', 'panel-6']) expect(findRemnantPanel(look(fixture(name))), name).toBeDefined();
+  });
+  it.each(LOOKS)('finds nothing in game scenes %s', (_, look) => {
+    for (const name of ['world-1', 'world-2', 'world-3', 'world-4', 'world-5']) expect(findRemnantPanel(look(fixture(name))), name).toBeUndefined();
+  });
+
   it('finds nothing in game scenes without the panel', () => {
     for (const name of ['world-1', 'world-2', 'world-3', 'world-4', 'world-5']) expect(findRemnantPanel(fixture(name)), name).toBeUndefined();
   });
@@ -122,3 +150,25 @@ describe('runic remnant panel on screen', () => {
     expect(signatureDiff(undefined, signature(a, r))).toBe(Infinity);
   });
 });
+
+/** Every channel through `f`, kept in 0-255. */
+function tone(img: Pixels, f: (v: number) => number): Pixels {
+  return { ...img, data: Uint8Array.from(img.data, (v) => Math.max(0, Math.min(255, Math.round(f(v))))) };
+}
+
+/** The picture drawn `k` times smaller from the top left (each pixel the mean of what it covers), the rest the dark of
+ *  the game's frame: the UI at a smaller size. */
+function shrink(img: Pixels, k: number): Pixels {
+  const { width: w, height: h, channels: c } = img;
+  const data = new Uint8Array(w * h * c).fill(30);
+  const sw = Math.floor(w * k), sh = Math.floor(h * k);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) {
+    const x0 = Math.floor(x / k), x1 = Math.max(x0 + 1, Math.floor((x + 1) / k)), y0 = Math.floor(y / k), y1 = Math.max(y0 + 1, Math.floor((y + 1) / k));
+    for (let ch = 0; ch < c; ch++) {
+      let t = 0;
+      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) t += img.data[(yy * w + xx) * c + ch];
+      data[(y * w + x) * c + ch] = Math.round(t / ((x1 - x0) * (y1 - y0)));
+    }
+  }
+  return { ...img, data };
+}
