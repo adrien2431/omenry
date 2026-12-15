@@ -175,6 +175,7 @@ export class ScreenWatcher {
     const lines = await this.deps.ocr(r, { id: s.id, scale: s.ocrScale ?? 1, keep: true });
     const inWindow = lines.map((l): OcrLine => ({
       text: l.text, x: (r.x + l.x - game.rect.x) / game.k, y: (r.y + l.y - game.rect.y) / game.k, w: l.w / game.k, h: l.h / game.k,
+      ends: l.ends?.map((e) => e / game.k),
     }));
     const value = await s.read(inWindow);
     // Watching stopped, the game closed or the scanner was turned off while it read: nothing to draw any more.

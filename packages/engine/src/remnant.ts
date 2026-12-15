@@ -111,10 +111,15 @@ export function readRemnantRewards(lines: OcrLine[], prices: PriceTable, overrid
     if (!(count > 0)) continue;
     const item = rewardItem(m[2], names);
     if (!item) { found.push({ line, count, name: m[2], known: false }); continue; }
-    // The line without what was dropped after the name: its right edge lines up with the other rewards'.
-    const cut = item.kept.length < m[2].length ? (line.text.length - (m[2].length - item.kept.length)) / line.text.length : 1;
+    // The line without what was dropped after the name: its right edge lines up with the other rewards'. It ends where
+    // the OCR's box of the last kept word ends, or, without word boxes, as far in as the letters kept.
+    const dropped = m[2].split(/\s+/).length - item.kept.split(/\s+/).length;
+    const words = line.text.trim().split(/\s+/).length;
+    const w = !dropped ? line.w
+      : line.ends?.length === words ? line.ends[words - 1 - dropped]
+      : line.w * (line.text.length - (m[2].length - item.kept.length)) / line.text.length;
     const p = priceOf(prices, item.name, overrides);
-    found.push({ line: { ...line, w: line.w * cut }, count, name: item.name, known: true, each: p.ex, estimate: p.estimate, value: p.ex * count });
+    found.push({ line: { ...line, w }, count, name: item.name, known: true, each: p.ex, estimate: p.estimate, value: p.ex * count });
   }
   if (found.length < 2) return found.filter((r) => r.known);
   const right = (r: RemnantReward) => r.line.x + r.line.w;
