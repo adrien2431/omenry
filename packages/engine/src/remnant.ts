@@ -185,8 +185,9 @@ const most = <T>(xs: T[], ...keys: ((x: T) => number)[]) =>
 /** The reward to take, following the Grand Expedition guide: a reward of KEEP_DIV divines or more is kept; else an
  *  Opulent row, the longest one; else the best runes (each once, by tier) with the reward weighed in. A Remnant of 5
  *  runes or fewer without a good purple rune nor a reward worth minEx is skipped (rerolled). Near the end, the best
- *  row of 7 runes or more (`late`). Without known runes, the most valuable reward, skipped under minEx. */
-export function pickRemnant(rewards: RemnantReward[], minEx: number, divineInEx = 80): RemnantPick {
+ *  row of 7 runes or more (`late`). Without known runes, or with `byRunes` off, the most valuable reward, skipped
+ *  under minEx. */
+export function pickRemnant(rewards: RemnantReward[], minEx: number, divineInEx = 80, byRunes = true): RemnantPick {
   const unpriced = rewards.filter((r) => r.value === undefined);
   const none: RemnantPick = { rewards, skip: false, end: false, unpriced, minEx };
   if (unpriced.length || !rewards.length) return none;
@@ -195,7 +196,7 @@ export function pickRemnant(rewards: RemnantReward[], minEx: number, divineInEx 
   const points = (r: RemnantReward) => score(r, divineInEx);
   const rich = rewards.filter((r) => r.value! >= KEEP_DIV * divineInEx);
   if (rich.length) return { ...none, best: most(rich, value), why: 'value' };
-  if (rewards.some((r) => !r.runes)) {
+  if (!byRunes || rewards.some((r) => !r.runes)) {
     const best = most(rewards, value)!;
     return { ...none, best, why: 'price', skip: best.value! < minEx };
   }

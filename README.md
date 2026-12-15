@@ -23,8 +23,9 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
   beside it in the game's own panel. The pick follows a Grand Expedition guide: a reward of 3 div or more is kept, an
   Opulent row is rushed, else the best runes win, each counted once since runes do not stack. When the best runes sit
   on a short row, a second frame marks the 7+ rune row for the end of the expedition. A Remnant of 5 runes or fewer
-  with no good purple rune and nothing worth 10 ex (change it in Settings) says "Reroll". Scroll and the new rows are
-  read; close the panel and it all goes.
+  with no good purple rune and nothing worth 10 ex (change it in Settings) says "Reroll". Settings can switch the pick
+  to price only (the most valuable reward, "Skip" under 10 ex) and hide the runes. Scroll and the new rows are read;
+  close the panel and it all goes.
 - **Well of Souls.** Reveal a desecrated modifier and each option shows its tier and roll from the game data
   ("T3 of 8, 33 (31–35)", or "Desecrated, Amanamu"). The one that adds most to your goal is framed. Copy the item
   before the Well to judge on that item; otherwise every base that can be offered those options is checked, and there

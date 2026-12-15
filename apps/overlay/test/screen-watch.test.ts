@@ -177,6 +177,15 @@ describe('remnant marks', () => {
     const marks = remnantMarks([runed("Katla's Gloom", 18, 100), runed("Olroth's Saga", 15, 140)], { minEx: 10, prices: prices() });
     expect(tags(marks)[0]).toBe('Take 18 ex 8 runes [SS Opulent] [S Bond] [S Death] [S Power] [A Rebirth] +3 end here');
   });
+
+  it('picks by price and hides the runes when the settings say so', () => {
+    const rows = [runed("Katla's Gloom", 18, 100), runed("Olroth's Saga", 25, 140)];
+    expect(tags(remnantMarks(rows, { minEx: 10, prices: prices(), byRunes: false, showRunes: false }))).toEqual(['18 ex', 'Take 25 ex']);
+    // Price pick, runes still shown: no "end here", which only an Opulent pick says.
+    expect(tags(remnantMarks(rows, { minEx: 10, prices: prices(), byRunes: false }))[1]).toBe('Take 25 ex 6 runes [S Power] [A Time] +4');
+    const junk = [runed('Masterwork Rune', 5, 100), runed('Warding Rune of Obsession', 2, 140)];
+    expect(remnantMarks(junk, { minEx: 10, prices: prices(), byRunes: false }).find((m) => m.kind === 'sign')).toMatchObject({ title: 'Skip' });
+  });
 });
 
 // The Well of Souls on a 3840x2160 window at 1.5 pixels per DIP: found by its title, then read where it is.

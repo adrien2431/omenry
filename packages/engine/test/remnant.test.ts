@@ -188,6 +188,14 @@ describe('remnant runes, by the Grand Expedition guide', () => {
     expect(pickRemnant([row('Astrid\'s Creativity', 1, 10), alloy], 10).late).toBeUndefined();
   });
 
+  it('picks by price alone when runes are turned off', () => {
+    const opulent = row('Greater Chaos Orb', 3, 45), divines = row('Divine Orb', 2, 160);
+    expect(pickRemnant([divines, opulent], 10, 80, false)).toMatchObject({ best: divines, why: 'price', skip: false, end: false });
+    const junk = [row('Masterwork Rune', 1, 5), row('Warding Rune of Obsession', 1, 2)];
+    expect(pickRemnant(junk, 10, 80, false)).toMatchObject({ why: 'price', skip: true });
+    expect(pickRemnant([row('Void Flux', 1, 10), row('Celestial Alloy', 1, 20)], 10, 80, false).late).toBeUndefined();
+  });
+
   it('reads the runes of a reward that has no price', () => {
     const r = readRemnantRewards([{ text: 'lx Very Rare Unique item', x: 500, y: 0, w: 260, h: 25 }, { text: "1x Uhtred's Saga", x: 560, y: 60, w: 200, h: 25 }], prices());
     expect(r[0]).toMatchObject({ known: false, name: 'Very Rare Unique item' });
