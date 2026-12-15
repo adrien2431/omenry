@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, 'dist');
 mkdirSync(join(dist, 'renderer'), { recursive: true });
 
-const node = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', sourcemap: 'linked', logLevel: 'warning' };
+const node = { bundle: true, platform: 'node', format: 'cjs', target: 'node22', sourcemap: 'linked', logLevel: 'warning', loader: { '.ps1': 'text' } };
 await Promise.all([
   build({ ...node, entryPoints: [join(here, 'src/main/main.ts')], outfile: join(dist, 'main.js'), external: ['electron', 'electron-overlay-window', 'uiohook-napi', 'electron-updater'] }),
   build({ ...node, entryPoints: [join(here, 'src/main/worker.ts')], outfile: join(dist, 'worker.js') }),

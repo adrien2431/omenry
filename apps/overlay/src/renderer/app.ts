@@ -1,6 +1,6 @@
 // The panel: the copied item at a glance (tier, price, DPS), then two columns: what to click next (craft) and what it
 // sells for (price check). Odds, the target planner, the AI coach and settings sit under the craft column.
-import type { Analysis, CatalogView, Config, CurrencyView, OptionView, PlanView, SpendView, UpdateStatus } from '../shared/types.ts';
+import type { Analysis, CatalogView, Config, CurrencyView, OptionView, PlanView, RemnantView, SpendView, UpdateStatus } from '../shared/types.ts';
 import type { ExchangeResult, PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } from '../shared/trade-types.ts';
 import { getLang, LANGS, pickLang, setLang, t, tr } from '../shared/i18n.ts';
 
@@ -25,6 +25,7 @@ interface Api {
   openExternal(url: string): void;
   checkUpdate(): Promise<UpdateStatus | undefined>;
   installUpdate(): void;
+  remnantImage(file: string): Promise<void>;
   onAnalysis(cb: (a: Analysis & { planPending?: boolean }) => void): void;
   onConfig(cb: (c: Config) => void): void;
   onToast(cb: (t: string) => void): void;
@@ -36,6 +37,7 @@ interface Api {
   onAiStatus(cb: (s: string) => void): void;
   onUpdate(cb: (s: UpdateStatus) => void): void;
   onEscape(cb: () => void): void;
+  onRemnant(cb: (r: RemnantView | null) => void): void;
 }
 interface GoalInfo { id: string; label: string; unit: string; description?: string }
 interface PriceInfo { league: string; updated: string; divineInEx: number; count: number }
@@ -183,6 +185,7 @@ function renderHead() {
   $('btn-close').title = S.mode === 'overlay' ? t('Hide ({k} shows it again)', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Close');
 }
 const copyKey = () => S.cfg.copyKey || 'Ctrl+Alt+C';
+const remnantKey = () => S.cfg.remnantKey || 'Ctrl+Alt+R';
 
 // ---------- at a glance: tier, price, DPS, target ----------
 const TIER_TEXT: Record<string, string> = { S: 'Top item', A: 'Strong item', B: 'Decent item', C: 'Weak item' };
@@ -1045,6 +1048,11 @@ function settingsTab() {
     keyField('copyKey', t('Copy item key'), 'Ctrl+Alt+C'),
     h('div', { class: 'hint' }, isNativeCopy(c.copyKey) ? t("The game's own copy key: nothing is sent to the game.") : t('Each press of {k} makes Omenry press Ctrl+Alt+C once in the game. Backspace on the field: back to Ctrl+Alt+C.', { k: c.copyKey })),
     keyField('overlayKey', t('Show/hide key'), 'Shift+Space'),
+    keyField('remnantKey', t('Remnant key'), 'Ctrl+Alt+R'),
+    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Skip a Remnant under')),
+      h('input', { type: 'number', min: 0, step: 1, value: String(c.remnantMinEx ?? 10), style: 'width:70px', onchange: (e: Event) => { const v = Number((e.target as HTMLInputElement).value); if (v >= 0) void setConfig({ remnantMinEx: v }); } }),
+      h('span', { class: 'faint' }, 'ex')),
+    h('div', { class: 'hint' }, t('With the Runeshape Combinations of a Runic Remnant open, {k} reads them on screen and frames the most valuable reward, or says skip.', { k: remnantKey() })),
     text('windowTitle', t('Game window'), 'Path of Exile 2'),
     check('allowDesecration', t('Plans may use desecration (bones)')),
     check('allowFracture', t('Plans may use Fracturing Orbs')),
@@ -1058,7 +1066,7 @@ function settingsTab() {
     h('h4', {}, t('Updates')),
     updateBlock(),
     h('h4', {}, t('Fair play')),
-    h('div', { class: 'hint' }, t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory or screen. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.')),
+    h('div', { class: 'hint' }, t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only when you press the Remnant key, for the panel the game cannot copy. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.')),
   ];
 }
 
@@ -1071,7 +1079,8 @@ function accelerator(e: KeyboardEvent): string | undefined {
   return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', k].filter(Boolean).join('+');
 }
 function isNativeCopy(k: string) { return /^ctrl\+(alt\+)?c$/i.test(k.replace(/\s+/g, '')); }
-function keyField(key: 'copyKey' | 'overlayKey', label: string, def: string) {
+type KeyName = 'copyKey' | 'overlayKey' | 'remnantKey';
+function keyField(key: KeyName, label: string, def: string) {
   const shown = () => S.cfg[key] || def;
   return h('div', { class: 'row' }, h('label', { style: 'width:120px' }, label),
     h('input', {
@@ -1085,7 +1094,7 @@ function keyField(key: 'copyKey' | 'overlayKey', label: string, def: string) {
         const acc = accelerator(e);
         if (!acc) return;
         if (key === 'copyKey' && !isNativeCopy(acc) && /Shift/.test(acc)) { toast(t('Use a copy key without Shift: F-keys, Ctrl+key or Alt+key.')); return; }
-        if (key === 'copyKey' && acc === S.cfg.overlayKey || key === 'overlayKey' && acc === S.cfg.copyKey) { toast(t('{k} is already the other key.', { k: acc })); return; }
+        if ((['copyKey', 'overlayKey', 'remnantKey'] as KeyName[]).some((o) => o !== key && acc === S.cfg[o])) { toast(t('{k} is already the other key.', { k: acc })); return; }
         void setConfig({ [key]: acc }); el.blur();
       },
     }));
@@ -1153,6 +1162,31 @@ let toastTimer = 0;
 function toast(msg: string) {
   const el = $('toast'); el.textContent = tr(msg); el.hidden = false;
   clearTimeout(toastTimer); toastTimer = window.setTimeout(() => { el.hidden = true; }, 4000);
+}
+
+// ---------- Runic Remnant ----------
+/** Frames over the game's Runeshape Combinations: the value beside each reward, the one to take outlined, or skip. */
+function renderRemnant(r: RemnantView | null) {
+  const el = $('remnant');
+  if (!r) { el.hidden = true; el.replaceChildren(); return; }
+  el.hidden = false;
+  el.classList.toggle('test', !!r.image);
+  el.style.backgroundImage = r.image ? `url("${r.image}")` : '';
+  const PAD = 6;
+  const rows = r.rows.map((row) => {
+    const b = row.box;
+    const tag = h('div', { class: `rm-tag ${row.best ? 'best' : ''} ${row.known ? '' : 'unknown'}`, style: `left:${Math.round(b.x + b.w + PAD + 14)}px;top:${Math.round(b.y + b.h / 2)}px` },
+      row.best ? h('span', { class: 'rm-take' }, t('Take')) : null,
+      row.value !== undefined ? h('b', {}, ex(row.value, row.estimate)) : h('span', {}, t('no price')),
+      row.count > 1 && row.each !== undefined ? h('span', { class: 'rm-each' }, `${row.count} × ${ex(row.each, row.estimate)}`) : null);
+    const frame = row.best ? h('div', { class: 'rm-frame', style: `left:${Math.round(b.x - PAD * 2)}px;top:${Math.round(b.y - PAD)}px;width:${Math.round(b.w + PAD * 3)}px;height:${Math.round(b.h + PAD * 2)}px` }) : null;
+    return [frame, tag];
+  });
+  const first = r.rows[0]?.box, best = r.rows.reduce<RemnantView['rows'][number] | undefined>((a, x) => (x.value !== undefined && (!a || x.value > a.value!) ? x : a), undefined);
+  const banner = r.skip && first ? h('div', { class: 'rm-skip', style: `left:${Math.round(Math.max(...r.rows.map((x) => x.box.x + x.box.w)) + 140)}px;top:${Math.round(first.y)}px` },
+    h('div', { class: 'rm-skip-k' }, t('Skip')),
+    h('div', { class: 'rm-skip-sub' }, best ? t('Best: {name} {v}, under {m}', { name: best.name, v: ex(best.value!, best.estimate), m: ex(r.minEx) }) : t('No reward with a known price'))) : null;
+  fill(el, rows, banner);
 }
 
 // ---------- panel position (overlay) ----------
@@ -1261,6 +1295,9 @@ async function boot() {
   api.onPrices((p) => { S.prices = p; if (S.picker.open) void api.catalog().then((c) => { S.catalog = c; renderPicker(); }, () => undefined); else S.catalog = undefined; render(); });
   // Overlay: main keeps Esc (it hands the mouse back to the game), and tells the panel so the picker closes too.
   api.onEscape(() => { if (S.picker.open) closePicker(); });
+  api.onRemnant(renderRemnant);
+  // Standalone test of the Remnant frames on a screenshot: a click closes it.
+  $('remnant').onclick = () => renderRemnant(null);
   api.onAiDelta((d) => { S.ai.out += d; const el = document.getElementById('ai-out'); if (el) el.textContent = S.ai.out; else if (S.tab === 'ai') renderTab(); });
   api.onUpdate((u) => { S.update = u; renderFoot(); if (S.tab === 'settings') renderTab(); });
   api.onAiStatus((s) => { S.ai.status = s; if (S.tab === 'ai' && S.ai.busy) renderTabKeepFocus(); });

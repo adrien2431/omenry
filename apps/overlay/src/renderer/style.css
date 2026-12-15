@@ -298,6 +298,25 @@ details[open] > summary::before { content: "▾ "; }
 
 .toast { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); background: var(--abyss); border: 1px solid var(--frame-2); box-shadow: inset 0 0 0 1px #000, 0 8px 24px rgba(0, 0, 0, .75); color: var(--value); padding: 8px 16px; max-width: 70vw; }
 .toast[hidden] { display: none; }
+
+/* ---------- Runic Remnant frames, over the game's own rows ---------- */
+.remnant { position: fixed; inset: 0; pointer-events: none; z-index: 20; }
+.remnant[hidden] { display: none; }
+.remnant.test { pointer-events: auto; background: #000 no-repeat 0 0; cursor: pointer; overflow: auto; }
+.rm-frame { position: absolute; border: 3px solid var(--good); border-radius: 3px; background: rgba(127, 179, 95, .16); box-shadow: 0 0 0 1px #000, inset 0 0 0 1px #000; }
+.rm-tag { position: absolute; transform: translateY(-50%); display: flex; align-items: baseline; gap: 6px; white-space: nowrap;
+  background: rgba(11, 9, 6, .92); border: 1px solid var(--frame-2); box-shadow: inset 0 0 0 1px #000, 0 4px 12px rgba(0, 0, 0, .7);
+  padding: 3px 8px; color: var(--text); font-size: 15px; }
+.rm-tag b { color: var(--value); }
+.rm-tag.unknown { color: var(--ash); }
+.rm-tag.best { border-color: var(--good); font-size: 17px; }
+.rm-tag.best b { color: #b9e39a; }
+.rm-take { color: var(--good); font-weight: 700; font-family: var(--serif); font-variant: small-caps; font-size: 16px; }
+.rm-each { color: var(--ash); font-size: 12.5px; }
+.rm-skip { position: absolute; background: rgba(11, 9, 6, .94); border: 2px solid var(--bad); box-shadow: inset 0 0 0 1px #000, 0 6px 18px rgba(0, 0, 0, .75);
+  padding: 8px 16px; color: var(--text); max-width: 340px; }
+.rm-skip-k { color: var(--bad); font-size: 32px; font-weight: 700; font-family: var(--serif); font-variant: small-caps; letter-spacing: .02em; line-height: 1.1; }
+.rm-skip-sub { font-size: 14px; margin-top: 2px; }
 ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-thumb { background: var(--frame); } ::-webkit-scrollbar-thumb:hover { background: var(--frame-2); }
 
 /* ---------- currency icons ---------- */

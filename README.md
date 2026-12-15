@@ -18,6 +18,9 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
   know at a glance whether to keep, sell or vendor it.
 - **Price check.** Searches the official trade site like Exiled Exchange 2 does, right beside the moves. You tick
   the modifiers to match, and you get a price range, a suggested listing price, or a plain "vendor it".
+- **Runic Remnant.** With the Runeshape Combinations panel open, press Ctrl+Alt+R: each reward gets its poe.ninja
+  value beside it in the game's own panel, the most valuable one is framed, or a "Skip" sign says when even the best is
+  worth less than 10 ex (change it in Settings). Only the rewards in view are read: scroll, then press again.
 - **Currency value.** Copy a stack of currency, essences, bones, omens or runes: the panel shows its poe.ninja value,
   the value of the stack, and the cheapest live offers on the official currency exchange.
 - **Target planner.** Pick the modifiers you want, sorted by how likely they are to roll at this item level (from
@@ -56,6 +59,7 @@ in Settings or in the tray menu. Your settings are kept.
 | --- | --- |
 | Hover an item, **Ctrl+Alt+C** | Analyses the item and shows the panel (another key can be set in Settings) |
 | **Shift+Space** | Shows the panel and lets you click it (change it in Settings) |
+| **Ctrl+Alt+R** with a Runic Remnant's Runeshape Combinations open | Prices each reward and frames the one to take, or says skip (change it in Settings) |
 | Rest the mouse on the panel | Lets you click it without a key |
 | Move the mouse off the panel, or **Esc** | Back to the game: hover your items as usual, the panel stays visible |
 
@@ -86,7 +90,9 @@ Omenry follows Grinding Gear Games'
 - It reads the clipboard **once per copy key you press** in the game. With the default Ctrl+Alt+C the game copies the
   item itself and Omenry only listens. With a custom copy key, each press makes Omenry press Ctrl+Alt+C once for you,
   as Exiled Exchange 2 does.
-- It never clicks in the game, and never reads the game's memory, files or screen.
+- It never clicks in the game, and never reads the game's memory or files.
+- It reads the screen only for the Runic Remnant, whose Runeshape Combinations panel the game cannot copy: once per
+  press of the Remnant key, the game window, with the OCR built into Windows. Nothing leaves your PC.
 - Price checks use the public trade site, read only, within its rate limits. No login, no POESESSID.
 
 [SECURITY.md](SECURITY.md) lists every network call the app makes. There is no telemetry.

@@ -473,8 +473,18 @@ export const FR: Record<string, string> = {
   'Prices refreshed': 'Prix actualisés',
   Updates: 'Mises à jour',
   'Fair play': 'Fair-play',
-  'The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory or screen. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.':
-    'L’outil ne lit que l’objet que vous copiez, une fois par appui de touche. Il ne clique jamais dans le jeu et ne lit ni sa mémoire ni son écran. Avec une touche de copie personnalisée, il appuie une fois sur Ctrl+Alt+C pour vous : une action de votre part, un résultat.',
+  'The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only when you press the Remnant key, for the panel the game cannot copy. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.':
+    'L’outil ne lit que l’objet que vous copiez, une fois par appui de touche. Il ne clique jamais dans le jeu et ne lit jamais sa mémoire. Il ne lit l’écran que quand vous appuyez sur la touche Remnant, pour le panneau que le jeu ne sait pas copier. Avec une touche de copie personnalisée, il appuie une fois sur Ctrl+Alt+C pour vous : une action de votre part, un résultat.',
+  'Remnant key': 'Touche Remnant',
+  'Skip a Remnant under': 'Passer un Remnant sous',
+  'With the Runeshape Combinations of a Runic Remnant open, {k} reads them on screen and frames the most valuable reward, or says skip.':
+    'Panneau Runeshape Combinations d’un Runic Remnant ouvert, {k} le lit à l’écran et encadre la récompense qui vaut le plus, ou dit de passer.',
+  'No Runeshape Combinations read. Open the Runic Remnant panel, then press {k}.': 'Aucune Runeshape Combination lue. Ouvrez le panneau du Runic Remnant, puis appuyez sur {k}.',
+  Take: 'Prendre',
+  'no price': 'sans prix',
+  Skip: 'Skip',
+  'Best: {name} {v}, under {m}': 'Meilleur : {name} {v}, sous {m}',
+  'No reward with a known price': 'Aucune récompense au prix connu',
   'Click, then press the new key. Backspace: default.': 'Cliquez, puis appuyez sur la nouvelle touche. Retour arrière : par défaut.',
   'Press a key…': 'Appuyez sur une touche…',
   'Use a copy key without Shift: F-keys, Ctrl+key or Alt+key.': 'Choisissez une touche de copie sans Maj : touches F, Ctrl+touche ou Alt+touche.',

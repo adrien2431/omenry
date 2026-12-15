@@ -30,13 +30,26 @@ export interface Config {
   allowFracture: boolean;
   /** Price check on the trade site as soon as an item is copied (off: on demand). */
   autoPrice: boolean;
+  /** Key that reads the Runeshape Combinations panel of a Runic Remnant on screen (the game cannot copy it). */
+  remnantKey: string;
+  /** A Remnant whose best reward is worth less than this (exalts) says skip. */
+  remnantMinEx: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
   goalId: 'auto', budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
   overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
-  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true,
+  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true, remnantKey: 'Ctrl+Alt+R', remnantMinEx: 10,
 };
+
+/** A Runic Remnant read on screen: its rewards, priced, placed over the game's own rows (window coordinates, DIP). */
+export interface RemnantView {
+  rows: { name: string; count: number; known: boolean; each?: number; estimate?: boolean; value?: number; best: boolean; box: { x: number; y: number; w: number; h: number } }[];
+  skip: boolean;
+  minEx: number;
+  /** Standalone test: the screenshot the boxes were read from, shown under them. */
+  image?: string;
+}
 
 export interface ModView {
   side: string;
