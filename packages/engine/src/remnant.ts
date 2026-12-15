@@ -28,10 +28,12 @@ export interface RemnantReward {
 
 export interface RemnantPick {
   rewards: RemnantReward[];
-  /** The most valuable reward (undefined when none has a price). */
+  /** The most valuable reward; undefined when one has no price (it may be worth more) or none is offered. */
   best?: RemnantReward;
-  /** The best reward is worth less than the threshold: not worth taking. */
+  /** Every reward has a price and even the best is worth less than the threshold: not worth taking. */
   skip: boolean;
+  /** The rewards without a price: while there is one, nothing is picked. */
+  unpriced: RemnantReward[];
   minEx: number;
 }
 
@@ -59,6 +61,11 @@ function distance(a: string, b: string, max: number): number {
 /** The known item an OCR'd name stands for: exact once punctuation and case are dropped, else the closest within a
  *  few letters (OCR misreads such as "Artificer' s" or "0rb"). */
 export function matchItemName(text: string, names: Iterable<string>): string | undefined {
+  return closestItem(text, names)?.name;
+}
+
+/** matchItemName, with how many letters differ. */
+function closestItem(text: string, names: Iterable<string>): { name: string; d: number } | undefined {
   const k = key(text);
   if (k.length < 3) return undefined;
   let best: string | undefined, bestD = Math.max(1, Math.floor(k.length * 0.15)) + 1;
@@ -66,12 +73,27 @@ export function matchItemName(text: string, names: Iterable<string>): string | u
   const digits = numbers(text);
   for (const n of names) {
     const nk = key(n);
-    if (nk === k) return n;
+    if (nk === k) return { name: n, d: 0 };
     if (numbers(n) !== digits) continue;
     const d = distance(k, nk, bestD - 1);
     if (d < bestD) { best = n; bestD = d; }
   }
-  return best;
+  return best === undefined ? undefined : { name: best, d: bestD };
+}
+
+/** The item a reward's name stands for, and how much of the OCR text it takes: the OCR may read a mark of the panel's
+ *  frame after the name as a short word ("Perfect Orb Of Transmutation f;"). Such a word is dropped when the name
+ *  matches better without it. */
+function rewardItem(text: string, names: Iterable<string>): { name: string; kept: string } | undefined {
+  const words = text.split(/\s+/);
+  let found: { name: string; kept: string; d: number } | undefined;
+  for (let drop = 0; drop <= 2 && drop < words.length; drop++) {
+    if (drop && words[words.length - drop].replace(/[^\p{L}\p{N}]/gu, '').length > 2) break;
+    const kept = words.slice(0, words.length - drop).join(' ');
+    const m = closestItem(kept, names);
+    if (m && (!found || m.d < found.d)) found = { ...m, kept };
+  }
+  return found && { name: found.name, kept: found.kept };
 }
 
 // "1x Name": the OCR reads the 1 as I, l or | ("IX Olroth's Saga"), and the x as X or ×.
@@ -87,10 +109,12 @@ export function readRemnantRewards(lines: OcrLine[], prices: PriceTable, overrid
     if (!m) continue;
     const count = Number(m[1].replace(/[Il|!]/g, '1'));
     if (!(count > 0)) continue;
-    const name = matchItemName(m[2], names);
-    if (!name) { found.push({ line, count, name: m[2], known: false }); continue; }
-    const p = priceOf(prices, name, overrides);
-    found.push({ line, count, name, known: true, each: p.ex, estimate: p.estimate, value: p.ex * count });
+    const item = rewardItem(m[2], names);
+    if (!item) { found.push({ line, count, name: m[2], known: false }); continue; }
+    // The line without what was dropped after the name: its right edge lines up with the other rewards'.
+    const cut = item.kept.length < m[2].length ? (line.text.length - (m[2].length - item.kept.length)) / line.text.length : 1;
+    const p = priceOf(prices, item.name, overrides);
+    found.push({ line: { ...line, w: line.w * cut }, count, name: item.name, known: true, each: p.ex, estimate: p.estimate, value: p.ex * count });
   }
   if (found.length < 2) return found.filter((r) => r.known);
   const right = (r: RemnantReward) => r.line.x + r.line.w;
@@ -105,7 +129,8 @@ export function readRemnantRewards(lines: OcrLine[], prices: PriceTable, overrid
 
 /** The reward to take: the most valuable one, or skip when even that one is worth less than `minEx` exalts. */
 export function pickRemnant(rewards: RemnantReward[], minEx: number): RemnantPick {
+  const unpriced = rewards.filter((r) => r.value === undefined);
   let best: RemnantReward | undefined;
-  for (const r of rewards) if (r.value !== undefined && (!best || r.value > best.value!)) best = r;
-  return { rewards, best, skip: !best || best.value! < minEx, minEx };
+  if (!unpriced.length) for (const r of rewards) if (!best || r.value! > best.value!) best = r;
+  return { rewards, best, skip: !!best && best.value! < minEx, unpriced, minEx };
 }

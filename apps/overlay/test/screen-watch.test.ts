@@ -122,18 +122,25 @@ describe('screen watcher', () => {
 describe('remnant marks', () => {
   const line = (text: string, y: number): OcrLine => ({ text, x: 300, y, w: 200, h: 20 });
 
+  const saga = { line: line("1x Uhtred's Saga", 100), count: 1, name: "Uhtred's Saga", known: true, each: 39.81, value: 39.81 };
+  const orbs = { line: line("3x Artificer's Orb", 140), count: 3, name: "Artificer's Orb", known: true, each: 1.14, value: 3.42 };
+
   it('frames the reward to take and prices every row', () => {
-    const p = prices();
-    const marks = remnantMarks([
-      { line: line("1x Uhtred's Saga", 100), count: 1, name: "Uhtred's Saga", known: true, each: 39.81, value: 39.81 },
-      { line: line("3x Artificer's Orb", 140), count: 3, name: "Artificer's Orb", known: true, each: 1.14, value: 3.42 },
-      { line: line('1x Mystery', 180), count: 1, name: 'Mystery', known: false },
-    ], { minEx: 10, prices: p });
+    const marks = remnantMarks([saga, orbs], { minEx: 10, prices: prices() });
     expect(marks.filter((m) => m.kind === 'frame')).toEqual([{ kind: 'frame', tone: 'good', box: { x: 288, y: 94, w: 218, h: 32 } }]);
     expect(marks.filter((m) => m.kind === 'tag').map((m) => m.kind === 'tag' && [m.tone, m.parts.map((x) => x.text).join(' ')])).toEqual([
-      ['good', 'Take 40 ex'], ['plain', '3.4 ex 3 × 1.1 ex'], ['muted', 'no price'],
+      ['good', 'Take 40 ex'], ['plain', '3.4 ex 3 × 1.1 ex'],
     ]);
     expect(marks.some((m) => m.kind === 'sign')).toBe(false);
+  });
+
+  it('picks nothing while a reward has no price: it may be the best', () => {
+    const marks = remnantMarks([saga, orbs, { line: line('1x Mystery', 180), count: 1, name: 'Mystery', known: false }], { minEx: 10, prices: prices() });
+    expect(marks.some((m) => m.kind === 'frame')).toBe(false);
+    expect(marks.filter((m) => m.kind === 'tag').map((m) => m.kind === 'tag' && [m.tone, m.parts.map((x) => x.text).join(' ')])).toEqual([
+      ['plain', '40 ex'], ['plain', '3.4 ex 3 × 1.1 ex'], ['muted', 'no price'],
+    ]);
+    expect(marks.find((m) => m.kind === 'sign')).toMatchObject({ tone: 'plain', title: 'No pick', text: 'No price for Mystery.' });
   });
 
   it('says skip when even the best reward is worth too little', () => {

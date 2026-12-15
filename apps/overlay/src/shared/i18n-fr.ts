@@ -501,7 +501,7 @@ export const FR: Record<string, string> = {
   'no price': 'sans prix',
   Skip: 'Skip',
   'Best: {name} {v}, under {m}': 'Meilleur : {name} {v}, sous {m}',
-  'No reward with a known price': 'Aucune récompense au prix connu',
+  'No price for {names}.': 'Pas de prix pour {names}.',
   'Click, then press the new key. Backspace: default.': 'Cliquez, puis appuyez sur la nouvelle touche. Retour arrière : par défaut.',
   'Press a key…': 'Appuyez sur une touche…',
   'Use a copy key without Shift: F-keys, Ctrl+key or Alt+key.': 'Choisissez une touche de copie sans Maj : touches F, Ctrl+touche ou Alt+touche.',

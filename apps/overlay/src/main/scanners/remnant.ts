@@ -52,12 +52,13 @@ export function remnantMarks(rewards: RemnantReward[], s: Pick<RemnantSettings, 
     if (r.count > 1 && r.each !== undefined) parts.push({ text: `${r.count} × ${price(r.each, r.estimate)}`, style: 'note' });
     marks.push({ kind: 'tag', tone: take ? 'good' : r.known ? 'plain' : 'muted', x: b.x + b.w + PAD + 14, y: b.y + b.h / 2, parts });
   }
-  if (pick.skip && rewards.length) {
-    const best = pick.best;
-    marks.push({
-      kind: 'sign', tone: 'bad', x: Math.max(...rewards.map((r) => r.line.x + r.line.w)) + 140, y: rewards[0].line.y, title: t('Skip'),
-      text: best ? t('Best: {name} {v}, under {m}', { name: best.name, v: price(best.value!, best.estimate), m: price(s.minEx) }) : t('No reward with a known price'),
-    });
+  const x = Math.max(...rewards.map((r) => r.line.x + r.line.w)) + 140, y = rewards[0]?.line.y ?? 0;
+  if (pick.skip) {
+    const best = pick.best!;
+    marks.push({ kind: 'sign', tone: 'bad', x, y, title: t('Skip'), text: t('Best: {name} {v}, under {m}', { name: best.name, v: price(best.value!, best.estimate), m: price(s.minEx) }) });
+  } else if (pick.unpriced.length) {
+    // A reward without a price may be worth more than all the others: no pick rather than a guess.
+    marks.push({ kind: 'sign', tone: 'plain', x, y, title: t('No pick'), text: t('No price for {names}.', { names: pick.unpriced.map((r) => r.name).join(', ') }) });
   }
   return marks;
 }

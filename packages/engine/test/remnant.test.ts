@@ -73,10 +73,29 @@ describe('runic remnant', () => {
     expect(matchItemName('Convimüou', names)).toBeUndefined();
   });
 
-  it('keeps an unknown reward unpriced, and skips when nothing has a price', () => {
-    const r = readRemnantRewards([{ text: '2x Mystery Relic Thing', x: 500, y: 100, w: 200, h: 25 }, { text: '1x Another Unknown', x: 520, y: 200, w: 180, h: 25 }], prices());
-    expect(r.map((x) => x.known)).toEqual([false, false]);
-    expect(pickRemnant(r, 10)).toMatchObject({ best: undefined, skip: true });
+  it('keeps an unknown reward unpriced, and picks nothing while one has no price', () => {
+    const r = readRemnantRewards([{ text: '2x Mystery Relic Thing', x: 500, y: 100, w: 200, h: 25 }, { text: "1x Uhtred's Saga", x: 560, y: 200, w: 140, h: 25 }], prices());
+    expect(r.map((x) => x.known)).toEqual([false, true]);
+    // The unknown one may be worth more than the saga: neither take nor skip.
+    expect(pickRemnant(r, 10)).toMatchObject({ best: undefined, skip: false, unpriced: [r[0]] });
+    expect(pickRemnant(r.slice(1), 100)).toMatchObject({ best: r[1], skip: true, unpriced: [] });
+  });
+
+  it('drops a mark of the frame the OCR reads after a name, and keeps the reward in line', () => {
+    const p = prices();
+    Object.assign(p.ex, { 'Perfect Orb of Transmutation': 12.78, 'Perfect Orb of Augmentation': 29.94, 'Masterwork Rune': 39.31 });
+    // Windows OCR, read 2x larger, of a 3-reward panel on a 4K screen (December 2026): the first line ends in "f;".
+    const r = readRemnantRewards([
+      { text: 'lx Perfect Orb Of Transmutation f;', x: 524, y: 50, w: 615, h: 41 },
+      { text: 'lx Perfect Orb of Augmentation', x: 534, y: 145, w: 535, h: 39 },
+      { text: 'lx Masterwork Rune', x: 722, y: 240, w: 348, h: 30 },
+    ], p);
+    expect(r.map((x) => `${x.count}x ${x.name}`)).toEqual(['1x Perfect Orb of Transmutation', '1x Perfect Orb of Augmentation', '1x Masterwork Rune']);
+    // Its box ends about where the name does (cut by letter count), in line with the others (1069-1070).
+    expect(Math.abs(r[0].line.x + r[0].line.w - 1069)).toBeLessThan(0.6 * 41);
+    // Only a scrap of 1-2 letters goes, never a word: "Orb of Transmutation" is not cut to "Orb of".
+    expect(readRemnantRewards([{ text: '1x Masterwork Rune ab', x: 700, y: 0, w: 380, h: 30 }], p).map((x) => x.name)).toEqual(['Masterwork Rune']);
+    expect(readRemnantRewards([{ text: '1x Perfect Orb of Nothing', x: 600, y: 0, w: 470, h: 30 }], p).map((x) => x.known)).toEqual([]);
   });
 });
 
