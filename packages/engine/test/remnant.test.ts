@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { emptyPrices, findRemnantPanel, matchItemName, pickRemnant, readRemnantRewards, signature, signatureDiff, type OcrLine, type Pixels } from '../src/index.ts';
+import { emptyPrices, findRemnantPanel, matchItemName, pickRemnant, readRemnantRewards, RECIPES, recipeKey, runePoints, runeTier, signature, signatureDiff, type OcrLine, type Pixels, type RemnantReward } from '../src/index.ts';
 
 // Windows OCR of a 2000x1119 screenshot of the Runeshape Combinations panel (1.0, December 2026), cropped to the lines.
 const LINES: OcrLine[] = [
@@ -39,17 +39,28 @@ describe('runic remnant', () => {
     expect(r[4].value).toBeCloseTo(3.42, 2);
   });
 
-  it('picks the most valuable reward', () => {
-    const p = pickRemnant(readRemnantRewards(LINES, prices()), 10);
-    expect(p.best?.name).toBe("Uhtred's Saga");
-    expect(p.skip).toBe(false);
+  it('knows the runes of each reward from its recipe', () => {
+    const r = readRemnantRewards(LINES, prices());
+    // The panel shows them as icons: Vision, the Remnant's own rune, second on every row.
+    expect(r[0].runes).toEqual(['Tempest', 'Vision', 'Time', 'Celestial', 'Wisdom', 'Power']);
+    expect(r[4].runes).toEqual(['Stone', 'Vision', 'Prismatic']);
+    expect(r.every((x) => x.runes?.[1] === 'Vision')).toBe(true);
   });
 
-  it('says skip when the best reward is under the threshold', () => {
+  it('picks the best runes when no reward is worth 3 div', () => {
+    // Olroth's Saga brings Power and Time; Uhtred's Saga is worth twice as much but brings only Time and Ward.
+    const p = pickRemnant(readRemnantRewards(LINES, prices()), 10);
+    expect(p).toMatchObject({ why: 'runes', skip: false });
+    expect(p.best?.name).toBe("Olroth's Saga");
+    expect(p.late).toBeUndefined();
+  });
+
+  it('says reroll when the Remnant has 5 runes at most, no good purple one, nothing worth the threshold', () => {
     const runes = readRemnantRewards(LINES.filter((l) => /Rune|Orb/.test(l.text)), prices());
     const p = pickRemnant(runes, 10);
-    expect(p.best?.name).toBe("Artificer's Orb");
-    expect(p.skip).toBe(true);
+    expect(p).toMatchObject({ why: 'runes', skip: true });
+    // Earth, a purple rune of tier B, puts the Resolve Rune first.
+    expect(p.best?.name).toBe('Greater Resolve Rune');
   });
 
   it('prices an uncut gem at its own level', () => {
@@ -77,8 +88,13 @@ describe('runic remnant', () => {
     const r = readRemnantRewards([{ text: '2x Mystery Relic Thing', x: 500, y: 100, w: 200, h: 25 }, { text: "1x Uhtred's Saga", x: 560, y: 200, w: 140, h: 25 }], prices());
     expect(r.map((x) => x.known)).toEqual([false, true]);
     // The unknown one may be worth more than the saga: neither take nor skip.
-    expect(pickRemnant(r, 10)).toMatchObject({ best: undefined, skip: false, unpriced: [r[0]] });
-    expect(pickRemnant(r.slice(1), 100)).toMatchObject({ best: r[1], skip: true, unpriced: [] });
+    expect(pickRemnant(r, 10)).toMatchObject({ skip: false, unpriced: [r[0]] });
+    expect(pickRemnant(r, 10).best).toBeUndefined();
+    // The saga brings Time: worth running whatever its price.
+    expect(pickRemnant(r.slice(1), 100)).toMatchObject({ best: r[1], skip: false, unpriced: [] });
+    // No recipe known for a reward: the price alone decides.
+    const bare = { ...r[1], runes: undefined };
+    expect(pickRemnant([bare], 100)).toMatchObject({ best: bare, why: 'price', skip: true });
   });
 
   it('drops a mark of the frame the OCR reads after a name, and keeps the reward in line', () => {
@@ -118,6 +134,64 @@ describe('runic remnant', () => {
     expect(r[1].line.x + r[1].line.w).toBe(601);
     expect(pickRemnant(r, 10).best?.name).toBe('Greater Chaos Orb');
     expect(pickRemnant(r, 10).best?.count).toBe(3);
+  });
+});
+
+describe('remnant runes, by the Grand Expedition guide', () => {
+  /** A priced row of the panel with its recipe's runes (a divine is 80 ex here). */
+  const row = (name: string, count: number, value: number): RemnantReward => {
+    const recipe = RECIPES.get(recipeKey(name, count));
+    if (!recipe) throw new Error(`no recipe ${count}x ${name}`);
+    return { line: { text: `${count}x ${name}`, x: 500, y: 0, w: 200, h: 25 }, count, name, known: true, each: value / count, value, runes: recipe.runes };
+  };
+
+  it('ranks runes by the guide, each counted once', () => {
+    expect(['Opulent', 'Power', 'Death', 'Bond', 'Time', 'Oath', 'Rebirth', 'Sky', 'Fire'].map(runeTier)).toEqual(['SS', 'S', 'S', 'S', 'A', 'A', 'A', 'B', 'C']);
+    // Runes do not stack: a second Time adds nothing.
+    expect(runePoints(['Time', 'Time', 'Power'])).toBe(runePoints(['Time', 'Power']));
+  });
+
+  it('keeps a reward of 3 div or more whatever the runes', () => {
+    const divines = row('Divine Orb', 3, 240), opulent = row('Greater Chaos Orb', 3, 45);
+    expect(pickRemnant([opulent, divines], 10)).toMatchObject({ best: divines, why: 'value' });
+  });
+
+  it('rushes Opulent over a better reward under 3 div, and ends on an Opulent row of 8 runes or more', () => {
+    const opulent = row('Greater Chaos Orb', 3, 45), divines = row('Divine Orb', 2, 160);
+    expect(pickRemnant([divines, opulent], 10)).toMatchObject({ best: opulent, why: 'opulent', end: false });
+    const long = row('Perfect Orb of Transmutation', 3, 30);
+    expect(pickRemnant([opulent, long], 10)).toMatchObject({ best: long, why: 'opulent', end: true });
+  });
+
+  it('weighs a good reward against runes: 1 div is about an A rune', () => {
+    // Uhtred's Saga (Time, Ward) at 2 div beats Olroth's Saga (Power, Time) at 15 ex.
+    const olroth = row("Olroth's Saga", 1, 15), uhtred = row("Uhtred's Saga", 1, 160);
+    expect(pickRemnant([olroth, uhtred], 10).best).toBe(uhtred);
+    expect(pickRemnant([olroth, row("Uhtred's Saga", 1, 40)], 10).best).toBe(olroth);
+  });
+
+  it('does not reroll a short Remnant with a good purple rune, nor one with 6 runes', () => {
+    const junk = [row('Masterwork Rune', 1, 5), row('Warding Rune of Obsession', 1, 2)];
+    expect(pickRemnant(junk, 10).skip).toBe(true);
+    const chaos = row('Chaos Orb', 3, 1);
+    expect(pickRemnant([...junk, chaos], 10)).toMatchObject({ best: chaos, skip: false });
+    expect(pickRemnant([...junk, row('Blazing Flux', 1, 3)], 10).skip).toBe(false);
+    // A reward worth the threshold is worth running even then.
+    expect(pickRemnant([row('Masterwork Rune', 1, 39)], 10).skip).toBe(false);
+  });
+
+  it('names a late pick of 7 runes or more when the early one is shorter', () => {
+    const voidFlux = row('Void Flux', 1, 10), alloy = row('Celestial Alloy', 1, 20);
+    const p = pickRemnant([alloy, voidFlux], 10);
+    expect(p).toMatchObject({ best: voidFlux, late: alloy, why: 'runes' });
+    // A 7-rune row picked early anyway: no second pick.
+    expect(pickRemnant([row('Astrid\'s Creativity', 1, 10), alloy], 10).late).toBeUndefined();
+  });
+
+  it('reads the runes of a reward that has no price', () => {
+    const r = readRemnantRewards([{ text: 'lx Very Rare Unique item', x: 500, y: 0, w: 260, h: 25 }, { text: "1x Uhtred's Saga", x: 560, y: 60, w: 200, h: 25 }], prices());
+    expect(r[0]).toMatchObject({ known: false, name: 'Very Rare Unique item' });
+    expect(r[0].runes).toHaveLength(9);
   });
 });
 

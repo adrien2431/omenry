@@ -48,8 +48,9 @@ export const DEFAULT_CONFIG: Config = {
 /** good: the thing to do; bad: a warning; plain: information; muted: nothing known. */
 export type Tone = 'good' | 'bad' | 'plain' | 'muted';
 export interface Box { x: number; y: number; w: number; h: number }
-/** A piece of a tag. lead: a word that says what to do; value: a number that matters; note: a detail. */
-export interface MarkText { text: string; style?: 'lead' | 'value' | 'note' }
+/** A piece of a tag. lead: a word that says what to do; value: a number that matters; note: a detail; tier: a rune
+ *  of that tier (coloured by it). */
+export interface MarkText { text: string; style?: 'lead' | 'value' | 'note'; tier?: 'SS' | 'S' | 'A' | 'B' | 'C' }
 /** Something drawn over the game, in window coordinates (DIP), next to what a scanner read there. */
 export type Mark =
   /** An outline around a part of the game. */

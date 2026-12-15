@@ -317,6 +317,12 @@ details[open] > summary::before { content: "▾ "; }
 .mk-lead { color: var(--good); font-weight: 700; font-family: var(--serif); font-variant: small-caps; font-size: 16px; }
 .mk-tag.bad .mk-lead { color: var(--bad); }
 .mk-note { color: var(--ash); font-size: 12.5px; }
+/* Runes by tier (runeshape.ts): Opulent gold, S purple, A lilac. */
+.mk-rune { font-size: 13.5px; padding: 0 5px; border: 1px solid currentColor; border-radius: 2px; line-height: 1.35; align-self: center; }
+.mk-rune.t-ss { color: #f2c45a; background: rgba(242, 196, 90, .14); font-weight: 700; }
+.mk-rune.t-s { color: #c58cff; background: rgba(197, 140, 255, .12); }
+.mk-rune.t-a { color: #a9b4ff; }
+.mk-rune.t-b, .mk-rune.t-c { color: var(--ash); }
 .mk-sign { position: absolute; background: rgba(11, 9, 6, .94); border: 2px solid var(--frame-2); box-shadow: inset 0 0 0 1px #000, 0 6px 18px rgba(0, 0, 0, .75);
   padding: 8px 16px; color: var(--text); max-width: 340px; }
 .mk-sign.bad { border-color: var(--bad); }

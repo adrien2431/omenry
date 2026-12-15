@@ -19,8 +19,12 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
 - **Price check.** Searches the official trade site like Exiled Exchange 2 does, right beside the moves. You tick
   the modifiers to match, and you get a price range, a suggested listing price, or a plain "vendor it".
 - **Runic Remnant.** Open the Runeshape Combinations panel and nothing else to do: each reward gets its poe.ninja value
-  beside it in the game's own panel, the most valuable one is framed, or a "Skip" sign says when even the best is worth
-  less than 10 ex (change it in Settings). Scroll and the new rows are read; close the panel and it all goes.
+  and the runes its recipe inscribes (named by tier: Opulent, then Power, Death, Bond, then Time, Oath, Rebirth)
+  beside it in the game's own panel. The pick follows a Grand Expedition guide: a reward of 3 div or more is kept, an
+  Opulent row is rushed, else the best runes win, each counted once since runes do not stack. When the best runes sit
+  on a short row, a second frame marks the 7+ rune row for the end of the expedition. A Remnant of 5 runes or fewer
+  with no good purple rune and nothing worth 10 ex (change it in Settings) says "Reroll". Scroll and the new rows are
+  read; close the panel and it all goes.
 - **Well of Souls.** Reveal a desecrated modifier and each option shows its tier and roll from the game data
   ("T3 of 8, 33 (31–35)", or "Desecrated, Amanamu"). The one that adds most to your goal is framed. Copy the item
   before the Well to judge on that item; otherwise every base that can be offered those options is checked, and there

@@ -1052,10 +1052,10 @@ function settingsTab() {
     text('claudePath', t('claude path'), 'auto'),
     h('h4', {}, t('Runic Remnant')),
     check('remnantWatch', t('Price the Runeshape Combinations when the panel opens')),
-    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Skip a Remnant under')),
+    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Reroll a Remnant under')),
       h('input', { type: 'number', min: 0, step: 1, value: String(c.remnantMinEx ?? 10), style: 'width:70px', onchange: (e: Event) => { const v = Number((e.target as HTMLInputElement).value); if (v >= 0) void setConfig({ remnantMinEx: v }); } }),
       h('span', { class: 'faint' }, 'ex')),
-    h('div', { class: 'hint' }, t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR, priced, and the most valuable one is framed, or a sign says skip.')),
+    h('div', { class: 'hint' }, t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR, priced, and the runes of each recipe shown. A reward of 3 div or more is framed; else an Opulent row; else the best runes (Power, Death, Bond, then Time, Oath, Rebirth). A Remnant of 5 runes or fewer without a good purple rune nor a reward worth this much says reroll.')),
     h('h4', {}, t('Well of Souls')),
     check('wellWatch', t('Rate the modifiers the Well offers')),
     h('div', { class: 'hint' }, t('Each option gets its tier and roll from the game data, and the one that adds most to your goal is framed. Copy the item (Ctrl+Alt+C) before you reveal it to judge on that item; otherwise every base that can be offered these options is checked, and there is a pick only when they all agree.')),
@@ -1184,7 +1184,7 @@ function mark(m: Mark): HTMLElement {
       return h('div', { class: `mk-frame ${m.tone}`, style: `left:${px(m.box.x)};top:${px(m.box.y)};width:${px(m.box.w)};height:${px(m.box.h)}` });
     case 'tag':
       return h('div', { class: `mk-tag ${m.tone}`, style: `left:${px(m.x)};top:${px(m.y)}` },
-        m.parts.map((p) => h(p.style === 'value' ? 'b' : 'span', { class: p.style ? `mk-${p.style}` : '' }, p.text)));
+        m.parts.map((p) => h(p.style === 'value' ? 'b' : 'span', { class: p.tier ? `mk-rune t-${p.tier.toLowerCase()}` : p.style ? `mk-${p.style}` : '' }, p.text)));
     case 'sign':
       return h('div', { class: `mk-sign ${m.tone}`, style: `left:${px(m.x)};top:${px(m.y)}` },
         h('div', { class: 'mk-sign-title' }, m.title), m.text ? h('div', { class: 'mk-sign-text' }, m.text) : null);
