@@ -11,6 +11,10 @@ export interface RemnantSettings {
   on: boolean;
   /** A Remnant whose best reward is worth less than this (exalts), without runes worth running, says reroll or skip. */
   minEx: number;
+  /** Pick by the runes of each recipe (the guide); off, by the reward's price only. */
+  byRunes?: boolean;
+  /** Show the runes of each row (default on). */
+  showRunes?: boolean;
   prices: PriceTable;
   overrides: Record<string, number>;
 }
@@ -55,8 +59,8 @@ const tagWidth = (parts: MarkText[]) => 18 + parts.reduce((w, p) => w + 6 + p.te
 
 /** The value and runes beside each reward, the one to take framed (two when early and late picks differ), or a sign
  *  saying to reroll or skip. Boxes come from the rewards' lines. */
-export function remnantMarks(rewards: RemnantReward[], s: Pick<RemnantSettings, 'minEx' | 'prices'>): Mark[] {
-  const pick = pickRemnant(rewards, s.minEx, s.prices.divineInEx);
+export function remnantMarks(rewards: RemnantReward[], s: Pick<RemnantSettings, 'minEx' | 'prices' | 'byRunes' | 'showRunes'>): Mark[] {
+  const pick = pickRemnant(rewards, s.minEx, s.prices.divineInEx, s.byRunes ?? true);
   const price = (n: number, estimate?: boolean) => formatEx(n, s.prices.divineInEx, estimate);
   const marks: Mark[] = [];
   let right = 0;
@@ -69,7 +73,7 @@ export function remnantMarks(rewards: RemnantReward[], s: Pick<RemnantSettings, 
     if (late) parts.push({ text: t('Late'), style: 'lead' });
     parts.push(r.value !== undefined ? { text: price(r.value, r.estimate), style: 'value' } : { text: t('no price') });
     if (r.count > 1 && r.each !== undefined) parts.push({ text: `${r.count} × ${price(r.each, r.estimate)}`, style: 'note' });
-    if (r.runes) parts.push(...runeParts(r.runes));
+    if (r.runes && (s.showRunes ?? true)) parts.push(...runeParts(r.runes));
     if (take && pick.end) parts.push({ text: t('end here'), style: 'note' });
     const x = b.x + b.w + PAD + 14;
     right = Math.max(right, x + tagWidth(parts));

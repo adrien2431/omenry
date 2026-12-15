@@ -1055,7 +1055,13 @@ function settingsTab() {
     h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Reroll a Remnant under')),
       h('input', { type: 'number', min: 0, step: 1, value: String(c.remnantMinEx ?? 10), style: 'width:70px', onchange: (e: Event) => { const v = Number((e.target as HTMLInputElement).value); if (v >= 0) void setConfig({ remnantMinEx: v }); } }),
       h('span', { class: 'faint' }, 'ex')),
-    h('div', { class: 'hint' }, t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR, priced, and the runes of each recipe shown. A reward of 3 div or more is framed; else an Opulent row; else the best runes (Power, Death, Bond, then Time, Oath, Rebirth). A Remnant of 5 runes or fewer without a good purple rune nor a reward worth this much says reroll.')),
+    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Pick a Remnant by')), h('select', { onchange: (e: Event) => void setConfig({ remnantPick: (e.target as HTMLSelectElement).value as Config['remnantPick'] }) },
+      h('option', { value: 'runes', selected: c.remnantPick !== 'price' }, t('Runes (Grand Expedition guide)')),
+      h('option', { value: 'price', selected: c.remnantPick === 'price' }, t('Price only')))),
+    check('remnantRunes', t("Show each recipe's runes")),
+    h('div', { class: 'hint' }, c.remnantPick === 'price'
+      ? t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR and priced. The most valuable reward is framed; under this much, the sign says skip.')
+      : t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR, priced, and the runes of each recipe shown. A reward of 3 div or more is framed; else an Opulent row; else the best runes (Power, Death, Bond, then Time, Oath, Rebirth). A Remnant of 5 runes or fewer without a good purple rune nor a reward worth this much says reroll.')),
     h('h4', {}, t('Well of Souls')),
     check('wellWatch', t('Rate the modifiers the Well offers')),
     h('div', { class: 'hint' }, t('Each option gets its tier and roll from the game data, and the one that adds most to your goal is framed. Copy the item (Ctrl+Alt+C) before you reveal it to judge on that item; otherwise every base that can be offered these options is checked, and there is a pick only when they all agree.')),

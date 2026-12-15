@@ -323,7 +323,7 @@ function copyFromGame(held: string[]) {
 let screenReader: ScreenReader | undefined;
 const reader = () => (screenReader ??= new ScreenReader(log));
 const scanners: Scanner<any>[] = [
-  remnantScanner(() => ({ on: config.remnantWatch, minEx: config.remnantMinEx, prices, overrides: config.priceOverrides })),
+  remnantScanner(() => ({ on: config.remnantWatch, minEx: config.remnantMinEx, byRunes: config.remnantPick !== 'price', showRunes: config.remnantRunes, prices, overrides: config.priceOverrides })),
   // Judged on the last copied item when it is the one in the Well (engine well.ts).
   wellScanner({ on: () => config.wellWatch, rate: (panel) => rpc({ type: 'well', panel, text: currentText, config }) }),
 ];

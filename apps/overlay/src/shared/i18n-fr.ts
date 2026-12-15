@@ -495,6 +495,12 @@ export const FR: Record<string, string> = {
   'Runic Remnant': 'Runic Remnant',
   'Price the Runeshape Combinations when the panel opens': 'Estimer les Runeshape Combinations à l’ouverture du panneau',
   'Reroll a Remnant under': 'Relancer un Remnant sous',
+  'Pick a Remnant by': 'Choisir un Remnant par',
+  'Runes (Grand Expedition guide)': 'Runes (guide Grand Expedition)',
+  'Price only': 'Prix seul',
+  "Show each recipe's runes": 'Afficher les runes de chaque recette',
+  'While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR and priced. The most valuable reward is framed; under this much, the sign says skip.':
+    'Tant que le jeu a le focus, une petite capture de sa moitié gauche, quelques fois par seconde, repère le panneau ; les récompenses sont lues avec l’OCR de Windows et estimées. La récompense la plus chère est encadrée ; sous cette valeur, le panneau dit de passer.',
   'While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR, priced, and the runes of each recipe shown. A reward of 3 div or more is framed; else an Opulent row; else the best runes (Power, Death, Bond, then Time, Oath, Rebirth). A Remnant of 5 runes or fewer without a good purple rune nor a reward worth this much says reroll.':
     'Tant que le jeu a le focus, une petite capture de sa moitié gauche, quelques fois par seconde, repère le panneau ; les récompenses sont lues avec l’OCR de Windows, estimées, et les runes de chaque recette affichées. Une récompense de 3 div ou plus est encadrée ; sinon une ligne avec Opulent ; sinon les meilleures runes (Power, Death, Bond, puis Time, Oath, Rebirth). Un Remnant de 5 runes ou moins sans bonne rune violette ni récompense de cette valeur dit de relancer.',
   Take: 'Prendre',

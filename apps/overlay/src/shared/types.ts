@@ -34,6 +34,10 @@ export interface Config {
   remnantWatch: boolean;
   /** A Remnant whose best reward is worth less than this (exalts) says skip. */
   remnantMinEx: number;
+  /** How the Remnant pick is made: by the runes of each recipe (Grand Expedition guide), or by the reward's price only. */
+  remnantPick: 'runes' | 'price';
+  /** Show the runes each Remnant recipe brings beside its reward. */
+  remnantRunes: boolean;
   /** Watch the screen for the Well of Souls and rate the modifiers it offers (tier, roll, the one to take). */
   wellWatch: boolean;
 }
@@ -41,7 +45,7 @@ export interface Config {
 export const DEFAULT_CONFIG: Config = {
   goalId: 'auto', budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
   overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
-  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true, remnantWatch: true, remnantMinEx: 10, wellWatch: true,
+  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true, remnantWatch: true, remnantMinEx: 10, remnantPick: 'runes', remnantRunes: true, wellWatch: true,
 };
 
 // ---------- marks: what a screen scanner writes over the game ----------
