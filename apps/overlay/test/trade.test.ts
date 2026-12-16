@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { emptyPrices, parseItemText, type PriceTable } from '@omenry/engine';
 import { LIFE_RES_RING, MAGIC_MACE, RARE_AMULET, RARE_BODY, RARE_CROSSBOW, RARE_RING } from '../../../packages/engine/test/samples.ts';
 import {
-  buildQuery, currencyCheck, exchangeEstimate, exchangeHave, exchangeOffers, exchangeQuery, exchangeTag, currencyToEx, currencyNames, defaultFilters, itemProps, q20Factor, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
+  buildQuery, outOfOrder, currencyCheck, exchangeEstimate, exchangeHave, exchangeOffers, exchangeQuery, exchangeTag, currencyToEx, currencyNames, defaultFilters, itemProps, q20Factor, estimatePrice, listPrice, matchStat, minFor, normalizeTemplate, pickLeague,
   pseudoTotals, RateLimiter, RateLimitError, statIndexOf, TradeClient, tradeCategory, verdictFor, type FetchLike, type Listing, type TradeData,
 } from '../src/main/trade.ts';
 
@@ -294,6 +294,110 @@ describe('default filters', () => {
   });
 });
 
+describe('items priced only (gems, waystones, tablets...)', () => {
+  const GEM = `Item Class: Skill Gems
+Rarity: Gem
+Fireball
+--------
+Spell, Projectile, Fire, AoE
+Level: 20 (Max)
+Quality: +20% (augmented)
+--------
+Requires: Level 90
+--------
+Sockets: G G G
+--------
+Launches a ball.
+`;
+  const LINEAGE = `Item Class: Support Gems
+Rarity: Gem
+Ailith's Chimes
+--------
+Support
+--------
+Requires: Level 65
+--------
+Supports Skills.
+`;
+  const WAYSTONE = `Item Class: Waystones
+Rarity: Rare
+Desolate Route
+Waystone (Tier 14)
+--------
+Revives Available: 2 (augmented)
+Pack Size: +34% (augmented)
+Rare Monsters: +28% (augmented)
+Waystone Drop Chance: +75% (augmented)
+Item Rarity: +17% (augmented)
+--------
+Item Level: 80
+--------
+{ Prefix Modifier "Painful" (Tier: 1) }
+28(26-30)% increased Monster Damage
+{ Suffix Modifier "of Splitting" (Tier: 2) }
+Monsters fire 2 additional Projectiles
+--------
+Can be used in a Map Device, allowing you to enter a Map. Waystones can only be used once.
+`;
+  const TABLET = `Item Class: Tablet
+Rarity: Magic
+Delirium Precursor Tablet of Phobia
+--------
+Item Level: 84
+--------
+{ Suffix Modifier "of Phobia" (Tier: 1) }
+Delirium Encounters in Map are 25(10-30)% more likely to spawn Unique Bosses
+`;
+
+  it('a gem: its name as type, no rarity, level, quality and gem sockets', () => {
+    const f = defaultFilters(parseItemText(GEM), { data });
+    expect(f.item.baseType).toEqual({ value: 'Fireball', enabled: true });
+    expect(f.item.rarity.enabled).toBe(false);
+    expect(f.item.quality).toEqual({ min: 20, enabled: true });
+    expect(f.item.sockets.enabled).toBe(false);
+    expect(f.item.props.filter((p) => p.enabled).map((p) => [p.id, p.min])).toEqual([['gem_level', 20], ['gem_sockets', 3]]);
+    const q = buildQuery(f) as any;
+    expect(q.query.type).toBe('Fireball');
+    expect(q.query.filters.type_filters.filters.rarity).toBeUndefined();
+    expect(q.query.filters.misc_filters.filters.gem_level).toEqual({ min: 20 });
+    expect(q.query.filters.misc_filters.filters.gem_sockets).toEqual({ min: 3 });
+    expect(q.query.filters.type_filters.filters.quality).toEqual({ min: 20 });
+  });
+  it('a Lineage support gem: searched by its name', () => {
+    const q = buildQuery(defaultFilters(parseItemText(LINEAGE), { data })) as any;
+    expect(q.query.type).toBe("Ailith's Chimes");
+    expect(q.query.filters.misc_filters?.filters.gem_level).toBeUndefined();
+  });
+  it('a waystone: tier in its type, own rarity, juice properties on, its mods off', () => {
+    const f = defaultFilters(parseItemText(WAYSTONE), { data });
+    expect(f.item.baseType).toEqual({ value: 'Waystone (Tier 14)', enabled: true });
+    expect(f.item.category?.enabled).toBe(false);
+    expect(f.item.rarity).toEqual({ value: 'rare', enabled: true });
+    expect(f.item.ilvl.enabled).toBe(false);
+    expect(Object.fromEntries(f.item.props.map((p) => [p.id, p.enabled]))).toEqual({
+      map_iir: true, map_packsize: true, map_bonus: false, map_rare_monsters: false, map_revives: false,
+      // In the type already.
+      map_tier: false,
+    });
+    expect(f.stats.every((s) => !s.enabled)).toBe(true);
+    const q = buildQuery(f) as any;
+    expect(q.query.filters.map_filters.filters).toEqual({ map_iir: { min: 15 }, map_packsize: { min: 30 } });
+  });
+  it('a waystone whose type the site does not list: its category and its tier on their own', () => {
+    const f = defaultFilters(parseItemText(WAYSTONE.replace('Waystone (Tier 14)', 'Waystone').replace('--------\nRevives', '--------\nWaystone Tier: 14\nRevives')), { data });
+    expect(f.item.baseType.enabled).toBe(false);
+    expect(f.item.category).toMatchObject({ value: 'map.waystone', enabled: true });
+    expect(f.item.props.find((p) => p.id === 'map_tier')).toMatchObject({ enabled: true, min: 14 });
+    expect((buildQuery(f) as any).query.filters.map_filters.filters.map_tier).toEqual({ min: 14 });
+  });
+  it('a type the trade site does not list: searched by category', () => {
+    const f = defaultFilters(parseItemText(TABLET), { data });
+    expect(f.item.baseType.enabled).toBe(false);
+    expect(f.item.category).toMatchObject({ value: 'map.tablet', enabled: true });
+    expect(f.item.rarity).toEqual({ value: 'magic', enabled: true });
+  });
+});
+
 describe('query', () => {
   it('builds the trade2 search body', () => {
     const f = defaultFilters(parseItemText(RARE_AMULET), { data });
@@ -307,14 +411,14 @@ describe('query', () => {
     expect(q.query.stats[1]).toMatchObject({ type: 'count', value: { min: 1 } });
     expect(q.query.stats[1].filters).toHaveLength(2);
     expect(q.query.type).toBeUndefined();
-    // "Exalted Orb Equivalent" sorts currencies the site cannot convert (1 Orb of Chance, worth ~24 ex) before 1 ex listings.
-    expect(q.query.filters.trade_filters.filters.price).toEqual({ option: 'exalted_divine' });
+    // Any currency: the list price follows the currency similar items are listed in.
+    expect(q.query.filters.trade_filters.filters.price).toBeUndefined();
   });
-  it('matches the query recorded in the live run (minus flat evasion, now off by default; plus the price currency)', () => {
+  it('matches the query recorded in the live run (minus flat evasion, now off by default)', () => {
     const f = defaultFilters(parseItemText(RARE_RING), { data });
     const recorded = fx('live-ring-query.json');
     recorded.query.stats[0].filters = recorded.query.stats[0].filters.filter((x: { id: string }) => x.id !== 'explicit.stat_2144192055');
-    recorded.query.filters.trade_filters.filters.price = { option: 'exalted_divine' };
+    delete recorded.query.filters.trade_filters.filters.price;
     expect(buildQuery(f)).toEqual(recorded);
   });
 });
@@ -330,6 +434,18 @@ describe('estimate and verdict', () => {
     expect(ls[0].ignored).toBe('price fixing?');
     expect(e.low).toBe(20);
     expect(e.confidence).toBe('high');
+  });
+  it('does not walk the price-fixing cut up a real cheap tier into a dearer one', () => {
+    // Blackheart with near-perfect rolls, 2026-12-16: two cheap outliers, a real tier at ~20 ex, then 1 div listings.
+    // The cut used to take the median again after each drop, which climbed to 1 div and dropped the 20 ex tier too.
+    const ls = [L(3), L(6), L(20), L(20), L(23), L(120), L(196), L(196), L(196), L(196)];
+    const e = estimatePrice(ls, 23, { now: NOW })!;
+    expect(ls.map((l) => l.ignored)).toEqual(['price fixing?', 'price fixing?', ...Array(8).fill(undefined)]);
+    expect(e).toMatchObject({ low: 20, median: 23, high: 196 });
+  });
+  it('drops several fixers at the bottom against one bar', () => {
+    const ls = [L(1), L(1), L(1), L(20), L(21), L(22), L(24)];
+    expect(estimatePrice(ls, 30, { now: NOW })!.low).toBe(20);
   });
   it('keeps a cheap listing when there are too few to call it fixing', () => {
     const ls = [L(2), L(4), L(6), L(15)];
@@ -380,11 +496,37 @@ describe('estimate and verdict', () => {
     expect(r.listAt).toEqual({ amount: 19, currency: 'exalted', ex: 19 });
     expect(r.text).toBe('Sell for ~25 ex: list at 19 ex.');
   });
-  it('valuable over a divine, list price in divines', () => {
-    const r = v([L(800), L(900), L(1000), L(1000), L(1200)], 12);
+  const D = (div: number, ageDays = 1): Listing => ({ ...L(div * 400, ageDays), amount: div, currency: 'divine' });
+  const C = (n: number, currency: string, rate: number): Listing => ({ ...L(n * rate), amount: n, currency });
+  it('valuable over a divine, list price in divines when similar items are listed in divines', () => {
+    const r = v([D(2), D(2.25), D(2.5), D(2.5), D(3)], 12);
     expect(r.kind).toBe('valuable');
     expect(r.listAt).toMatchObject({ amount: 1.9, currency: 'divine' });
     expect(r.text).toBe('Valuable: ~2.5 div. List at 1.9 div.');
+  });
+  it('the list price follows the currency similar items are listed in', () => {
+    // Listed in exalts at 800-1200 ex: stays in exalts.
+    expect(v([L(800), L(900), L(1000), L(1000), L(1200)], 12).listAt).toEqual({ amount: 760, currency: 'exalted', ex: 760 });
+    // Mostly in Orbs of Chance (24 ex each): in chance, under the cheapest one (3 chance = 72 ex).
+    const r = v([C(3, 'chance', 24), C(4, 'chance', 24), L(100), C(5, 'chance', 24), L(130)], 40);
+    expect(r.listAt).toEqual({ amount: 2.5, currency: 'chance', ex: 60 });
+    expect(r.text).toBe('Sell for ~100 ex: list at 2.5 chance.');
+    // Chaos at 10 ex: 30 chaos listings, list at 28 chaos.
+    expect(v([C(30, 'chaos', 10), C(32, 'chaos', 10), C(35, 'chaos', 10), L(340), L(360)], 40).listAt).toEqual({ amount: 28, currency: 'chaos', ex: 280 });
+    // A tie: the cheapest listing's currency.
+    expect(v([C(2, 'chaos', 10), L(21), L(22), C(3, 'chaos', 10), C(4, 'regal', 6)], 40).listAt?.currency).toBe('chaos');
+  });
+  it('falls back to exalts when one unit of the market currency is worth more than the price', () => {
+    expect(listPrice(20, 400, { currency: 'chance', rate: 24 })).toEqual({ amount: 19, currency: 'exalted', ex: 19 });
+    expect(listPrice(30, 400, { currency: 'divine', rate: 400 })).toEqual({ amount: 28, currency: 'exalted', ex: 28 });
+    // Under one divine: in exalts, not 0.4 div (160 ex) for a 190 ex target.
+    expect(listPrice(200, 400, { currency: 'divine', rate: 400 })).toEqual({ amount: 190, currency: 'exalted', ex: 190 });
+  });
+  it('tells when the site sorted listings out of order (by our rates)', () => {
+    expect(outOfOrder([L(5), L(6), L(6.4), L(11.5), L(11.5)])).toBe(false);
+    expect(outOfOrder([L(24), L(24), L(1), L(2)])).toBe(true);
+    // Unpriced listings say nothing.
+    expect(outOfOrder([L(5), { ...L(1), ex: undefined }, L(6)])).toBe(false);
   });
   it('fewer than 3 results: no price, loosen filters', () => {
     const r = v([L(700000)], 1);
@@ -491,6 +633,16 @@ describe('price check (recorded trade2 answers)', () => {
     const again = await client.priceCheck(parsed, filters, { prices });
     expect(again.cached).toBe(true);
     expect(calls.filter((c) => c.includes('/search/'))).toHaveLength(1);
+  });
+
+  it('never searches without a name, a type or a category (it would find every item of the rarity)', async () => {
+    const { client, calls } = replay('ring');
+    const parsed = parseItemText(RARE_RING);
+    const filters = await client.defaultFilters(parsed);
+    filters.item.baseType.enabled = false;
+    if (filters.item.category) filters.item.category.enabled = false;
+    await expect(client.priceCheck(parsed, filters, { prices })).rejects.toThrow('Tick the name, the base or the category to search for.');
+    expect(calls.filter((c) => c.includes('/search/'))).toHaveLength(0);
   });
 
   it('few results: loosen filters', async () => {

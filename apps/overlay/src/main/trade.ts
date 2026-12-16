@@ -475,13 +475,38 @@ export function itemProps(parsed: ParsedItem): Partial<Record<PropId, number>> {
   const es = get(/^Energy Shield:\s*(\d+)/); if (es) out.es = Math.round(Number(es[1]) * qf);
   const block = get(/^Block chance:\s*(\d+)%/i); if (block) out.block = Number(block[1]);
   const spirit = get(/^Spirit:\s*(\d+)/); if (spirit) out.spirit = Number(spirit[1]);
+  if (parsed.rarity === 'Gem') {
+    const level = get(/^Level:\s*(\d+)/); if (level) out.gem_level = Number(level[1]);
+    if (parsed.sockets) out.gem_sockets = parsed.sockets;
+  }
+  // Waystone properties ("Pack Size: +34% (augmented)"), named as the trade site's map filters (EE2's mapping).
+  for (const [re, id] of MAP_PROPS) { const m = get(re); if (m) out[id] = Number(m[1]); }
+  const area = get(/^Area Level:\s*(\d+)/); if (area) out.area_level = Number(area[1]);
+  const tier = get(/^Waystone Tier:\s*(\d+)/) ?? /\(Tier (\d+)\)/.exec(parsed.baseType);
+  if (tier && /^Waystones?$/i.test(parsed.itemClass.trim())) out.map_tier = Number(tier[1]);
   return out;
 }
+const MAP_PROPS: [RegExp, PropId][] = [
+  [/^Revives Available:\s*(\d+)/, 'map_revives'], [/^Pack Size:\s*\+?(\d+)%/, 'map_packsize'],
+  [/^(?:Magic Monsters|Monster Effectiveness):\s*\+?(\d+)%/, 'map_magic_monsters'], [/^(?:Rare Monsters|Monster Rarity):\s*\+?(\d+)%/, 'map_rare_monsters'],
+  [/^Waystone Drop Chance:\s*\+?(\d+)%/, 'map_bonus'], [/^Item Rarity:\s*\+?(\d+)%/, 'map_iir'],
+  [/^Gold Found:\s*\+?(\d+)%/, 'map_gold'], [/^Experience Gain:\s*\+?(\d+)%/, 'map_experience'],
+];
 function round1(n: number) { return Math.round(n * 10) / 10; }
 
 const PROP_TEXT: Record<PropId, string> = {
   dps: 'Total DPS', pdps: 'Physical DPS', edps: 'Elemental DPS', aps: 'Attacks per Second', crit: 'Critical Hit Chance',
   ar: 'Armour', ev: 'Evasion Rating', es: 'Energy Shield', block: 'Block chance', spirit: 'Spirit',
+  gem_level: 'Gem level', gem_sockets: 'Gem sockets',
+  map_revives: 'Revives Available', map_packsize: 'Pack Size %', map_magic_monsters: 'Magic Monsters %', map_rare_monsters: 'Rare Monsters %',
+  map_bonus: 'Waystone Drop Chance %', map_iir: 'Item Rarity %', map_gold: 'Gold Found %', map_experience: 'Experience Gain %',
+  area_level: 'Area Level', map_tier: 'Waystone Tier',
+};
+/** The query group of each property filter (the others are equipment_filters). */
+const PROP_GROUP: Partial<Record<PropId, string>> = {
+  gem_level: 'misc_filters', gem_sockets: 'misc_filters', area_level: 'misc_filters',
+  map_revives: 'map_filters', map_packsize: 'map_filters', map_magic_monsters: 'map_filters', map_rare_monsters: 'map_filters',
+  map_bonus: 'map_filters', map_iir: 'map_filters', map_gold: 'map_filters', map_experience: 'map_filters', map_tier: 'map_filters',
 };
 
 /** Resolves the base type of a magic item from its name with the trade items list (longest match). */
@@ -496,6 +521,16 @@ export function resolveBaseType(parsed: ParsedItem, data?: Pick<TradeData, 'item
     }
   }
   return best;
+}
+
+const typeSets = new WeakMap<object, Set<string>>();
+/** True when the trade site lists this item type (always, without the items list). */
+export function isTradeType(data: Pick<TradeData, 'items'> | undefined, type: string): boolean {
+  if (!type) return false;
+  if (!data) return true;
+  let set = typeSets.get(data.items);
+  if (!set) typeSets.set(data.items, (set = new Set(data.items.result.flatMap((g) => g.entries.map((e) => e.type)))));
+  return set.has(type);
 }
 
 export interface DefaultFiltersOptions extends DefaultFilterOptions {
@@ -520,22 +555,31 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
   const index = opts.index ?? statIndexOf(opts.data);
   const rarity = parsed.rarity;
   const unique = rarity === 'Unique';
-  const base = rarity === 'Normal' || rarity === 'Magic';
   const weapon = isWeapon(parsed.itemClass);
   const armour = isArmour(parsed.itemClass);
   const cat = tradeCategory(parsed.itemClass);
-  const baseType = resolveBaseType(parsed, opts.data);
+  // Gems, waystones, tablets, relics, logbooks...: not crafting bases. A gem is priced by its level, quality and sockets,
+  // a waystone by its tier (in its type) and properties.
+  const gem = rarity === 'Gem';
+  const waystone = cat?.id === 'map.waystone';
+  const gear = !gem && (!cat || /^(weapon|armour|accessory|jewel|flask)\b/.test(cat.id));
+  const base = gear && (rarity === 'Normal' || rarity === 'Magic');
+  const resolved = gem ? parsed.baseType || parsed.name : resolveBaseType(parsed, opts.data);
+  // A type the trade site does not list (a renamed base) would fail the search: the category instead, when there is one
+  // (without, the search would find every item of the rarity).
+  const baseType = isTradeType(opts.data, resolved) || !cat ? resolved : '';
   const goodBase = opts.baseDropLevel === undefined || opts.baseDropLevel >= 50;
 
   // ---- item filters
   const props = itemProps(parsed);
   const q20 = q20Factor(parsed) !== 1;
   const propFilters: PropFilter[] = [];
-  const addProp = (id: PropId, enabled: boolean) => {
+  // exact: the value itself as the minimum (a gem level: a level 18 gem is not a comparable copy of a level 20 one).
+  const addProp = (id: PropId, enabled: boolean, exact = false) => {
     const v = props[id];
     if (v === undefined) return;
     const at20 = q20 && Q20_PROPS.includes(id) && (id !== 'dps' || !!props.pdps);
-    propFilters.push({ id, text: `${PROP_TEXT[id]}: ${v}${at20 ? ' (20% quality)' : ''}`, value: v, min: minFor(v, pct), enabled });
+    propFilters.push({ id, text: `${PROP_TEXT[id]}: ${v}${at20 ? ' (20% quality)' : ''}`, value: v, min: exact ? v : minFor(v, pct), enabled });
   };
   const rare = rarity === 'Rare';
   if (weapon && props.dps) {
@@ -555,22 +599,33 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
     addProp('block', false);
   }
   addProp('spirit', rare && !!props.spirit);
+  if (gem) { addProp('gem_level', true, true); addProp('gem_sockets', true, true); }
+  // Waystones: the juice properties drive the price of a magic or rare one; the rest is there to tick.
+  for (const id of ['map_iir', 'map_packsize', 'map_bonus', 'map_rare_monsters', 'map_magic_monsters', 'map_revives', 'map_gold', 'map_experience'] as const) {
+    addProp(id, (id === 'map_iir' || id === 'map_packsize') && (rarity === 'Magic' || rare));
+  }
+  addProp('area_level', true, true);
+  // The tier is in a waystone's type ("Waystone (Tier 15)"); on its own when the type is not searched.
+  addProp('map_tier', waystone && !isTradeType(opts.data, resolved), true);
 
-  const tradeRarity: TradeRarity = unique ? 'unique' : rarity === 'Normal' ? 'normal' : rarity === 'Magic' ? 'magic' : 'nonunique';
+  // Rare gear: "nonunique" also finds magic items with the same stats. Others: their own rarity.
+  const tradeRarity: TradeRarity = unique ? 'unique' : rarity === 'Normal' ? 'normal' : rarity === 'Magic' ? 'magic' : gear ? 'nonunique' : 'rare';
   const item: ItemFilters = {
     name: unique && parsed.name && !parsed.unidentified ? { value: parsed.name, enabled: true } : undefined,
-    baseType: { value: baseType, enabled: !!baseType && (unique || base || ((weapon || armour) && goodBase)) },
+    baseType: { value: baseType, enabled: !!baseType && (unique || base || !gear || ((weapon || armour) && goodBase)) },
     category: cat ? { value: cat.id, label: cat.label, enabled: false } : undefined,
-    rarity: { value: tradeRarity, enabled: true },
+    // Gems have no rarity on the trade site.
+    rarity: { value: tradeRarity, enabled: !gem },
     ilvl: { min: base ? Math.min(parsed.ilvl, 82) : parsed.ilvl, enabled: base && parsed.ilvl > 0 },
-    quality: { min: parsed.quality, enabled: base && parsed.quality >= 20 },
-    sockets: { min: parsed.sockets, enabled: base && parsed.sockets > 0 },
+    quality: { min: parsed.quality, enabled: (base && parsed.quality >= 20) || (gem && parsed.quality > 0) },
+    // Gem sockets are a property (gem_sockets), not augment sockets.
+    sockets: { min: parsed.sockets, enabled: base && !gem && parsed.sockets > 0 },
     corrupted: { value: parsed.corrupted, enabled: !parsed.corrupted },
     fractured: parsed.fractured ? { value: true, enabled: false } : undefined,
     props: propFilters,
   };
   // A rare weapon or armour priced by its DPS or defence: any base of the class with that much is a comparable item.
-  if (rare && item.category && propFilters.some((p) => p.enabled)) item.baseType.enabled = false;
+  if (rare && gear && item.category && propFilters.some((p) => p.enabled)) item.baseType.enabled = false;
   if (item.category && !item.baseType.enabled) item.category.enabled = true;
 
   // ---- stat filters
@@ -613,6 +668,8 @@ export function defaultFilters(parsed: ParsedItem, opts: DefaultFiltersOptions):
         weight.set(f, 3);
       } else if (isExplicit && base) {
         f.note = 'crafting base: searched by base and item level';
+      } else if (isExplicit && waystone) {
+        f.note = 'waystone: priced by tier and properties';
       } else if (isExplicit) {
         weight.set(f, decideEnabled(f, tpl, mod, totals, weapon, armour, item.props));
       } else if (kind === 'implicit' || kind === 'enchant' || kind === 'rune') {
@@ -766,13 +823,13 @@ export function buildQuery(filters: PriceCheckFilters, status: TradeStatus = 'av
   if (item.ilvl.enabled) set('type_filters', 'ilvl', range(item.ilvl.min, item.ilvl.max));
   if (item.quality.enabled) set('type_filters', 'quality', range(item.quality.min, item.quality.max));
   if (item.sockets.enabled) set('equipment_filters', 'rune_sockets', range(item.sockets.min, item.sockets.max));
-  for (const p of item.props) if (p.enabled) set('equipment_filters', p.id, range(p.min, p.max));
+  for (const p of item.props) if (p.enabled) set(PROP_GROUP[p.id] ?? 'equipment_filters', p.id, range(p.min, p.max));
   if (item.corrupted.enabled) set('misc_filters', 'corrupted', { option: String(item.corrupted.value) });
   if (item.fractured?.enabled) set('misc_filters', 'fractured_item', { option: String(item.fractured.value) });
   // Group listings by account so one seller with 10 copies does not fill the page.
   set('trade_filters', 'collapse', { option: 'true' });
-  // Not "Exalted Orb Equivalent": it sorts currencies the site cannot convert (1 Orb of Chance, ~24 ex) before 1 ex listings.
-  set('trade_filters', 'price', { option: 'exalted_divine' });
+  // Any currency ("Exalted Orb Equivalent"): the list price follows what similar items are priced in (chaos, chance...).
+  // The site sorts the currencies it cannot convert (Orb of Chance...) out of order: priceCheck fetches a second page then.
 
   for (const s of stats) {
     if (!s.enabled) continue;
@@ -845,6 +902,17 @@ export function listingFromFetch(r: any, toEx: (amount: number, currency: string
   };
 }
 
+/** True when a listing, in the site's order, is worth clearly less (by our rates) than one before it. */
+export function outOfOrder(listings: Listing[]): boolean {
+  let top = 0;
+  for (const l of listings) {
+    if (!(l.ex! > 0)) continue;
+    if (l.ex! < top * 0.8) return true;
+    top = Math.max(top, l.ex!);
+  }
+  return false;
+}
+
 export interface EstimateOptions {
   now?: number;
   /** Listings older than this are ignored when enough newer ones exist (days, default 14). */
@@ -861,7 +929,7 @@ function ageWeight(ageDays: number): number {
 
 /**
  * Marks price fixers and stale listings as ignored, then estimates from the cheapest real listings.
- * Price fixers: listings far under the next ones (under 50% of the median of the next five).
+ * Price fixers: listings far under the next ones (under 40% of the median of the next five).
  * low = cheapest real listing, median = age-weighted median of the cheapest five, high = fifth cheapest.
  */
 export function estimatePrice(listings: Listing[], total: number, opts: EstimateOptions = {}): PriceEstimate | undefined {
@@ -887,11 +955,11 @@ export function estimatePrice(listings: Listing[], total: number, opts: Estimate
     live = fresh;
   }
 
-  // Price fixing: a cheap outlier at the bottom (under 40% of the next five), only when 4+ listings remain without it.
-  while (live.length >= 5) {
-    const med = median(live.slice(1, 6).map((l) => l.ex!));
-    if (live[0].ex! < med * 0.4) { live[0].ignored = 'price fixing?'; live = live.slice(1); } else break;
-  }
+  // Price fixing: cheap outliers at the bottom, under 40% of the median of the five after the cheapest, only while
+  // 4+ listings remain without them. That median is taken once: taken again after each cut, it climbs into a dearer
+  // tier and the cut eats a real cheap one (3, 6, 20, 20, 23 ex then 1 div ×4 gave "worth 1 div").
+  const bar = live.length >= 5 ? median(live.slice(1, 6).map((l) => l.ex!)) * 0.4 : 0;
+  while (live.length >= 5 && live[0].ex! < bar) { live[0].ignored = 'price fixing?'; live = live.slice(1); }
   if (!live.length) return undefined;
 
   const cheap = live.slice(0, 5);
@@ -953,27 +1021,45 @@ export function verdictFor(estimate: PriceEstimate | undefined, total: number, l
     const what = estimate.low === estimate.high ? fmtEx(estimate.low, d) : `${fmtEx(estimate.low, d)} to ${fmtEx(estimate.high, d)}`;
     return { kind, text: `Only ${total} similar listed (${what}): too few to price. Loosen filters.`, loosen };
   }
-  // List a bit under the cheapest real listing.
-  const listAt = listPrice(estimate.low, d);
+  // List a bit under the cheapest real listing, in the currency similar items are priced in.
+  const listAt = listPrice(estimate.low, d, marketCurrency(listings));
   const shown = fmtPrice(listAt.amount, listAt.currency);
   const spread = estimate.high / estimate.low > 2 ? ` (${fmtEx(estimate.low, d)} to ${fmtEx(estimate.high, d)})` : '';
   if (kind === 'valuable') return { kind, text: `Valuable: ~${fmtEx(estimate.median, d)}${spread}. List at ${shown}.`, listAt, loosen };
   return { kind, text: `Sell for ~${fmtEx(estimate.median, d)}${spread}: list at ${shown}.`, listAt, loosen };
 }
 
-/** A bit under the cheapest real competition, rounded to a price people type. */
-export function listPrice(cheapestEx: number, divineInEx: number): { amount: number; currency: 'exalted' | 'divine'; ex: number } {
+/** The currency similar items are priced in: the most used among the five cheapest real listings (the cheapest one's
+ *  on a tie), and what one of it is worth in exalts, as those listings were converted. */
+export function marketCurrency(listings: Listing[]): { currency: string; rate: number } | undefined {
+  const cheap = listings.filter((l) => !l.ignored && l.ex! > 0 && l.amount > 0).sort((a, b) => a.ex! - b.ex!).slice(0, 5);
+  const uses = new Map<string, number>();
+  for (const l of cheap) uses.set(l.currency, (uses.get(l.currency) ?? 0) + 1);
+  const most = Math.max(0, ...uses.values());
+  const pick = cheap.find((l) => uses.get(l.currency) === most);
+  return pick && { currency: pick.currency, rate: pick.ex! / pick.amount };
+}
+
+/** A bit under the cheapest real competition, in the market's currency (without one: divines from one divine, else
+ *  exalts), rounded to a price people type. */
+export function listPrice(cheapestEx: number, divineInEx: number, market?: { currency: string; rate: number }): { amount: number; currency: string; ex: number } {
   const target = cheapestEx * 0.95;
-  if (divineInEx > 0 && target >= divineInEx) {
-    const div = target / divineInEx;
-    const amount = div >= 10 ? Math.floor(div) : Math.floor(div * 10) / 10;
-    return { amount, currency: 'divine', ex: round2(amount * divineInEx) };
+  const currency = market?.currency ?? (divineInEx > 0 && target >= divineInEx ? 'divine' : 'exalted');
+  const rate = currency === 'divine' ? divineInEx : currency === 'exalted' ? 1 : market!.rate;
+  if (currency !== 'exalted' && rate > 0) {
+    const n = target / rate;
+    // Divines: tenths under 10. Others: whole numbers from 20, halves under that.
+    const amount = currency === 'divine' ? (n >= 10 ? Math.floor(n) : Math.floor(n * 10) / 10) : whole(n);
+    if (amount >= 1) return { amount, currency, ex: round2(amount * rate) };
   }
-  // Exalts: whole numbers from 20, halves under that, never under 1.
-  const amount = target >= 20 ? Math.floor(target) : Math.max(1, Math.floor(target * 2) / 2);
+  // Exalts, never under 1; also when a single one of the market's currency is worth more than the price.
+  const amount = Math.max(1, whole(target));
   return { amount, currency: 'exalted', ex: amount };
 }
-function fmtPrice(amount: number, currency: 'exalted' | 'divine') { return `${amount} ${currency === 'divine' ? 'div' : 'ex'}`; }
+/** Whole numbers from 20, halves under that. */
+function whole(n: number) { return n >= 20 ? Math.floor(n) : Math.floor(n * 2) / 2; }
+const SHORT: Record<string, string> = { exalted: 'ex', divine: 'div' };
+function fmtPrice(amount: number, currency: string) { return `${amount} ${SHORT[currency] ?? currency}`; }
 function fmtEx(ex: number, divineInEx: number) {
   if (divineInEx > 0 && ex >= divineInEx) return `${round1(ex / divineInEx)} div`;
   return `${ex >= 10 ? Math.round(ex) : round1(ex)} ex`;
@@ -1166,6 +1252,9 @@ export class TradeClient {
 
   async priceCheck(parsed: ParsedItem, filters: PriceCheckFilters, opts: PriceCheckOptions): Promise<PriceCheckResult> {
     if (parsed.rarity === 'Currency') return currencyCheck(parsed, opts.prices, opts.league);
+    // Without a name, a type or a category, the search would find every item of the rarity.
+    const it = filters.item;
+    if (!it.name?.enabled && !it.baseType.enabled && !it.category?.enabled) throw new TradeApiError('Tick the name, the base or the category to search for.');
     const data = await this.loadData();
     const league = await this.league(opts.league);
     const body = buildQuery(filters, opts.status ?? 'available');
@@ -1188,21 +1277,32 @@ export class TradeClient {
     const ids: string[] = Array.isArray(search.result) ? search.result : [];
     const total = Number(search.total ?? ids.length);
 
-    let listings: Listing[] = [];
-    if (ids.length) {
+    const names = currencyNames(data);
+    const toEx = currencyToEx(opts.prices, names);
+    const page = async (from: number) => {
       await this.limiters.fetch.acquire(maxWait, this.sleep);
-      const fres = await this.opts.fetch(`${TRADE_SITE}/api/trade2/fetch/${ids.slice(0, FETCH_COUNT).join(',')}?query=${encodeURIComponent(search.id)}`, { headers: this.headers() });
+      const fres = await this.opts.fetch(`${TRADE_SITE}/api/trade2/fetch/${ids.slice(from, from + FETCH_COUNT).join(',')}?query=${encodeURIComponent(search.id)}`, { headers: this.headers() });
       this.limiters.fetch.update(fres.headers, fres.status);
       const fetched = await this.readJson(fres, 'fetch');
-      const toEx = currencyToEx(opts.prices, currencyNames(data));
-      listings = (fetched.result ?? []).map((r: any) => listingFromFetch(r, toEx)).filter(Boolean) as Listing[];
+      return (fetched.result ?? []).map((r: any) => listingFromFetch(r, toEx)).filter(Boolean) as Listing[];
+    };
+    let listings: Listing[] = ids.length ? await page(0) : [];
+    // The site sorts by its own currency rates: when they disagree with ours (a currency it cannot convert sorted as if
+    // cheap), listings cheaper in fact may be on the next page.
+    if (ids.length > FETCH_COUNT && outOfOrder(listings)) {
+      try { listings = [...listings, ...await page(FETCH_COUNT)]; } catch (e) {
+        if (!(e instanceof RateLimitError)) throw e;
+        this.opts.log?.('trade', 'second page skipped:', e.message);
+      }
     }
+    listings.sort((a, b) => (a.ex ?? Infinity) - (b.ex ?? Infinity));
 
     const estimate = estimatePrice(listings, total, { now: this.now() });
     const verdict = verdictFor(estimate, total, listings, { divineInEx: opts.prices.divineInEx, valuableDiv: opts.valuableDiv });
     const result: PriceCheckResult = {
       source: 'trade', league, queryId: String(search.id ?? ''), url: tradeUrl(league, String(search.id ?? '')), total, listings,
       estimate, verdict, divineInEx: opts.prices.divineInEx, checkedAt: new Date(this.now()).toISOString(),
+      currencies: Object.fromEntries([...new Set(listings.map((l) => l.currency))].flatMap((c) => (names.has(c) ? [[c, names.get(c)!]] : []))),
     };
     if (opts.prices.league && opts.prices.league !== league) {
       result.warning = `Currency values are from ${opts.prices.league}, listings from ${league}.`;

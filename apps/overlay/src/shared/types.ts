@@ -175,7 +175,25 @@ export interface Analysis {
   tracking?: boolean;
   /** A copied stack of currency (no item): its market value. The panel asks for the live exchange offers. */
   currency?: CurrencyView;
+  /** An item that is not crafted with currency (gem, waystone, tablet, relic, logbook...) or whose base the game data
+   *  does not know: no advice, only its price on the trade site. */
+  trade?: TradeItemView;
   ms: number;
+}
+
+export interface TradeItemView {
+  name: string;
+  /** Base type ('' for a gem: its name is its type). */
+  base: string;
+  itemClass: string;
+  rarity: string;
+  ilvl?: number;
+  quality?: number;
+  corrupted?: boolean;
+  /** Property lines as the game shows them ("Waystone Tier: 15", "Level: 20 (Max)"). */
+  props: string[];
+  /** Modifier lines, with their kind (implicit, prefix, suffix, unique, enchant, rune...). */
+  mods: { kind: string; label: string }[];
 }
 
 /** A stack of currency, essences, bones, omens...: poe.ninja value per unit (undefined: no market line). `league`:

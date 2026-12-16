@@ -200,9 +200,9 @@ async function analyze(text: string, show = false) {
   // A panel read against the copied item (the Well of Souls) is judged again on this one.
   screenWatch.reread();
   lastAnalysis = quick; lastSeq = seq;
-  send('analysis', { ...quick, planPending: !!config.target });
+  send('analysis', { ...quick, planPending: !!config.target && !!quick.item });
   if (show) showPanel();
-  if (config.target && quick.ok) {
+  if (config.target && quick.ok && quick.item) {
     let full: Analysis;
     try { full = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: true }); } catch (err) {
       // The quick analysis stays, without the "planning" spinner.
@@ -260,20 +260,46 @@ async function alternatives(text: string, full: Analysis, seq: number, asked = f
 
 // The user's own Ctrl+Alt+C puts the item text on the clipboard. The hook only listens (it never blocks or sends a
 // key); when C is released after a Ctrl+C / Ctrl+Alt+C made in the game, we wait for that copy, once per key press.
-// The game writes the clipboard a moment after the key, sometimes after it is released (currency stacks): a single
-// read could find the previous copy and show the previous item again. Like Exiled Exchange 2, the clipboard is read
-// until it differs from what it held when C went down, for 600 ms at most. Copying the same item twice gives the same
-// text: it is read when the wait ends.
+// The game writes the clipboard a moment after the key, sometimes after it is released (currency stacks). Like Exiled
+// Exchange 2, an item text already on the clipboard is cleared when C goes down, then the clipboard is read until the
+// game writes an item there, 600 ms at most. A Ctrl+C that copies nothing (no item under the cursor, C pressed for the
+// character panel while Ctrl is held) shows nothing: the previous item used to come back then, in the middle of a fight.
+// Copying the same item twice still works, the game writes it again. Only an item text is ever cleared, never what
+// the user copied elsewhere, and it is put back when no copy comes. Each copy has a number: only the latest one may
+// show an item or put one back, a slower earlier one never overrides it.
 const COPY_POLL_MS = 40, COPY_WAIT_MS = 600;
-function readItemFromClipboard(before: string) {
+let copyGen = 0;
+/** The item text taken off the clipboard by the latest copy, to put back if no copy comes. */
+let clearedItem: string | undefined;
+/** The last item text a copy showed. */
+let shownCopy = '';
+function beginCopy(): number {
+  const t = clipboard.readText();
+  if (isItemText(t)) { clipboard.writeText(''); clearedItem = t; }
+  return ++copyGen;
+}
+function showCopy(t: string, waited: number) {
+  const name = t.replace(/\r/g, '').split('\n').slice(0, 4).find((l, i) => i > 0 && !/^(Item Class|Rarity):/.test(l));
+  log('copy', name, `${waited} ms`);
+  shownCopy = t;
+  void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
+}
+function readItemFromClipboard(gen: number) {
   const t0 = Date.now();
   const poll = () => {
+    if (gen !== copyGen) return; // a newer copy took over
     const t = clipboard.readText();
     const waited = Date.now() - t0;
-    if (t === before && waited < COPY_WAIT_MS) { setTimeout(poll, COPY_POLL_MS); return; }
-    const name = t.replace(/\r/g, '').split('\n').slice(0, 4).find((l, i) => i > 0 && !/^(Item Class|Rarity):/.test(l));
-    log('copy', isItemText(t) ? name : '(not an item)', t === before ? `unchanged after ${waited} ms` : `${waited} ms`);
-    if (isItemText(t)) void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
+    if (isItemText(t)) { clearedItem = undefined; showCopy(t, waited); return; }
+    if (waited < COPY_WAIT_MS) { setTimeout(poll, COPY_POLL_MS); return; }
+    const back = clearedItem;
+    clearedItem = undefined;
+    if (!back || t !== '') { log('copy', `nothing copied after ${waited} ms`); return; }
+    clipboard.writeText(back);
+    // Not the item shown last: the game wrote it before the key reached us (the main thread was busy a moment) and it
+    // was cleared by mistake. It is this copy.
+    if (back !== shownCopy) showCopy(back, waited);
+    else log('copy', `nothing copied after ${waited} ms`);
   };
   poll();
 }
@@ -281,21 +307,29 @@ let injecting = false; // our own Ctrl+Alt+C (custom copy key) is on its way: th
 function watchCopyKey() {
   // Ctrl is tracked from its own key events: the hook's ctrlKey flag can miss it.
   const CTRL = new Set<number>([UiohookKey.Ctrl, UiohookKey.CtrlRight]);
-  let ctrl = false, armed = false, before = '';
+  let ctrl = false, cDown = false, cAt = 0, pending: number | undefined;
+  // What is on the clipboard at launch is an old copy: never shown as one the game was faster to write.
+  shownCopy = clipboard.readText();
   // Ctrl is tracked even while our own Ctrl+Alt+C is on its way: the user may let go of Ctrl meanwhile.
   uIOhook.on('keydown', (e) => {
-    if (CTRL.has(e.keycode)) ctrl = true;
-    else if (!injecting && e.keycode === UiohookKey.C && (ctrl || e.ctrlKey)) {
-      // The clipboard before this copy (key repeat while C is held must not take the new copy for the old one).
-      if (!armed) before = clipboard.readText();
-      armed = STANDALONE || gameActive;
-    }
+    if (CTRL.has(e.keycode)) { ctrl = true; return; }
+    if (e.keycode !== UiohookKey.C) return;
+    // Key repeat while C is held (a keydown every ~30 ms) is the same press: it must not clear the copy the game just
+    // wrote. A key-up that never came does not make the next press a repeat: C is still for a second by then.
+    const repeat = cDown && Date.now() - cAt < 1000;
+    cDown = true; cAt = Date.now();
+    if (repeat) return;
+    // Every new press decides afresh: a plain C (the character panel) drops a copy left pending.
+    pending = !injecting && (ctrl || e.ctrlKey) && (STANDALONE || gameActive) ? beginCopy() : undefined;
   });
   uIOhook.on('keyup', (e) => {
     if (CTRL.has(e.keycode)) { ctrl = false; return; }
-    if (injecting || e.keycode !== UiohookKey.C || !armed) return;
-    armed = false;
-    readItemFromClipboard(before);
+    if (e.keycode !== UiohookKey.C) return;
+    cDown = false;
+    const gen = pending;
+    pending = undefined;
+    // During our own Ctrl+Alt+C, copyFromGame reads the copy (its number is newer: this one would stop at once).
+    if (gen !== undefined && !injecting) readItemFromClipboard(gen);
   });
   uIOhook.start();
 }
@@ -308,13 +342,13 @@ function isNativeCopyKey(k: string) { return /^ctrl\+(alt\+)?c$|^alt\+ctrl\+c$/i
 function copyFromGame(held: string[]) {
   if (!gameActive || interactive || injecting) return;
   injecting = true;
-  const before = clipboard.readText();
+  const gen = beginCopy();
   // Press only the modifiers the user is not already holding for their own key.
   const press = ['Ctrl', 'Alt'].filter((m) => !held.includes(m)).map((m) => MODS[m]);
   for (const k of press) uIOhook.keyToggle(k, 'down');
   uIOhook.keyTap(UiohookKey.C);
   for (const k of press.reverse()) uIOhook.keyToggle(k, 'up');
-  setTimeout(() => { injecting = false; readItemFromClipboard(before); }, 150);
+  setTimeout(() => { injecting = false; readItemFromClipboard(gen); }, 150);
 }
 
 // ---------------- screen scanners ----------------
@@ -379,19 +413,34 @@ const DWELL_MS = 250, LEAVE_PAD = 6;
 let hold = false; // the panel keeps the mouse while it is being dragged or a dropdown is open
 let holdAt = 0, waitLeave = false;
 function setHold(v: boolean) { hold = v; holdAt = Date.now(); }
+function onPanel(p: Electron.Point, pad = 0) {
+  if (!win || !panelRect) return false;
+  const b = win.getContentBounds(), x = b.x + panelRect.x, y = b.y + panelRect.y;
+  return p.x >= x - pad && p.x <= x + panelRect.width + pad && p.y >= y - pad && p.y <= y + panelRect.height + pad;
+}
 function trackMouse() {
   if (STANDALONE) return;
   let dwell: NodeJS.Timeout | undefined, entered = false;
   // A dropdown closed without a change keeps its focus and sends nothing: the next click or Esc ends the hold.
   // The click that opened it reaches the hook before the panel's message, hence the delay.
   const release = () => { if (hold && Date.now() - holdAt > 100) hold = false; };
-  uIOhook.on('mousedown', release);
-  uIOhook.on('keydown', (e) => { if (e.keycode === UiohookKey.Escape) release(); });
-  const onPanel = (p: Electron.Point, pad = 0) => {
-    if (!win || !panelRect) return false;
-    const b = win.getContentBounds(), x = b.x + panelRect.x, y = b.y + panelRect.y;
-    return p.x >= x - pad && p.x <= x + panelRect.width + pad && p.y >= y - pad && p.y <= y + panelRect.height + pad;
-  };
+  // Esc, or a click away from the panel, puts it away (the hook only listens: the game still gets the key and the
+  // click). Not while the panel holds the mouse (a dropdown open, a drag): that click or Esc only ends the hold.
+  // panelRect is null while the panel is hidden.
+  // Not once the user moved to another app: the panel stays "interactive" until the game has focus again, and hiding
+  // it then would hand the focus back to the game.
+  const engaged = () => !!panelRect && (gameActive || (interactive && !!win?.isFocused()));
+  uIOhook.on('mousedown', (e) => {
+    const held = hold;
+    release();
+    if (!held && engaged() && !onPanel(screen.screenToDipPoint({ x: e.x, y: e.y }))) send('dismiss', 'click');
+  });
+  uIOhook.on('keydown', (e) => {
+    if (e.keycode !== UiohookKey.Escape) return;
+    const held = hold;
+    release();
+    if (!held && engaged()) send('dismiss', 'escape');
+  });
   const stopDwell = () => { clearTimeout(dwell); dwell = undefined; };
   uIOhook.on('mousemove', (e) => {
     if (!win || !panelRect) { stopDwell(); return; }
@@ -417,8 +466,9 @@ function registerShortcuts() {
   globalShortcut.unregisterAll();
   if (STANDALONE) return;
   const key = config.overlayKey.replace(/\s+/g, '');
+  // Shows the panel with the mouse on it; pressed again, puts it away.
   const ok = globalShortcut.register(key, () => {
-    if (interactive) setInteractive(false);
+    if (interactive) send('panel', { visible: false });
     else { send('panel', { visible: true }); setInteractive(true); }
   });
   if (!ok) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.overlayKey }));
@@ -446,9 +496,8 @@ function createWindow() {
   watchPanel(win);
   win.setMenu(Menu.buildFromTemplate([{ role: 'editMenu' }, { role: 'reload' }, { role: 'toggleDevTools' }]));
   win.loadFile(join(DIST, 'renderer', 'index.html'), { query: { mode: 'overlay' } });
-  win.webContents.on('before-input-event', (e, input) => {
-    if (input.type === 'keyDown' && input.key === 'Escape') { e.preventDefault(); send('escape', true); setInteractive(false); }
-  });
+  // Esc is the hook's (trackMouse): it sees it whether the game or the panel has the keyboard.
+  win.webContents.on('before-input-event', (e, input) => { if (input.type === 'keyDown' && input.key === 'Escape') e.preventDefault(); });
   OverlayController.events.on('attach', (ev: { hasAccess?: boolean }) => {
     if (ev.hasAccess === false) {
       dialog.showErrorBox(t('PoE2 window - no access'), t('Path of Exile 2 runs with administrator rights.\nRestart Omenry as administrator.'));

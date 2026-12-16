@@ -97,7 +97,7 @@ b { color: var(--value); font-weight: 600; }
   background: linear-gradient(180deg, color-mix(in srgb, var(--rc) 13%, #0d0a07), #0d0a07 85%);
   border-bottom: 1px solid color-mix(in srgb, var(--rc) 40%, #000);
 }
-.head.r-currency { --rc: #aa9e82; } .head.r-normal { --rc: var(--normal); } .head.r-magic { --rc: var(--magic); } .head.r-rare { --rc: var(--rare); } .head.r-unique { --rc: var(--unique); }
+.head.r-currency { --rc: #aa9e82; } .head.r-normal { --rc: var(--normal); } .head.r-magic { --rc: var(--magic); } .head.r-rare { --rc: var(--rare); } .head.r-unique { --rc: var(--unique); } .head.r-gem { --rc: #1ba29b; }
 .head-text { min-width: 0; max-width: 100%; display: flex; flex-direction: column; align-items: center; }
 .item-name { font-size: 20px; line-height: 1.15; color: var(--rc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .item-sub { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 14px; color: var(--ash); font-size: 12.5px; }
