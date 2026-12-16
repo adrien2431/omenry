@@ -17,7 +17,9 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
 - **Tier S / A / B / C.** Compares any item, crafted or not, with the best it could roll for its build goal, so you
   know at a glance whether to keep, sell or vendor it.
 - **Price check.** Searches the official trade site like Exiled Exchange 2 does, right beside the moves. You tick
-  the modifiers to match, and you get a price range, a suggested listing price, or a plain "vendor it".
+  the modifiers to match, and you get a price range, a suggested listing price in the currency similar items are
+  listed in (exalts, chaos, chance, divines...), or a plain "vendor it". Gems (Lineage supports too), waystones,
+  tablets, relics and logbooks are priced as well: no crafting advice for them, only the price check.
 - **Runic Remnant.** Open the Runeshape Combinations panel and nothing else to do: each reward gets its poe.ninja value
   and the runes its recipe inscribes (named by tier: Opulent, then Power, Death, Bond, then Time, Oath, Rebirth)
   beside it in the game's own panel. The pick follows a Grand Expedition guide: a reward of 3 div or more is kept, an
@@ -67,9 +69,13 @@ in Settings or in the tray menu. Your settings are kept.
 | Key or action | What it does |
 | --- | --- |
 | Hover an item, **Ctrl+Alt+C** | Analyses the item and shows the panel (another key can be set in Settings) |
-| **Shift+Space** | Shows the panel and lets you click it (change it in Settings) |
+| **Shift+Space** | Shows the panel and lets you click it; pressed again, hides it (change it in Settings) |
 | Rest the mouse on the panel | Lets you click it without a key |
-| Move the mouse off the panel, or **Esc** | Back to the game: hover your items as usual, the panel stays visible |
+| Move the mouse off the panel | Back to the game: hover your items as usual, the panel stays visible |
+| **Esc**, or click away from the panel | Hides the panel (the game still gets the key and the click) |
+
+The panel only opens when you ask: a copy of an item, Shift+Space or the tray. A Ctrl+C that copies nothing
+(no item under the cursor) shows nothing.
 
 The top of the panel sums up the item: its tier, a verdict (price check it, use or sell, craft it...), its price
 and its score for the build goal. Below it, the tabs sit on the left and the price check on the right.
@@ -81,8 +87,9 @@ and its score for the build goal. Below it, the tabs sit on the left and the pri
 | AI coach | Questions in plain words, answered for this item |
 | Settings (gear) | Language, league, keys, AI model, prices, version and updates |
 
-The price column on the right searches the trade site with the modifiers you tick and shows the listing price,
-worth, range and cheapest listings.
+The price column on the right searches the trade site with the modifiers you tick and shows the listing price
+(a bit under the cheapest real listing), the median and range of the five cheapest real listings, and the cheapest
+listings. Price fixers, a seller's other copies and old listings are left out.
 
 The button with the currency icon (top right) opens the currency picker. Presets (Leveling, Essences, All orbs,
 Everything) tick common sets in one click.

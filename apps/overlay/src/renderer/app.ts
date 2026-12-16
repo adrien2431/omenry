@@ -1,6 +1,6 @@
 // The panel: the copied item at a glance (tier, price, DPS), then two columns: what to click next (craft) and what it
 // sells for (price check). Odds, the target planner, the AI coach and settings sit under the craft column.
-import type { Analysis, CatalogView, Config, CurrencyView, Mark, MarkLayer, OptionView, PlanView, SpendView, UpdateStatus } from '../shared/types.ts';
+import type { Analysis, CatalogView, Config, CurrencyView, Mark, MarkLayer, OptionView, PlanView, SpendView, TradeItemView, UpdateStatus } from '../shared/types.ts';
 import type { ExchangeResult, PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } from '../shared/trade-types.ts';
 import { getLang, LANGS, pickLang, setLang, t, tr } from '../shared/i18n.ts';
 import { formatEx } from '../shared/format.ts';
@@ -37,7 +37,7 @@ interface Api {
   onAiDelta(cb: (t: string) => void): void;
   onAiStatus(cb: (s: string) => void): void;
   onUpdate(cb: (s: UpdateStatus) => void): void;
-  onEscape(cb: () => void): void;
+  onDismiss(cb: (why: 'escape' | 'click') => void): void;
   onMarks(cb: (layer: MarkLayer) => void): void;
 }
 interface GoalInfo { id: string; label: string; unit: string; description?: string }
@@ -137,7 +137,7 @@ const missingOf = (items: string[]) => (Array.isArray(S.cfg.allowed) ? new Set(i
 function render() {
   document.body.classList.toggle('standalone', S.mode === 'standalone');
   $('panel').classList.toggle('passive', S.mode === 'overlay' && !S.interactive);
-  $('panel').classList.toggle('has-item', hasItem());
+  $('panel').classList.toggle('has-item', priceable());
   renderHead();
   renderCards();
   renderGoals();
@@ -149,6 +149,10 @@ function render() {
   reportRect();
 }
 const hasItem = () => !!S.a?.ok && !!S.a.item;
+/** An item priced on the trade site only (gem, waystone, tablet...): no crafting advice. */
+const hasTrade = () => !!S.a?.ok && !!S.a.trade;
+/** An item with a price column: craftable or trade only. */
+const priceable = () => hasItem() || hasTrade();
 
 /** Re-renders a part of the panel, keeping the focused field (by its data-fk, else its placeholder) and its caret. */
 function keepFocus(root: HTMLElement, draw: () => void) {
@@ -162,10 +166,16 @@ function keepFocus(root: HTMLElement, draw: () => void) {
 }
 
 function renderHead() {
-  const it = S.a?.item, cur = S.a?.currency;
-  $('drag').className = `head ${it ? `r-${it.rarity}` : cur ? 'r-currency' : ''}`;
-  $('item-name').textContent = it ? it.name || it.base : cur ? cur.name : 'Omenry';
-  if (cur) {
+  const it = S.a?.item, cur = S.a?.currency, tv = S.a?.trade;
+  $('drag').className = `head ${it ? `r-${it.rarity}` : tv ? `r-${tv.rarity.toLowerCase()}` : cur ? 'r-currency' : ''}`;
+  $('item-name').textContent = it ? it.name || it.base : tv ? tv.name || tv.base : cur ? cur.name : 'Omenry';
+  if (tv) {
+    fill($('item-sub'),
+      tv.base && tv.name && tv.name !== tv.base ? h('span', { class: 'sub-base' }, tv.base) : h('span', { class: 'prop' }, tv.itemClass),
+      tv.ilvl ? h('span', { class: 'prop' }, `${t('Item level')} `, h('b', {}, String(tv.ilvl))) : null,
+      tv.quality ? h('span', { class: 'prop' }, `${t('Quality')} `, h('b', {}, `+${pctS(String(tv.quality))}`)) : null,
+      tv.corrupted ? h('span', { class: 'prop corrupted' }, t('corrupted')) : null);
+  } else if (cur) {
     fill($('item-sub'), h('span', { class: 'prop' }, cur.itemClass || t('Currency')),
       h('span', { class: 'prop' }, `${t('Stack size')} `, h('b', {}, cur.stack.toLocaleString(loc()))));
   } else if (it) {
@@ -243,7 +253,7 @@ function priceCard() {
   if (p.error) return card('err', '—', h('span', { class: 'bad' }, t('Error')), tr(p.error));
   if (!r) return card('none', h('button', { class: 'btn primary sm', onclick: () => void runPrice() }, t('Check')), t('trade site'));
   const e = r.estimate;
-  const range = e ? (e.low === e.high ? exMoney(e.low, 13) : h('span', { class: 'money-range' }, exMoney(e.low, 13), '–', exMoney(e.high, 13))) : null;
+  const range = e ? exRange(e.low, e.high, 13) : null;
   const v = r.verdict.listAt ? money(r.verdict.listAt.amount, r.verdict.listAt.currency, 22) : e ? exMoney(e.median, 22) : '—';
   return card(`p-${r.verdict.kind} ${r.verdict.loosen ? 'loosen' : ''}`, v,
     r.verdict.loosen ? h('span', { class: 'warn' }, t('{n} listed', { n: r.total.toLocaleString(loc()) })) : range ?? t(VERDICT_WORD[r.verdict.kind] ?? 'Price'),
@@ -252,7 +262,7 @@ function priceCard() {
 
 function renderGoals() {
   const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
-  if (S.a?.currency) { $('goals').replaceChildren(); return; }
+  if (S.a?.currency || S.a?.trade) { $('goals').replaceChildren(); return; }
   const custom = S.cfg.customGoal;
   const labelOf = (id: string) => (id === 'custom' ? custom?.label ?? '' : short[id] ? t(short[id]) : tr(S.goals.find((g) => g.id === id)?.label ?? id));
   // The chip in effect: a chosen goal that does not fit this item (a weapon goal on a ring) gives way to Auto, as in
@@ -299,6 +309,7 @@ function renderBody() {
   }
   if (!a.ok) { fill(body, h('div', { class: 'notice' }, tr(a.error) || t('Cannot read this item.'))); return; }
   if (a.currency) { fill(body, exchangeCard(a.currency)); return; }
+  if (a.trade) { fill(body, tradeItemCard(a.trade)); return; }
   const kids: HTMLElement[] = [];
   const banner = currencyBanner();
   if (banner) kids.push(banner);
@@ -308,6 +319,18 @@ function renderBody() {
   if (a.warnings.length) kids.push(h('div', { class: 'hint' }, a.warnings.slice(0, 3).map(tr).join(' · ')));
   fill(body, kids);
 }
+
+/** An item priced only (gem, waystone, tablet...): its properties and modifiers, as the game shows them. */
+function tradeItemCard(tv: TradeItemView) {
+  return h('div', { class: 'card' },
+    h('div', { class: 'card-k' }, t('Price check only')),
+    h('div', { class: 'sub' }, t('No crafting advice for this item: its price is on the right.')),
+    tv.props.length ? tv.props.map((l) => h('div', { class: 'line' }, l)) : null,
+    tv.mods.length ? h('div', { class: 'mods' }, tv.mods.map((m) => h('div', { class: `mod ${SIDE[m.kind] ? '' : 'implicit'}` },
+      h('span', { class: 'side', title: tr(m.kind) }, SIDE[m.kind] ?? 'I'), h('span', { class: 'txt' }, m.label),
+      h('span', { class: 'tags' }, SIDE[m.kind] ? null : h('span', { class: 'flag' }, tr(m.kind)))))) : null);
+}
+const SIDE: Record<string, string> = { prefix: 'P', suffix: 'S', explicit: '·', unique: '·' };
 
 function adviceCard(a: Analysis) {
   const adv = a.advice, unit = a.goal?.unit ?? 'pts';
@@ -481,7 +504,7 @@ function renderTab() {
 }
 
 function optionsTab() {
-  if (S.a?.currency) return null;
+  if (S.a?.currency || S.a?.trade) return null;
   if (S.cfg.target && S.a?.plan?.ranked.length) {
     const p = S.a.plan;
     return [h('table', {},
@@ -788,6 +811,7 @@ function rerenderPrice() { renderPrice(); renderCards(); reportRect(); }
 /** Same item (name, base, item level, quality, state and modifiers): a re-analysis after a setting change keeps its
  *  price check. White bases all share their name and have no modifiers, hence the rest. */
 function sameItemAs(a?: Analysis, b?: Analysis) {
+  if (a?.trade || b?.trade) return !!a?.trade && JSON.stringify(a.trade) === JSON.stringify(b?.trade);
   const x = a?.item, y = b?.item;
   return !!x && !!y && x.name === y.name && x.base === y.base && x.ilvl === y.ilvl && x.quality === y.quality && x.corrupted === y.corrupted
     && x.rarity === y.rarity && JSON.stringify(x.mods) === JSON.stringify(y.mods);
@@ -799,18 +823,29 @@ const CUR_NAMES: Record<string, string> = {
   vaal: 'Vaal Orb', aug: 'Orb of Augmentation', transmute: 'Orb of Transmutation',
 };
 function money(amount: number, currency: string, size = 16) {
-  const n = CUR_NAMES[currency];
+  const n = CUR_NAMES[currency] ?? S.price.result?.currencies?.[currency];
   return h('span', { class: 'money', title: n ?? currency }, h('b', {}, amount % 1 ? amount.toFixed(1) : String(amount)), n ? icon(n, size) : h('span', { class: 'faint' }, ` ${currency}`));
 }
+const divRate = () => S.price.result?.divineInEx || S.prices?.divineInEx || 0;
+const inEx = (ex: number, size: number) => money(ex >= 10 ? Math.round(ex) : Math.round(ex * 10) / 10, 'exalted', size);
+const inDiv = (ex: number, div: number, size: number) => money(Math.round((ex / div) * 10) / 10, 'divine', size);
 function exMoney(ex: number, size = 16) {
-  const div = S.price.result?.divineInEx || S.prices?.divineInEx || 0;
-  return div && ex >= div ? money(Math.round((ex / div) * 10) / 10, 'divine', size) : money(ex >= 10 ? Math.round(ex) : Math.round(ex * 10) / 10, 'exalted', size);
+  const div = divRate();
+  return div && ex >= div ? inDiv(ex, div, size) : inEx(ex, size);
+}
+/** Both ends in one unit: "120 ex – 1 div" reads as a range going down. Divines from half a divine at the low end,
+ *  else exalts; each end in its own unit only when the high one is 10 div or more. */
+function exRange(low: number, high: number, size = 13) {
+  if (low === high) return exMoney(low, size);
+  const div = divRate();
+  const end = (ex: number) => !div ? inEx(ex, size) : low >= div / 2 ? inDiv(ex, div, size) : high >= div * 10 ? exMoney(ex, size) : inEx(ex, size);
+  return h('span', { class: 'money-range' }, end(low), '–', end(high));
 }
 const age = (iso: string) => { const m = (Date.now() - Date.parse(iso)) / 60000; return m < 60 ? `${Math.max(1, Math.round(m))} min` : m < 1440 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} ${t('d')}`; };
 
 function renderPrice() {
   const el = $('price');
-  if (!hasItem()) { el.hidden = true; el.replaceChildren(); return; }
+  if (!priceable()) { el.hidden = true; el.replaceChildren(); return; }
   el.hidden = false;
   keepFocus(el, () => fill(el, priceColumn()));
 }
@@ -834,7 +869,7 @@ function priceColumn() {
   const nOn = f ? f.stats.filter((s) => s.enabled).length : 0;
   const search = h('button', {
     class: `btn ${p.dirty || !r ? 'primary' : ''} ${p.dirty ? 'pulse' : ''}`, disabled: p.busy, onclick: () => void runPrice(true),
-    title: t('Official trade site, read only: one search and one fetch per check, rate limits respected.'),
+    title: t('Official trade site, read only: one search and one or two fetches per check, rate limits respected.'),
   }, p.busy ? h('span', { class: 'spin' }) : null, t(p.busy ? 'Searching…' : p.dirty ? 'Search with these filters' : r ? 'Search again' : 'Check'));
   return [
     h('div', { class: 'col-head' },
@@ -845,14 +880,15 @@ function priceColumn() {
       search),
     r ? h('div', { class: `price-hero p-${r.verdict.kind} ${r.verdict.loosen ? 'loosen' : ''}`, title: tr(r.verdict.text) },
       h('div', { class: 'ph-main' },
-        h('div', { class: 'ph-k' }, t(r.verdict.listAt ? 'List at' : VERDICT_WORD[r.verdict.kind] ?? 'Price')),
+        h('div', { class: 'ph-k', title: r.verdict.listAt ? t('A bit under the cheapest real listing, to sell fast.') : '' }, t(r.verdict.listAt ? 'List at' : VERDICT_WORD[r.verdict.kind] ?? 'Price')),
         h('div', { class: 'ph-v' }, r.verdict.listAt ? money(r.verdict.listAt.amount, r.verdict.listAt.currency, 26) : r.estimate ? exMoney(r.estimate.median, 26) : '—')),
       h('div', { class: 'ph-stats' },
         r.estimate ? [
-          h('div', {}, h('span', {}, t('worth')), h('b', {}, exMoney(r.estimate.median, 14))),
-          h('div', {}, h('span', {}, t('range')), h('b', { class: 'money-range' }, exMoney(r.estimate.low, 13), '–', exMoney(r.estimate.high, 13))),
+          h('div', { title: t('Middle asking price of the 5 cheapest real listings.') }, h('span', {}, t('median')), h('b', {}, exMoney(r.estimate.median, 14))),
+          h('div', { title: t('Cheapest to 5th cheapest real listing. Price fixers, a seller’s other copies and old listings are left out: see Cheapest listings.') },
+            h('span', {}, t('range')), h('b', {}, exRange(r.estimate.low, r.estimate.high, 13))),
         ] : null,
-        h('div', {}, h('span', {}, t('listed')), h('b', {}, r.total.toLocaleString(loc()),
+        h('div', { title: t('Items the trade site finds with these filters.') }, h('span', {}, t('listed')), h('b', {}, r.total.toLocaleString(loc()),
           r.estimate ? h('i', { class: `dot c-${r.estimate.confidence}`, title: conf[r.estimate.confidence] ? t(conf[r.estimate.confidence]) : r.estimate.confidence }) : null)))) : null,
     r?.verdict.loosen ? h('div', { class: 'hint warn' }, t('Few results: untick a filter or lower a minimum, then search again.')) : null,
     r?.warning ? h('div', { class: 'hint' }, tr(r.warning)) : null,
@@ -1261,7 +1297,9 @@ async function boot() {
   const st = await api.getState();
   S.mode = st.mode; S.cfg = st.config; S.a = st.analysis; S.goals = st.goals; S.prices = st.prices; S.interactive = st.interactive; S.attached = !!st.attached; S.icons = st.icons ?? {}; S.update = st.update; S.dataPatch = st.dataPatch;
   applyLang();
-  $('panel').hidden = S.mode === 'overlay' && !S.a;
+  // Overlay: shown only when main says so (a copy, the overlay key, the tray), never by an analysis on its own: prices
+  // refreshed or a setting changed analyse the item again in the background.
+  $('panel').hidden = S.mode === 'overlay';
   placePanel(); enableDrag();
   $('btn-close').onclick = () => (S.mode === 'overlay' ? setVisible(false) : window.close());
   $('btn-cur').onclick = () => (S.picker.open ? closePicker() : void openPicker());
@@ -1273,10 +1311,9 @@ async function boot() {
     // price check and coach answer. A new copy, or another league, checks the exchange again.
     if (a.ok && a.currency) {
       const same = !!S.a?.currency && currencyKey(S.a.currency) === currencyKey(a.currency);
-      if (S.a?.item) S.itemA = S.a;
+      if (S.a?.item || S.a?.trade) S.itemA = S.a;
       S.a = a;
       if (!same) { S.exch = { result: undefined, busy: false, error: '' }; if (autoPrice()) queueMicrotask(() => void runExchange()); }
-      if (S.mode === 'overlay') $('panel').hidden = false;
       render();
       return;
     }
@@ -1290,8 +1327,7 @@ async function boot() {
     S.a = a; if (newItem) { S.ladders = []; if (!S.cfg.target) resetDraft(); if (S.tab === 'target') void loadLadders(); }
     // Another item, even on the same base: its simulation and coach answer belong to the old one.
     if (!sameItem) { S.spend = undefined; if (!S.ai.busy) { S.ai.out = ''; S.ai.note = ''; } }
-    if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false, listings: S.price.listings, more: S.price.more }; if (a.ok && a.item && autoPrice()) queueMicrotask(() => void runPrice()); }
-    if (a.ok && a.item && S.mode === 'overlay') $('panel').hidden = false;
+    if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false, listings: S.price.listings, more: S.price.more }; if (a.ok && (a.item || a.trade) && autoPrice()) queueMicrotask(() => void runPrice()); }
     if (sameItem && S.tab === 'target' && !fromCurrency) { renderHead(); renderCards(); renderGoals(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else render();
   });
   api.onConfig((c) => { const had = !!S.cfg.target; S.cfg = keepUnsaved(c); applyLang(); if (had && !c.target) resetDraft(); syncDraft(); render(); });
@@ -1301,8 +1337,12 @@ async function boot() {
   api.onAttached((v) => { S.attached = v; renderFoot(); });
   // New prices: an open currency picker swaps its catalog in place, else it would close on the next tick.
   api.onPrices((p) => { S.prices = p; if (S.picker.open) void api.catalog().then((c) => { S.catalog = c; renderPicker(); }, () => undefined); else S.catalog = undefined; render(); });
-  // Overlay: main keeps Esc (it hands the mouse back to the game), and tells the panel so the picker closes too.
-  api.onEscape(() => { if (S.picker.open) closePicker(); });
+  // Overlay: Esc, or a click away from the panel (main sees both, in the game or on the panel). Esc closes the currency
+  // picker first; a click away leaves an open picker alone (its own backdrop closes it).
+  api.onDismiss((why) => {
+    if (S.picker.open) { if (why === 'escape') closePicker(); return; }
+    if (S.mode === 'overlay' && !$('panel').hidden) setVisible(false);
+  });
   api.onMarks(renderMarks);
   // Standalone test of the marks on a screenshot: a click closes it.
   $('marks').onclick = () => { layers.clear(); drawMarks(); };
@@ -1314,7 +1354,7 @@ async function boot() {
   // Standalone: paste an item with Ctrl+V anywhere.
   window.addEventListener('paste', (e) => { const txt = e.clipboardData?.getData('text') ?? ''; if (/^(Item Class|Rarity):/m.test(txt)) void api.analyzeText(txt); });
   render();
-  if (hasItem() && autoPrice()) void runPrice();
+  if (priceable() && autoPrice()) void runPrice();
   if (hasCurrency() && autoPrice()) void runExchange();
 }
 void boot();

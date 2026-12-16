@@ -6,7 +6,7 @@ import {
   resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, gradeGoals, qualityTip, costStats, relaxTarget,
   type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec, type WellPanel, type WellReading,
 } from '@omenry/engine';
-import type { AltView, Analysis, Config, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
+import type { AltView, Analysis, Config, TradeItemView, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
 
 let game: Game | undefined;
 let prices: PriceTable = emptyPrices();
@@ -76,13 +76,29 @@ function load(text: string) {
   return { parsed, ...r };
 }
 
+/** Lines of the item text that are not properties: requirements, item level, notes, flavour. */
+const NOT_PROP = /^(Item Class|Rarity|Requires|Item Level|Note|Stack Size|Sockets):/;
+function tradeView(p: ReturnType<typeof parseItemText>): TradeItemView {
+  // Properties: "Name: value" lines after the header section, as the game shows them.
+  const sections = p.raw.replace(/\r/g, '').split(/\n-{8}\n/).slice(1);
+  const props = sections.flatMap((s) => s.split('\n')).map((l) => l.trim())
+    .filter((l) => /^[A-Z][A-Za-z' ]{1,40}: \S/.test(l) && !NOT_PROP.test(l)).map((l) => l.replace(/ \((augmented|unmet)\)$/, ''));
+  const mods = [...p.otherMods, ...p.mods, ...p.plainMods].filter((m) => !m.unrevealed).flatMap((m) => m.lines.map((label) => ({ kind: m.kind, label })));
+  return {
+    name: p.name, base: p.rarity === 'Gem' ? '' : p.baseType, itemClass: p.itemClass, rarity: p.rarity,
+    ilvl: p.ilvl || undefined, quality: p.quality || undefined, corrupted: p.corrupted || undefined, props, mods,
+  };
+}
+
 function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
   const t0 = Date.now();
   if (!game) return { ok: false, error: 'Game data not loaded.', warnings: [], ms: 0 };
   if (parseCurrencyStack(text)) return { ok: false, error: 'currency', warnings: [], ms: 0 };
   if (!isItemText(text)) return { ok: false, error: 'Clipboard does not hold a PoE2 item.', warnings: [], ms: 0 };
   const { parsed, state, warnings } = load(text);
-  if (!state) return { ok: false, error: warnings[0] ?? 'Unknown item.', warnings, ms: Date.now() - t0 };
+  // Not crafted with currency (gem, waystone, tablet, relic, logbook...), or a base the game data does not know: no
+  // advice, but the trade site prices it all the same.
+  if (!state) return { ok: true, warnings, ms: Date.now() - t0, trade: tradeView(parsed) };
   const pool = game.pool(state.pool);
   const base = game.base(state.base)!;
   const goal = goalOf(cfg, state);

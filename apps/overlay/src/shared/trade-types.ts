@@ -34,7 +34,13 @@ export interface StatFilter {
 }
 
 /** Item property filters (weapon DPS, armour defences, spirit...). Values are the item's own. */
-export type PropId = 'dps' | 'pdps' | 'edps' | 'aps' | 'crit' | 'ar' | 'ev' | 'es' | 'block' | 'spirit';
+export type PropId = 'dps' | 'pdps' | 'edps' | 'aps' | 'crit' | 'ar' | 'ev' | 'es' | 'block' | 'spirit'
+  // Gems
+  | 'gem_level' | 'gem_sockets'
+  // Waystones (the trade site's map filters)
+  | 'map_tier' | 'map_revives' | 'map_packsize' | 'map_magic_monsters' | 'map_rare_monsters' | 'map_bonus' | 'map_iir' | 'map_gold' | 'map_experience'
+  // Logbooks and other area items
+  | 'area_level';
 export interface PropFilter { id: PropId; text: string; value: number; min?: number; max?: number; enabled: boolean }
 
 export interface Toggle<T> { value: T; enabled: boolean }
@@ -100,7 +106,8 @@ export interface Verdict {
   kind: VerdictKind;
   text: string;
   /** Suggested list price, when worth selling. */
-  listAt?: { amount: number; currency: 'exalted' | 'divine'; ex: number };
+  /** In the currency similar items are listed in (trade id: "exalted", "divine", "chaos", "chance"...). */
+  listAt?: { amount: number; currency: string; ex: number };
   /** True when there were too few results to trust (fewer than 3). */
   loosen?: boolean;
 }
@@ -115,6 +122,8 @@ export interface PriceCheckResult {
   estimate?: PriceEstimate;
   verdict: Verdict;
   divineInEx: number;
+  /** Names of the currencies the listings use, by trade id ("chance" -> "Orb of Chance"). */
+  currencies?: Record<string, string>;
   /** Something to tell the user (price table from another league...). */
   warning?: string;
   cached?: boolean;
