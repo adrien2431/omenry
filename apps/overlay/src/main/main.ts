@@ -21,6 +21,7 @@ import { remnantScanner } from './scanners/remnant.ts';
 import { wellScanner } from './scanners/well.ts';
 import { getLang, pickLang, setLang, t } from '../shared/i18n.ts';
 import type { PriceCheckFilters } from '../shared/trade-types.ts';
+import { baseKey } from '../shared/basekey.ts';
 import { DEFAULT_CONFIG, type Analysis, type AltView, type Config, type AiContext, type UpdateStatus } from '../shared/types.ts';
 import { ask, cancelAll, cleanAiDir, GOAL_SYSTEM, goalPrompt, parseJsonAnswer, strategySystem, strategyPrompt, type LadderBrief } from './ai.ts';
 
@@ -171,9 +172,20 @@ async function priceFilters(): Promise<PriceCheckFilters | null> {
   if (!currentText) return null;
   return trade().defaultFilters(parseItemText(currentText));
 }
+/** White bases priced this session (exalts), by baseKey: what a fresh base costs when a best-in-slot plan starts over. */
+const basePrices: Record<string, number> = {};
 async function priceCheck(filters: PriceCheckFilters, fresh = false) {
   if (!currentText) throw new Error('Copy an item first.');
-  return trade().priceCheck(parseItemText(currentText), filters, { prices, league: config.league || undefined, fresh });
+  const text = currentText, parsed = parseItemText(text);
+  const r = await trade().priceCheck(parsed, filters, { prices, league: config.league || undefined, fresh });
+  const ex = r.verdict?.listAt?.ex ?? r.estimate?.median;
+  if (parsed.rarity === 'Normal' && ex && ex > 0) {
+    const k = baseKey(parsed), old = basePrices[k];
+    basePrices[k] = ex;
+    // The plan of this base was priced without it: plan again with what a fresh one costs.
+    if (!old || Math.abs(old - ex) > 0.2 * ex) { if (text === currentText) reanalyze(); }
+  }
+  return r;
 }
 
 // ---------------- analysis ----------------
@@ -193,18 +205,19 @@ async function analyze(text: string, show = false) {
     return;
   }
   const seq = ++analyzeSeq;
-  const quick = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: false });
+  const quick = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices }, withPlan: false });
   if (seq !== analyzeSeq) return;
   if (!quick.ok && quick.error === 'currency') return;
   currentText = text;
   // A panel read against the copied item (the Well of Souls) is judged again on this one.
   screenWatch.reread();
   lastAnalysis = quick; lastSeq = seq;
-  send('analysis', { ...quick, planPending: !!config.target && !!quick.item });
+  const planned = (!!config.target || !!quick.autoPlan) && !!quick.item;
+  send('analysis', { ...quick, planPending: planned });
   if (show) showPanel();
-  if (config.target && quick.ok && quick.item) {
+  if (planned && quick.ok) {
     let full: Analysis;
-    try { full = await rpc<Analysis>({ type: 'analyze', text, config, withPlan: true }); } catch (err) {
+    try { full = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices }, withPlan: true }); } catch (err) {
       // The quick analysis stays, without the "planning" spinner.
       if (seq === analyzeSeq) { send('analysis', quick); send('toast', t('Planning failed: {e}', { e: (err as Error).message })); }
       return;
@@ -212,7 +225,7 @@ async function analyze(text: string, show = false) {
     if (seq !== analyzeSeq) return;
     lastAnalysis = full;
     send('analysis', full);
-    await alternatives(text, full, seq);
+    if (!full.plan?.auto) await alternatives(text, full, seq);
   }
 }
 let currencyCopy = 0;

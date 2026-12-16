@@ -234,11 +234,11 @@ function renderCards() {
   } else if (a.score != null) {
     kids.push(card('score', tr(a.goal?.label ?? ''), num(a.score), a.goal?.unit ?? '', tr(a.goal?.description ?? '')));
   }
-  const pl = S.cfg.target ? a.plan : undefined;
+  const pl = S.cfg.target || a.plan?.auto ? a.plan : undefined;
   if (pl && (pl.done || isFinite(pl.expected))) {
     const need = pl.need ?? pl.status.length;
     const on = pl.status.filter((x) => x.status === 'ok' || x.status === 'locked').length;
-    kids.push(card(`target ${pl.done ? 'done' : ''}`, t('Target'), pl.done ? '✓' : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
+    kids.push(card(`target ${pl.done ? 'done' : ''}`, t(pl.auto ? 'Best in slot' : 'Target'), pl.done ? '✓' : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
       pl.done ? '' : t('Expected cost to finish from this item, playing the plan.'), () => openTab('target')));
   }
   fill(el, kids);
@@ -313,8 +313,13 @@ function renderBody() {
   const kids: HTMLElement[] = [];
   const banner = currencyBanner();
   if (banner) kids.push(banner);
-  if (S.cfg.target) kids.push(planCard(a.plan, a.planPending));
-  else { const c = adviceCard(a); if (c) kids.push(c); }
+  if (S.cfg.target || a.plan?.auto) kids.push(planCard(a.plan, a.planPending));
+  else {
+    const c = adviceCard(a);
+    if (c) kids.push(c);
+    // The best-in-slot plan takes a few seconds: the one-click advice shows meanwhile.
+    if (a.planPending && a.autoPlan) kids.push(h('div', { class: 'hint' }, h('span', { class: 'spin' }), t(' Planning the best-in-slot route…')));
+  }
   kids.push(modsCard(a));
   if (a.warnings.length) kids.push(h('div', { class: 'hint' }, a.warnings.slice(0, 3).map(tr).join(' · ')));
   fill(body, kids);
@@ -372,7 +377,7 @@ function planCard(p: PlanView | undefined, pending?: boolean, embedded = false) 
   const best = p.ranked[0];
   const n = p.status.length, need = p.need ?? n;
   return wrap(
-    embedded ? null : h('div', { class: 'card-k' }, t('Target: {n}', { n: tr(p.name) })),
+    embedded ? null : h('div', { class: 'card-k' }, p.auto ? t('Best in slot') : t('Target: {n}', { n: tr(p.name) })),
     embedded ? null : h('div', { class: 'mods', style: 'margin:2px 0 6px' }, p.status.map((s) => {
       const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
       return h('div', { class: 'mod', title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' }, h('span', { class: ok ? 'good' : blocked ? 'bad' : 'faint' }, ok ? '✓' : blocked ? '✕' : '·'),
@@ -391,7 +396,14 @@ function planCard(p: PlanView | undefined, pending?: boolean, embedded = false) 
             h('span', { class: 'pill dim', title: t('Costs {c} per use', { c: ex(best.cost, best.costEstimate) }) }, ex(best.cost, best.costEstimate))))),
       p.path.length > 1 ? h('div', { class: 'sub' }, t('If it works, then: {s}', { s: `${p.path.slice(1, 4).map((s) => tr(s.action)).join(' → ')}${p.path.length > 4 ? ' …' : ''}` })) : null,
     ] : h('div', { class: 'line' }, t('No action helps from here.')),
-    keepLine(p), buyLine(p), altBlock(p), updating);
+    keepLine(p), buyLine(p), p.auto ? autoLine(p) : altBlock(p), updating);
+}
+
+/** The best-in-slot core is picked from the goal: keep it as the player's own target to change tiers or mods. */
+function autoLine(p: PlanView) {
+  const spec = p.autoSpec;
+  return h('div', { class: 'sub' }, t('Toward the best mods for {g}, T1-T2. ', { g: tr(S.a?.goal?.label ?? '') }),
+    spec ? h('button', { class: 'linkish', onclick: () => useTarget(spec) }, t('Make it my target')) : null);
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -505,7 +517,7 @@ function renderTab() {
 
 function optionsTab() {
   if (S.a?.currency || S.a?.trade) return null;
-  if (S.cfg.target && S.a?.plan?.ranked.length) {
+  if ((S.cfg.target || S.a?.plan?.auto) && S.a?.plan?.ranked.length) {
     const p = S.a.plan;
     return [h('table', {},
       h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num' }, t('Done now')), h('th', { class: 'num' }, t('Closer')), h('th', { class: 'num' }, t('Exp. cost'))),
@@ -526,6 +538,7 @@ function optionsTab() {
       h('td', {}, h('div', { class: 'move sm' }, icons(o.items, 20, new Set(o.missing)), h('span', {}, tr(o.label), o.valuable ? h('span', { class: 'warn' }, t(' (pricey)')) : null))),
       h('td', { class: `num ${o.gain > 0 ? 'good' : o.gain < 0 ? 'bad' : ''}` }, sign(o.gain)),
       h('td', { class: 'num' }, pct(o.pBetter)), h('td', { class: 'num' }, ex(o.cost, o.costEstimate))))),
+  S.a?.advice?.reserve ? h('div', { class: 'hint' }, tr(S.a.advice.reserve)) : null,
   hidden > 0 || S.allMoves ? h('button', { class: 'more', onclick: () => { S.allMoves = !S.allMoves; renderTab(); } }, S.allMoves ? t('Show fewer') : `${t('Show {n} more', { n: hidden })}${other.length ? t(' ({n} need currency you have not ticked)', { n: other.length }) : ''}`) : null,
   h('details', { open: !!S.spend },
     h('summary', {}, t('What can my currency do?')),
