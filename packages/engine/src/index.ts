@@ -11,6 +11,7 @@ export * from './planner.ts';
 export * from './budget.ts';
 export * from './score.ts';
 export * from './improve.ts';
+export * from './autotarget.ts';
 export * from './currency.ts';
 export * from './fixed.ts';
 export * from './quality.ts';

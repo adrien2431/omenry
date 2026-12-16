@@ -27,6 +27,24 @@ describe('next move', () => {
     for (const r of p.ranked) expect(r.expected).toBeGreaterThanOrEqual(p.expected - 1e-6);
   });
 
+  it('a white endgame base starts with a floored Transmutation, never an Orb of Alchemy', () => {
+    const a = new Advisor(game, GOALS.find((g) => g.id === 'defences')!, { prices: emptyPrices(), samples: 120 });
+    const adv = a.advise(body);
+    const gain = (l: string) => adv.options.find((o) => o.label === l)!.gain;
+    expect(adv.reserve).toBeTruthy();
+    expect(adv.doNow?.action.kind).toBe('transmute');
+    expect(gain('Orb of Alchemy')).toBeLessThan(0);
+    expect(gain('Orb of Alchemy')).toBeLessThan(gain('Orb of Transmutation'));
+    expect(gain('Perfect Orb of Transmutation')).toBeGreaterThan(gain('Greater Orb of Transmutation'));
+  });
+
+  it('a white leveling item still takes an Orb of Alchemy: four mods now beat one', () => {
+    const a = new Advisor(game, GOALS.find((g) => g.id === 'defences')!, { prices: emptyPrices(), samples: 120 });
+    const adv = a.advise({ ...body, ilvl: 40 });
+    expect(adv.reserve).toBeUndefined();
+    expect(adv.doNow?.action.kind).toBe('alchemy');
+  });
+
   it('a unique item gets no crafting move', () => {
     const ring = resolveItem(game, parseItemText(UNIQUE_RING)).state!;
     const a = new Advisor(game, GOALS.find((g) => g.id === 'life-res')!, { prices: emptyPrices() });

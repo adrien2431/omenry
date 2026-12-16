@@ -3,9 +3,10 @@ import { parentPort } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import {
   Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds, rateWellOptions,
-  resolveTarget, plan, evaluate, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, gradeGoals, qualityTip, costStats, relaxTarget,
+  resolveTarget, plan, evaluate, autoTarget, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, gradeGoals, qualityTip, costStats, relaxTarget,
   type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec, type WellPanel, type WellReading,
 } from '@omenry/engine';
+import { baseKey } from '../shared/basekey.ts';
 import type { AltView, Analysis, Config, TradeItemView, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
 
 let game: Game | undefined;
@@ -20,6 +21,9 @@ const budgetEx = (cfg: Config) => (cfg.budgetUnit === 'div' ? cfg.budget * (pric
 // item reuses it. Easier versions of the target keep only their cost sample, which answers any budget.
 const MAIN_LIMITS = { maxStates: 6000, timeLimitMs: 8000 };
 const ALT_LIMITS = { maxStates: 3500, timeLimitMs: 2500 };
+/** Best-in-slot plans run on every endgame copy: kept short so the next copy is not kept waiting (the first move holds
+ *  steady well below this; the cost estimate is rougher). */
+const AUTO_LIMITS = { maxStates: 4000, timeLimitMs: 3000 };
 let mainPlan: { key: string; plan: Plan; costs?: number[] } | undefined;
 const altCache = new Map<string, { expected: number; costs: number[]; truncated: boolean }>();
 
@@ -110,6 +114,11 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     if (spec.pool === state.pool) ({ target, errors: targetErrors } = resolveTarget(game, spec));
     else targetErrors = [`Your target is for ${game.pool(spec.pool!).label}; this item is ${pool.label}.`];
   }
+  // No target of the player's own: an endgame base is planned toward its best-in-slot core for the goal, with every
+  // currency, omen and fresh-base restart the planner knows, instead of the greedy one-click advice.
+  const auto = !spec ? safe(() => autoTarget(game!, state, goal)) : undefined;
+  // Starting over buys the same white base: its price from a price check this session, else 1 exalt.
+  if (auto) target = { ...auto, basePrice: cfg.basePrices?.[baseKey(parsed, base.name)] };
   const ev = target ? evaluate(game, state, target) : undefined;
   const reqOf = new Map<number, number>();
   if (ev && target) {
@@ -144,10 +153,11 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
   if (target && withPlan) {
     const t1 = Date.now();
     const tg = withBase(target);
-    const key = planKey(text, tg, cfg, MAIN_LIMITS);
+    const limits = auto ? AUTO_LIMITS : MAIN_LIMITS;
+    const key = planKey(text, tg, cfg, limits);
     if (mainPlan?.key !== key) {
       mainPlan = undefined; // free the old one before building
-      mainPlan = { key, plan: plan(game, state, tg, { ...planOpts(cfg), ...MAIN_LIMITS }) };
+      mainPlan = { key, plan: plan(game, state, tg, { ...planOpts(cfg), ...limits }) };
     }
     const mp = mainPlan, pl = mp.plan;
     const reachable = pl.expected < 1e9;
@@ -157,7 +167,8 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     const sim = mp.costs && costStats(mp.costs, budget);
     const restartAt = tg.basePrice! + pl.fromScratch;
     planView = {
-      name: target.name ?? 'My target', expected: reachable ? pl.expected : NaN, fromScratch: pl.fromScratch, done: pl.done,
+      name: target.name ?? 'My target', auto: !!auto, autoSpec: auto && { pool: auto.pool, mods: auto.requirements.map((r) => ({ match: r.label, ids: r.mods })) },
+      expected: reachable ? pl.expected : NaN, fromScratch: pl.fromScratch, done: pl.done,
       status: target.requirements.map((r, i) => ({ label: r.label, status: pl.status[i] })),
       ranked: (reachable ? pl.ranked : []).slice(0, 12).map((r: RankedAction) => ({
         label: r.label, items: r.items, expected: r.expected, cost: r.cost, costEstimate: r.costEstimate, pDone: r.pDone, pGain: r.pGain, pLoss: r.pLoss,
@@ -187,9 +198,9 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     goal: { id: goal.id, label: goal.label, unit: goal.unit, description: goal.description },
     score: advisor.score(state),
     dps: d && { phys: d.phys, ele: d.ele, aps: d.aps, total: d.total },
-    advice: { verdict: adv.verdict, doNow: adv.doNow && optView(adv.doNow), waitFor: adv.waitFor && optView(adv.waitFor), options: adv.options.slice(0, 30).map(optView) },
+    advice: { verdict: adv.verdict, doNow: adv.doNow && optView(adv.doNow), waitFor: adv.waitFor && optView(adv.waitFor), options: adv.options.slice(0, 30).map(optView), reserve: adv.reserve },
     grade: safe(() => gradeItem(game!, state)), goals: fittingGoals(cfg, state), qualityTip: safe(() => qualityTip(game!, state, goal)),
-    odds, plan: planView, tracking: tracking(cfg), ms: Date.now() - t0,
+    odds, plan: planView, autoPlan: !!auto, tracking: tracking(cfg), ms: Date.now() - t0,
   };
 }
 

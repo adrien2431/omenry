@@ -1,5 +1,5 @@
 // "Improve" mode: with the currency I have, what should I click next to make this item better for my goal?
-import type { ModDef } from './data-types.ts';
+import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
 import { apply, actionItems, bonesFor, describeAction, LEGACY_OMENS, type Action, type OmenId, type Strength, type Outcome } from './actions.ts';
 import { type ItemState, type Bone, stateKey, openSlots, isFlaskPool } from './state.ts';
@@ -61,10 +61,18 @@ export interface Advice {
   goal: Goal;
   current: number;
   options: AdviceOption[];
+  /** Set when gains count open affixes at what a Greater Exalted Orb would add there (white endgame bases). */
+  reserve?: string;
   doNow?: AdviceOption;
   waitFor?: AdviceOption;
   verdict: string;
 }
+
+/** Item level from which a base is crafted for the endgame (grade.ts calls lower items leveling items). */
+export const ENDGAME_ILVL = 70;
+
+/** Points one open affix is worth: what a Greater Exalted Orb adds there on average. */
+export type Reserve = Record<Side, number>;
 
 function mulberry32(a: number) {
   return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -144,25 +152,50 @@ export class Advisor {
   }
 
   /** Scores of the outcomes of one action ([score, p, label]). Desecration is valued by revealing and keeping the best of 3. */
-  private evaluate(s: ItemState, a: Action): { outs: [number, number, string][]; sampled?: boolean; illegal?: string; approx?: string[] } {
+  private evaluate(s: ItemState, a: Action, value: (x: ItemState) => number): { outs: [number, number, string][]; sampled?: boolean; illegal?: string; approx?: string[] } {
     const r = apply(this.game, s, a, { samples: this.o.samples, rng: this.rng });
     if (!r.legal) return { outs: [], illegal: r.reason };
     const outs: [number, number, string][] = [];
-    const best = (opts: ItemState[]) => opts.reduce((x, y) => (this.score(y) > this.score(x) ? y : x));
+    const best = (opts: ItemState[]) => opts.reduce((x, y) => (value(y) > value(x) ? y : x));
     if (r.offers) {
-      for (const o of r.offers) { const b = best(o.options); outs.push([this.score(b), o.p, this.outcomeLabel(s, b)]); }
+      for (const o of r.offers) { const b = best(o.options); outs.push([value(b), o.p, this.outcomeLabel(s, b)]); }
       return { outs, sampled: true, approx: r.approx };
     }
     for (const o of r.outcomes as Outcome[]) {
       if (o.state.mods.some((m) => m.unrevealed)) {
         // Value the desecration by its reveal: keep the best option.
         const rv = apply(this.game, o.state, { kind: 'reveal', omens: [] }, { samples: Math.max(60, Math.floor((this.o.samples ?? 300) / 3)), rng: this.rng });
-        for (const f of rv.offers ?? []) { const b = best(f.options); outs.push([this.score(b), o.p * f.p, this.outcomeLabel(s, b)]); }
+        for (const f of rv.offers ?? []) { const b = best(f.options); outs.push([value(b), o.p * f.p, this.outcomeLabel(s, b)]); }
         continue;
       }
-      outs.push([this.score(o.state), o.p, this.outcomeLabel(s, o.state)]);
+      outs.push([value(o.state), o.p, this.outcomeLabel(s, o.state)]);
     }
     return { outs, sampled: r.sampled || outs.length > 0 && r.outcomes.some((o) => o.state.mods.some((m) => m.unrevealed)), approx: r.approx };
+  }
+
+  /**
+   * A white endgame base is crafted affix by affix with floored currency (Greater / Perfect Transmutation, Augmentation,
+   * Regal, Exalted Orbs, essences), never with an Orb of Alchemy: its four unfloored mods take slots a better roll would
+   * have filled. Points gained now cannot see that (4 random mods beat 1 good one), so on such a base every open affix of
+   * the finished rare counts at what a Greater Exalted Orb would add there. Magic and rare items keep raw points: each of
+   * their moves adds one mod at most, so they already compare like for like. Leveling items keep them too: mods now win.
+   */
+  reserve(s: ItemState): Reserve | undefined {
+    if (s.rarity !== 'normal' || s.ilvl < ENDGAME_ILVL || isFlaskPool(s.pool) || s.corrupted || s.sanctified || s.unique) return undefined;
+    const rare: ItemState = { ...s, rarity: 'rare' };
+    const base = this.score(rare);
+    const side = (omen: OmenId) => {
+      const r = apply(this.game, rare, { kind: 'exalt', strength: 'greater', omens: [omen] }, { samples: this.o.samples, rng: this.rng });
+      if (!r.legal) return 0;
+      return Math.max(0, r.outcomes.reduce((a, o) => a + o.p * (this.score(o.state) - base), 0));
+    };
+    return { prefix: side('sinistral-exaltation'), suffix: side('dextral-exaltation') };
+  }
+
+  /** Score plus the reserve of each affix still open on the finished rare. */
+  private valuer(rs: Reserve | undefined): (x: ItemState) => number {
+    if (!rs) return (x) => this.score(x);
+    return (x) => { const o = openSlots({ ...x, rarity: 'rare' }); return this.score(x) + rs.prefix * o.prefix + rs.suffix * o.suffix; };
   }
 
   private priceOf(name: string) { return priceOf(this.o.prices, name, this.o.overrides); }
@@ -172,10 +205,11 @@ export class Advisor {
     const key = stateKey(s) + '|' + JSON.stringify(inv ?? null) + (allowed ? '|a' : '');
     const hit = this.memo.get(key);
     if (hit) return hit;
-    const cur = this.score(s);
+    const value = this.valuer(this.reserve(s));
+    const cur = value(s);
     const res: AdviceOption[] = [];
     for (const a of improveActions(this.game, s, this.o.allowLegacyOmens)) {
-      const ev = this.evaluate(s, a);
+      const ev = this.evaluate(s, a, value);
       if (ev.illegal || !ev.outs.length) continue;
       const items = actionItems(a, s);
       const need = new Map<string, number>();
@@ -232,7 +266,8 @@ export class Advisor {
     else if (waitFor) verdict = `Nothing you own helps. Get ${waitFor.missing.map((m) => `${m.need - m.have} ${m.name}`).join(' + ')} first.`;
     else verdict = 'Keep it: no affordable action improves this item on average.';
     if (doNow && waitFor) verdict += ` Better if you wait: ${waitFor.label} (+${f(waitFor.gain)} ${u}; missing ${waitFor.missing.map((m) => `${m.need - m.have} ${m.name}`).join(' + ')}).`;
-    return { goal: this.goal, current: cur, options: opts, doNow, waitFor, verdict };
+    const reserve = this.reserve(s) && 'Endgame base: each open affix counts at what a Greater Exalted Orb would add there, so moves that fill slots with low tiers (Orb of Alchemy) score below zero.';
+    return { goal: this.goal, current: cur, options: opts, doNow, waitFor, verdict, reserve };
   }
 
   private get allowedSet(): Set<string> | undefined {

@@ -9,29 +9,39 @@ export interface PriceTable {
   chaosInEx: number;
 }
 
-export const NINJA_TYPES = ['Currency', 'Essences', 'Ritual', 'Abyss', 'Delirium', 'Runes', 'SoulCores', 'Breach', 'Expedition', 'Verisium', 'Fragments', 'UncutGems', 'LineageSupportGems', 'Idols'];
+export const NINJA_TYPES = ['Currency', 'Essences', 'Ritual', 'Abyss', 'Delirium', 'Runes', 'SoulCores', 'Breach', 'Expedition', 'Verisium', 'Fragments', 'UncutGems', 'LineageSupportGems', 'Idols', 'Forgemarks'];
 const UA = 'omenry/0.1 (personal crafting assistant; non-commercial)';
 
-/** Rough fallbacks (exalts) used when an item has no market line. Flagged as estimates in the UI. Rescaled for the 1.0
- *  league economy (poe.ninja on 2026-12-12, day 2: divine 43 ex, chaos 2.3, annulment 4, fracturing 86), rounded up a
- *  little for the weeks after launch. */
+/** Rough fallbacks (exalts) used when an item has no market line. Flagged as estimates in the UI. From poe.ninja's
+ *  PoE2 exchange in Conquerors of Wraeclast (1.0), 2026-12-16, league week 1: divine 193.5 ex, chaos 6.1 ex. The Exalted
+ *  Orb lost ~75% against the divine in that week, so these drift fast: live prices always win. Omens and bones are
+ *  priced one by one because they range from 1 to 1,500 exalts; a flat guess would make the planner misuse them. */
 export const FALLBACK_EX: Record<string, number> = {
-  'Orb of Transmutation': 0.05, 'Greater Orb of Transmutation': 0.5, 'Perfect Orb of Transmutation': 3,
-  'Orb of Augmentation': 0.05, 'Greater Orb of Augmentation': 0.5, 'Perfect Orb of Augmentation': 3,
-  'Regal Orb': 0.3, 'Greater Regal Orb': 2, 'Perfect Regal Orb': 8,
-  'Exalted Orb': 1, 'Greater Exalted Orb': 5, 'Perfect Exalted Orb': 25,
-  'Chaos Orb': 2.5, 'Greater Chaos Orb': 6, 'Perfect Chaos Orb': 40,
-  'Orb of Alchemy': 0.4, 'Orb of Annulment': 6, 'Fracturing Orb': 100, 'Divine Orb': 80,
+  'Orb of Transmutation': 0.05, 'Greater Orb of Transmutation': 0.9, 'Perfect Orb of Transmutation': 14,
+  'Orb of Augmentation': 0.05, 'Greater Orb of Augmentation': 0.4, 'Perfect Orb of Augmentation': 34,
+  'Regal Orb': 0.3, 'Greater Regal Orb': 2.2, 'Perfect Regal Orb': 22,
+  'Exalted Orb': 1, 'Greater Exalted Orb': 12, 'Perfect Exalted Orb': 236,
+  'Chaos Orb': 6.1, 'Greater Chaos Orb': 17, 'Perfect Chaos Orb': 195,
+  'Orb of Alchemy': 0.4, 'Orb of Annulment': 39, 'Fracturing Orb': 331, 'Divine Orb': 193.5, 'Vaal Orb': 1.75,
+  'Omen of Light': 1521, 'Omen of Abyssal Echoes': 507, 'Omen of Whittling': 445,
+  'Omen of Sinistral Annulment': 495, 'Omen of Dextral Annulment': 466, 'Omen of Sinistral Erasure': 432, 'Omen of Dextral Erasure': 474,
+  'Omen of Sinistral Crystallisation': 33, 'Omen of Dextral Crystallisation': 66,
+  'Omen of Sinistral Necromancy': 66, 'Omen of Dextral Necromancy': 21,
+  'Omen of Sinistral Exaltation': 7, 'Omen of Dextral Exaltation': 11, 'Omen of Greater Exaltation': 7, 'Omen of Catalysing Exaltation': 22,
+  'Omen of the Sovereign': 1.4, 'Omen of the Liege': 2.5, 'Omen of the Blackblooded': 8,
+  'Ancient Jawbone': 414, 'Ancient Rib': 244, 'Ancient Collarbone': 226,
+  'Preserved Jawbone': 4, 'Preserved Rib': 11, 'Preserved Collarbone': 46,
+  'Perfect Essence of Battle': 61, 'Essence of Hysteria': 164, 'Essence of the Breach': 39,
 };
 const FALLBACK_PATTERNS: [RegExp, number][] = [
-  [/^Lesser Essence/, 0.5], [/^Greater Essence/, 2], [/^Perfect Essence/, 20], [/^Essence of (Hysteria|Delirium|Horror|Insanity|the Abyss|the Breach)/, 10], [/^Essence/, 1],
+  [/^Lesser Essence/, 0.5], [/^Greater Essence/, 2], [/^Perfect Essence/, 6], [/^Essence of (Delirium|Horror|Insanity|the Abyss)/, 40], [/^Essence/, 1],
   [/ Flux$/, 5], [/Alloy$/, 10],
-  [/^Gnawed /, 0.5], [/^Preserved /, 3], [/^Ancient /, 20], [/^Altered /, 40],
-  [/^Omen of/, 5],
+  [/^Gnawed /, 0.5], [/^Preserved /, 10], [/^Ancient /, 250], [/^Altered /, 250],
+  [/^Omen of/, 50],
 ];
 
 export function emptyPrices(): PriceTable {
-  return { league: '', updated: '', ex: {}, divineInEx: 80, chaosInEx: 2.5 };
+  return { league: '', updated: '', ex: {}, divineInEx: 193.5, chaosInEx: 6.1 };
 }
 
 /** Builds a table from poe.ninja exchange "overview" responses (one per type). Values are in `core.primary`, and

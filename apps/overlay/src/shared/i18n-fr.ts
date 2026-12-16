@@ -47,6 +47,12 @@ export const FR: Record<string, string> = {
   'Unique: price check it': 'Unique : vérifiez le prix',
   'Corrupted: this item cannot be changed any more.': 'Corrompu : cet objet ne peut plus être modifié.',
   'Nothing can improve this item with currency.': "Aucune monnaie ne peut améliorer cet objet.",
+  'Endgame base: each open affix counts at what a Greater Exalted Orb would add there, so moves that fill slots with low tiers (Orb of Alchemy) score below zero.':
+    'Base de fin de jeu : chaque affixe libre compte pour ce qu’un Greater Exalted Orb y ajouterait, donc les monnaies qui remplissent les affixes de tiers faibles (Orb of Alchemy) passent sous zéro.',
+  'Best in slot': 'Best in slot',
+  ' Planning the best-in-slot route…': ' Calcul de la route vers le best in slot…',
+  'Toward the best mods for {g}, T1-T2. ': 'Vers les meilleurs mods pour {g}, T1-T2. ',
+  'Make it my target': 'En faire ma cible',
   'Keep it: no affordable action improves this item on average.': "Gardez-le : aucune action abordable ne l'améliore en moyenne.",
   'Start over on a fresh base': 'Recommencer sur une base neuve',
   'Fracture target assumed uniform among non-desecrated modifiers.': 'Fracture supposée uniforme parmi les modificateurs non profanés.',

@@ -7,6 +7,8 @@ export interface Config {
   goalId: string;
   customGoal?: Goal;
   target?: TargetSpec;
+  /** Not saved: white base prices learned from price checks this session (exalts, by baseKey), sent with each analysis. */
+  basePrices?: Record<string, number>;
   /** Per-target budget for the success chance, in budgetUnit (exalts unless set). */
   budget: number;
   budgetUnit?: 'ex' | 'div';
@@ -119,6 +121,10 @@ export interface LadderView {
 
 export interface PlanView {
   name: string;
+  /** Planned toward the item's best-in-slot core for the goal (no target of the player's own). */
+  auto?: boolean;
+  /** That core as a target spec, to keep it as the player's own target and edit it. */
+  autoSpec?: TargetSpec;
   expected: number;
   fromScratch: number;
   done: boolean;
@@ -168,9 +174,11 @@ export interface Analysis {
   goal?: { id: string; label: string; unit: string; description?: string };
   score?: number;
   dps?: { phys: number; ele: number; aps: number; total: number };
-  advice?: { verdict: string; doNow?: OptionView; waitFor?: OptionView; options: OptionView[] };
+  advice?: { verdict: string; doNow?: OptionView; waitFor?: OptionView; options: OptionView[]; reserve?: string };
   odds?: LadderView[];
   plan?: PlanView;
+  /** No target of the player's own, but the item is planned toward its best-in-slot core (in the full analysis). */
+  autoPlan?: boolean;
   /** Advice limited to the ticked currencies. */
   tracking?: boolean;
   /** A copied stack of currency (no item): its market value. The panel asks for the live exchange offers. */
