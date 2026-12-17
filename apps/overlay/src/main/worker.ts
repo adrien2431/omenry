@@ -29,9 +29,9 @@ const altCache = new Map<string, { expected: number; costs: number[]; truncated:
 
 function planKey(text: string, target: Target, cfg: Config, limits: object) {
   return JSON.stringify([pricesVersion, text, target.pool, target.base, target.ilvl, target.need, target.basePrice, target.requirements.map((r) => r.mods),
-    cfg.priceOverrides, allowedOf(cfg), cfg.allowDesecration, cfg.allowFracture, limits]);
+    cfg.priceOverrides, allowedOf(cfg), cfg.allowDesecration, cfg.allowFracture, cfg.allowReforge, limits]);
 }
-const planOpts = (cfg: Config) => ({ prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), desecration: cfg.allowDesecration, fracture: cfg.allowFracture });
+const planOpts = (cfg: Config) => ({ prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), desecration: cfg.allowDesecration, fracture: cfg.allowFracture, reforge: cfg.allowReforge !== false });
 
 /** The saved target, completed with this item's class, base and item level. */
 function targetSpecFor(cfg: Config, state: ItemState): TargetSpec | undefined {
@@ -135,13 +135,13 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     const md = game!.mod(m.id);
     const t = game!.tier(state.pool, m.id);
     return {
-      side: m.side, label: labelWithValues(md.text, m.values), affix: md.affix, tier: t?.tier, of: t?.of, key: Game.ladderKey(md) + (md.domain === 'desecrated' ? '|d' : ''),
+      side: m.side, label: labelWithValues(md.text, m.values), affix: md.affix, tier: t?.tier, of: t?.of, key: Game.ladderKey(md) + (md.domain === 'desecrated' ? '|d' : md.domain === 'conquerors' ? '|b' : ''),
       fractured: m.fractured, desecrated: m.desecrated, crafted: m.crafted, value: modScore(game!, state, m.id, goal), req: reqOf.get(k),
     };
   });
 
   const advisor = new Advisor(game, goal, {
-    prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), maxItemValue: cfg.maxItemValue,
+    prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), maxItemValue: cfg.maxItemValue, reforge: cfg.allowReforge !== false,
   });
   const adv = advisor.advise(state);
   const odds: LadderView[] = ladderOdds(game, { ...state, rarity: 'rare' }).map((l) => ({
@@ -218,7 +218,7 @@ function spend(text: string, cfg: Config): SpendView {
   const { state } = load(text);
   if (!state) throw new Error('Unknown item.');
   const goal = goalOf(cfg, state);
-  const a = new Advisor(game!, goal, { prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), maxItemValue: cfg.maxItemValue });
+  const a = new Advisor(game!, goal, { prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), maxItemValue: cfg.maxItemValue, reforge: cfg.allowReforge !== false });
   const r = a.spend(state, undefined, 100, cfg.spendBudget);
   return { ...r, from: a.score(state), unit: goal.unit };
 }
@@ -272,7 +272,8 @@ function laddersFor(text: string) {
     key: l.key, side: l.side, label: l.label, tiers: l.tiers.length,
     tierList: game!.ladder(state.pool, l.key).map((m, i) => ({ tier: i + 1, level: m.level, min: lowRoll(m.text) })),
     stats: [...new Set(l.tiers.flatMap((m) => m.stats.map((s) => s.id)))],
-    desecrated: l.tiers[0].domain === 'desecrated', example: labelOf(l.tiers[0]),
+    desecrated: l.tiers[0].domain === 'desecrated', bloodforged: l.tiers[0].domain === 'conquerors' ? game!.vialsOf(state.pool, l.tiers[0].id) : undefined,
+    example: labelOf(l.tiers[0]),
   }));
 }
 

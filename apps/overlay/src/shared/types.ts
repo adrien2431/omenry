@@ -30,6 +30,8 @@ export interface Config {
   priceOverrides: Record<string, number>;
   allowDesecration: boolean;
   allowFracture: boolean;
+  /** Plans may mark and reforge (1.0 Forgemarks and Bloodvials at the Reforging Bench). */
+  allowReforge: boolean;
   /** Price check on the trade site as soon as an item is copied (off: on demand). */
   autoPrice: boolean;
   /** Watch the screen for the Runeshape Combinations panel of a Runic Remnant (the game cannot copy it) and price it. */
@@ -47,7 +49,7 @@ export interface Config {
 export const DEFAULT_CONFIG: Config = {
   goalId: 'auto', budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
   overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
-  priceOverrides: {}, allowDesecration: true, allowFracture: true, autoPrice: true, remnantWatch: true, remnantMinEx: 10, remnantPick: 'runes', remnantRunes: true, wellWatch: true,
+  priceOverrides: {}, allowDesecration: true, allowFracture: true, allowReforge: true, autoPrice: true, remnantWatch: true, remnantMinEx: 10, remnantPick: 'runes', remnantRunes: true, wellWatch: true,
 };
 
 // ---------- marks: what a screen scanner writes over the game ----------

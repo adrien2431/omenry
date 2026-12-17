@@ -46,6 +46,16 @@ export class Game {
     return set.has(modId);
   }
   isEssenceMod(poolKey: string, modId: string) { return this.essenceModSet.get(poolKey)?.has(modId) ?? false; }
+  /** Bloodforged mods a Bloodvial gives on this class (all vials without `vial`). */
+  bloodforged(poolKey: string, vial?: string): ModDef[] {
+    const p = this.data.pools[poolKey];
+    const ids = new Set((p?.bloodforged ?? []).filter((e) => !vial || e.vial === vial).map((e) => e.mod));
+    return [...ids].map((id) => this.mod(id));
+  }
+  /** The Bloodvials whose Bloodmark can become this mod on this class. */
+  vialsOf(poolKey: string, modId: string): string[] {
+    return (this.data.pools[poolKey]?.bloodforged ?? []).filter((e) => e.mod === modId).map((e) => e.vial);
+  }
 
   /** Ladder key: one tier ladder per (side, family set, mod type) inside a pool. The type matters: on wands the fire,
    *  cold, lightning, chaos and plain "+# to Level of all Spell Skills" mods share one family (one per item) but are
@@ -93,6 +103,7 @@ export class Game {
     const p = this.pool(poolKey);
     const ids = new Set<string>([
       ...p.normal.map((e) => e.mod), ...p.desecrated.map((e) => e.mod), ...p.otherworldly.map((e) => e.mod), ...p.essences.map((e) => e.mod),
+      ...(p.bloodforged ?? []).map((e) => e.mod),
     ]);
     let cands = [...ids].map((id) => this.mod(id)).filter((m) => m.side === side);
     const byText = (ms: ModDef[]) => ms.filter((m) => this.textMatches(m.id, lines));

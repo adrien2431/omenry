@@ -78,7 +78,7 @@ function sideOf(gen: string): Side | null {
 }
 
 function cleanText(t: string) {
-  return t.replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
+  return t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1')
     // RePoE writes negative stats shown as "reduced" high-to-low: "(10-8)% reduced Flask Charges used".
     .replace(/\((\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\)/g, (m, a, b) => (Number(a) > Number(b) ? `(${b}-${a})` : m));
 }
@@ -88,6 +88,12 @@ const numsToHash = (s: string) => s.replace(/[-+]?\d+(?:\.\d+)?/g, '#');
 const absNumbers = (xs: number[]) => xs.map(Math.abs).sort((a, b) => a - b).join(',');
 
 const LICH_TAGS: Record<string, 'ulaman' | 'amanamu' | 'kurgal'> = { ulaman_mod: 'ulaman', amanamu_mod: 'amanamu', kurgal_mod: 'kurgal' };
+/** Faction tag of a Bloodforged mod -> the Bloodvial whose Bloodmark becomes it (RePoE ConquerorsReforgeKarui = Komaki,
+ *  Ezomyte = Eldra, Maraketh = Rithva, VampireJewellery = Sevira). */
+const BLOODVIAL_TAGS: Record<string, string> = {
+  conquerors_karui_mod: 'Bloodvial of Komaki', conquerors_ezomyte_mod: 'Bloodvial of Eldra',
+  conquerors_maraketh_mod: 'Bloodvial of Rithva', conquerors_vampire_mod: 'Bloodvial of Sevira',
+};
 
 function toModDef(id: string, m: RMod, sideOverride?: ModDef['side']): ModDef {
   // 1.0.0.2.4: the new dagger / trap / sword desecrated mods carry no lich tag; their id names the lich.
@@ -271,6 +277,15 @@ async function main() {
         essenceMap.get(name)!.mods[page] ??= modId; // several rows (Enhancement: armour, evasion...): keep the first
       }
     }
+    // Bloodforged suffixes (1.0 Reforging): RePoE domain "conquerors", one faction tag per Bloodvial. Their spawn
+    // tags say which classes roll them (Eldra: helmets, body armours, gloves, boots; none on shields or belts).
+    for (const [id, m] of Object.entries(rmods)) {
+      if (m.domain !== 'conquerors' || m.generation_type !== 'suffix' || !tagUnion.some((t) => spawnable(m.spawn_weights, t))) continue;
+      const vials = m.implicit_tags.map((t) => BLOODVIAL_TAGS[t]).filter(Boolean);
+      if (!vials.length) continue;
+      if (!mods[id]) mods[id] = toModDef(id, rmods[id]);
+      for (const vial of vials) (pool.bloodforged ??= []).push({ mod: id, vial });
+    }
     pools[page] = pool;
   }
 
@@ -315,7 +330,7 @@ async function main() {
   }
 
   // Mods only a dropped poe2db row referenced.
-  const used = new Set(Object.values(pools).flatMap((p) => [...p.normal, ...p.desecrated, ...p.otherworldly, ...p.corrupted, ...p.essences].map((e) => e.mod)));
+  const used = new Set(Object.values(pools).flatMap((p) => [...p.normal, ...p.desecrated, ...p.otherworldly, ...p.corrupted, ...p.essences, ...(p.bloodforged ?? [])].map((e) => e.mod)));
   for (const id of Object.keys(mods)) if (!used.has(id)) delete mods[id];
 
   // A base without a usable pool is left out rather than shipped with a pool key the engine cannot load.
@@ -356,6 +371,8 @@ async function main() {
     ...(dropped.length ? dropped.map((x) => `  ${x}`) : ['  none']),
     '', 'Pools where under half the weights are known (poe2db weight 1 = unknown):',
     ...Object.values(pools).filter((p) => (p.weightCoverage ?? 0) < 0.5).map((p) => `  ${p.key}: ${Math.round((p.weightCoverage ?? 0) * 100)}%`),
+    '', 'Bloodforged suffixes per Bloodvial (1.0 Reforging, all classes):',
+    ...bloodvialSummary(pools),
     '', `Unmatched poe2db rows: ${unmatched.length} (see unmatched.txt)`,
     `Ambiguous poe2db rows (several RePoE mods fit, the first id is kept): ${ambiguous.length}`, ...ambiguous.map((a) => `  ${a}`),
   ];
@@ -364,6 +381,12 @@ async function main() {
   console.log('pools', Object.keys(pools).length, 'mods', Object.keys(mods).length, 'bases', shipped.length, 'essences', essenceMap.size);
   console.log(stats);
   for (const p of Object.values(pools)) console.log(`  ${p.key.padEnd(26)} normal ${String(p.normal.length).padStart(4)} cover ${(p.weightCoverage! * 100).toFixed(0).padStart(3)}%  desecrated ${p.desecrated.length}  ess ${p.essences.length}  corr ${p.corrupted.length}`);
+}
+
+function bloodvialSummary(pools: Record<string, ClassPool>): string[] {
+  const by = new Map<string, Set<string>>();
+  for (const p of Object.values(pools)) for (const e of p.bloodforged ?? []) (by.get(e.vial) ?? by.set(e.vial, new Set()).get(e.vial)!).add(e.mod);
+  return by.size ? [...by].sort(([a], [b]) => a.localeCompare(b)).map(([v, ms]) => `  ${v}: ${ms.size} modifiers`) : ['  none'];
 }
 
 function essenceTier(name: string, perfect: boolean): EssenceDef['tier'] {

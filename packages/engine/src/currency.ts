@@ -1,6 +1,6 @@
 // The currencies a player may tick as "I use this for crafting", grouped for the picker.
 import type { Game } from './game.ts';
-import { BONE_QUALITIES, CURRENCY_NAMES, LEGACY_OMENS, OMEN_NAMES, type OmenId } from './actions.ts';
+import { BLOODVIALS, BONE_QUALITIES, CURRENCY_NAMES, FORGE_MATERIALS, LEGACY_OMENS, OMEN_NAMES, type OmenId } from './actions.ts';
 
 export interface CurrencyGroup { id: string; label: string; items: string[] }
 
@@ -29,6 +29,8 @@ export function currencyCatalog(game: Game, legacyOmens = false): CurrencyGroup[
     { id: 'perfect-essences', label: 'Perfect and special essences', items: essences.filter((n) => ess.get(n)).sort(byKey) },
     { id: 'omens', label: 'Omens', items: (Object.keys(OMEN_NAMES) as OmenId[]).filter((o) => legacyOmens || !LEGACY_OMENS.has(o)).map((o) => OMEN_NAMES[o]) },
     { id: 'bones', label: 'Abyssal bones', items: bones },
+    // 1.0 Reforging: Forgemark materials (base, Greater, Perfect per class) and Bloodvials.
+    { id: 'reforging', label: 'Reforging', items: [...Object.values(FORGE_MATERIALS).flatMap((m) => Object.values(m) as string[]), ...Object.keys(BLOODVIALS)] },
     ...(alloys.length ? [{ id: 'alloys', label: 'Alloys', items: alloys }] : []),
   ];
 }

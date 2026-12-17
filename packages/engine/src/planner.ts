@@ -6,8 +6,8 @@
 // base" action is always available, so dead ends are priced instead of ignored.
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
-import { apply, actionItems, bonesFor, describeAction, essenceMods, lichOf, LEGACY_OMENS, type Action, type FluxElement, type OmenId, type Strength } from './actions.ts';
-import { type ItemState, type Bone, clone, VEILED, isJewelPool, isArmourPool, openSlots } from './state.ts';
+import { apply, actionItems, bonesFor, bloodvialsFor, describeAction, essenceMods, forgeClass, lichOf, FORGE_MATERIALS, LEGACY_OMENS, type Action, type FluxElement, type MarkPlan, type OmenId, type Strength } from './actions.ts';
+import { type ItemState, type Bone, clone, VEILED, isJewelPool, isArmourPool, openSlots, hasPendingMarks } from './state.ts';
 import { evaluate, type Target, type ReqStatus } from './target.ts';
 import { priceOf, type PriceTable } from './prices.ts';
 import { costStats } from './budget.ts';
@@ -22,6 +22,10 @@ export interface PlanOptions {
   essences?: boolean;
   desecration?: boolean;
   fracture?: boolean;
+  /** 1.0 Reforging: Forgemarks (Iron, Hide, Gold, Raw Bloodstone) and Bloodvials, reforged at the bench. */
+  reforge?: boolean;
+  /** Extra share of `maxStates` and `timeLimitMs` the Reforging search may use after the usual one (default 0.25). */
+  reforgeShare?: number;
   /** Only use these currencies (names as traded). Default: everything. */
   allowed?: string[];
   /** Allow "start over on a fresh base" (default true). */
@@ -112,7 +116,7 @@ export class Planner {
     this.game = game;
     this.target = target;
     this.o = {
-      strengths: ['normal', 'greater', 'perfect'], essences: true, desecration: true, fracture: true, restart: true,
+      strengths: ['normal', 'greater', 'perfect'], essences: true, desecration: true, fracture: true, reforge: true, reforgeShare: 0.25, restart: true,
       maxStates: 2500, timeLimitMs: 6000, revealSamples: 150, allowLegacyOmens: false, ...o,
     };
     this.sets = target.requirements.map((r) => new Set(r.mods));
@@ -150,6 +154,8 @@ export class Planner {
       // base its catalysing exaltation.
       s.corrupted ? 'x' : '', s.sanctified ? 'z' : '', s.unique ? 'u' : '', s.catalyst?.length && s.quality ? 'k' : '',
       s.extraCaps ? `e${s.extraCaps.prefix}${s.extraCaps.suffix}` : '',
+      s.marks?.length ? `m${s.marks.map((m) => `${m.side[0]}${m.tier[0]}${m.vial ?? ''}`).sort().join('')}` : '',
+      s.mods.some((m) => m.upgrade) ? 'U' : '',
     ].join('');
     const need = this.target.need ?? this.target.requirements.length;
     const possible = ev.status.filter((x) => x !== 'blocked').length;
@@ -179,6 +185,9 @@ export class Planner {
     return { ex, estimate };
   }
 
+  /** A material the player allows (no list: everything). */
+  private materialOk(name: string) { return !this.o.allowed || this.o.allowed.includes(name); }
+
   private omenOk(o: OmenId) {
     if (!this.o.allowLegacyOmens && LEGACY_OMENS.has(o)) return false;
     return !this.o.omens || this.o.omens.includes(o);
@@ -191,6 +200,8 @@ export class Planner {
     const allowed = this.o.allowed && new Set(this.o.allowed);
     const push = (a: Action) => { if (ok(a.omens) && (!allowed || actionItems(a, s).every((n) => allowed.has(n)))) out.push(a); };
     const st = this.o.strengths;
+    // Marks on the item wait for the Reforging Bench: that is the move.
+    if (hasPendingMarks(s)) { push({ kind: 'reforge', marks: [], omens: [] }); return out; }
     if (s.mods.some((m) => m.unrevealed)) {
       push({ kind: 'reveal', omens: [] });
       push({ kind: 'reveal', omens: ['abyssal-echoes'] });
@@ -235,6 +246,7 @@ export class Planner {
       }
       for (const e of this.fluxes) push({ kind: 'flux', element: e, omens: [] });
       if (this.o.fracture) push({ kind: 'fracture', omens: [] });
+      if (this.o.reforge) for (const a of this.reforges(s)) push(a);
       if (this.o.desecration && !s.mods.some((m) => m.desecrated)) {
         const bones = bonesFor(s);
         const liches = new Set<string>();
@@ -254,12 +266,66 @@ export class Planner {
     return out;
   }
 
-  private expand(i: number, rng: () => number) {
+  /**
+   * Mark-and-reforge moves on a rare with no fractured modifier: Forgemarks on 1-3 unwanted prefixes and / or suffixes
+   * (a strength per side: Perfect where it matters, cheaper where it does not), and a Bloodmark on an unwanted suffix
+   * when the target asks for a Bloodforged modifier of that vial. Unwanted modifiers holding a wanted family go first
+   * (marking one frees the family). Desecrated ones cannot be marked.
+   */
+  private reforges(s: ItemState): Action[] {
+    const cls = forgeClass(s.pool);
+    if (!cls || s.mods.some((m) => m.fractured)) return [];
+    const ev = evaluate(this.game, s, this.target);
+    const blocks = (k: number) => this.game.mod(s.mods[k].id).families.some((f) => this.fams.some((F) => F.has(f)));
+    const junk = ev.junk.filter((k) => !s.mods[k].desecrated && !s.mods[k].unrevealed && s.mods[k].id !== VEILED)
+      .sort((a, b) => Number(blocks(b)) - Number(blocks(a)));
+    // On a side that still misses a wanted modifier of the normal pool, every Forgemark strength is a real choice (a
+    // higher minimum modifier level, a higher price). Elsewhere the new modifier is unwanted whatever the strength: the
+    // mark only locks the slot as fractured junk (later Exalts and Chaos Orbs then land on the other side), so the
+    // cheapest material is the only sensible one.
+    const missing = { prefix: 0, suffix: 0 };
+    const wantVial = new Set<string>();
+    ev.status.forEach((st, i) => {
+      if (st !== 'missing' && st !== 'wrong') return;
+      const ms = this.target.requirements[i].mods.map((id) => this.game.mod(id));
+      const normal = ms.find((m) => m.domain !== 'conquerors' && m.side !== 'corrupted');
+      if (normal) missing[normal.side as Side]++;
+      for (const m of ms) if (m.domain === 'conquerors') this.game.vialsOf(s.pool, m.id).forEach((v) => wantVial.add(v));
+    });
+    const P = junk.filter((k) => s.mods[k].side === 'prefix'), S = junk.filter((k) => s.mods[k].side === 'suffix');
+    const tiers = this.o.strengths.filter((t) => FORGE_MATERIALS[cls][t] && this.materialOk(FORGE_MATERIALS[cls][t]!));
+    if (!tiers.length) return [];
+    const cheapest = tiers.reduce((a, b) => (this.price([FORGE_MATERIALS[cls][b]!]).ex < this.price([FORGE_MATERIALS[cls][a]!]).ex ? b : a));
+    const tiersOf = (side: Side) => (missing[side] ? tiers : [cheapest]);
+    const vials = bloodvialsFor(s.pool).filter((v) => wantVial.has(v));
+    const what = (k: number) => this.game.mod(s.mods[k].id).affix || undefined;
+    const mk = (ks: number[], tier: MarkPlan['tier'], vial?: string): MarkPlan[] => ks.map((k) => ({ index: k, tier, ...(vial ? { vial } : {}), what: what(k) }));
+    const out: Action[] = [];
+    for (let kp = 0; kp <= P.length; kp++) for (let ks = 0; ks <= S.length; ks++) {
+      for (const vial of [undefined, ...vials]) {
+        if (vial && ks >= S.length) continue;
+        if (!kp && !ks && !vial) continue;
+        for (const tp of kp ? tiersOf('prefix') : [cheapest]) for (const ts of ks ? tiersOf('suffix') : [cheapest]) {
+          out.push({
+            kind: 'reforge', omens: [],
+            marks: [...mk(P.slice(0, kp), tp), ...mk(S.slice(0, ks), ts), ...(vial ? mk([S[ks]], 'blood', vial) : [])],
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** 'usual': every move but marking (a reforge of marks already on the item is usual: the only move there);
+   *  'marks': only the mark-and-reforge moves, added to a node expanded before; 'all': both. */
+  private expand(i: number, rng: () => number, mode: 'usual' | 'marks' | 'all' = 'all') {
     const n = this.nodes[i];
     n.expanded = true;
     if (n.done || n.dead) return;
     let reveal: ReturnType<typeof apply> | undefined;
     for (const a of this.actionsFor(n.rep)) {
+      const marking = a.kind === 'reforge' && a.marks.length > 0;
+      if ((mode === 'usual' && marking) || (mode === 'marks' && !marking)) continue;
       // Both reveal variants (with / without Abyssal Echoes) share the same offers.
       const r = a.kind === 'reveal'
         ? (reveal ??= apply(this.game, n.rep, a, { group: this.group }))
@@ -296,15 +362,43 @@ export class Planner {
       base: this.target.base ?? start.base, pool: this.target.pool, ilvl: this.target.ilvl ?? start.ilvl, rarity: 'normal', mods: [],
     };
     this.freshIdx = this.node(fresh);
+    // Two phases. First exactly the search done without Reforging: every move but marking, same order, full budget,
+    // so a plan never gets worse than before. Then, on an extra `reforgeShare` of the budget (states and time), the
+    // mark-and-reforge moves, nearest states first (a reforge fans out into many fractured states: searched together
+    // they would crowd out the usual search on a tight budget). A state left unexplored is priced at "start over", so
+    // the second phase only adds choices to what the first found.
+    const stateBudget = this.o.maxStates, timeBudget = this.o.timeLimitMs;
+    const extra = this.o.reforge ? this.o.reforgeShare : 0;
+    const depth = new Map<number, number>([[this.startIdx, 0], [this.freshIdx, 0]]);
+    const order: number[] = [];
     const queue = [this.startIdx, this.freshIdx];
     let q = 0;
     while (q < queue.length) {
       const i = queue[q++];
       if (this.nodes[i].expanded) continue;
-      if (this.nodes.length > this.o.maxStates || Date.now() - t0 > this.o.timeLimitMs) { this.truncated = true; break; }
+      if (this.nodes.length > stateBudget || Date.now() - t0 > timeBudget) { this.truncated = true; break; }
       const before = this.nodes.length;
-      this.expand(i, rng);
-      for (let k = before; k < this.nodes.length; k++) queue.push(k);
+      this.expand(i, rng, 'usual');
+      order.push(i);
+      for (let k = before; k < this.nodes.length; k++) { queue.push(k); depth.set(k, (depth.get(i) ?? 0) + 1); }
+    }
+    if (this.o.reforge) {
+      // Bucket queue by depth: [node, true] adds the marking moves to an expanded node, [node, false] expands a new one.
+      const buckets: [number, boolean][][] = [];
+      const put = (d: number, x: [number, boolean]) => (buckets[d] ??= []).push(x);
+      for (const i of order) put(depth.get(i) ?? 0, [i, true]);
+      const marked = new Set<number>();
+      outer: for (let d = 0; d < buckets.length; d++) {
+        for (let k = 0; k < (buckets[d]?.length ?? 0); k++) {
+          const [i, marks] = buckets[d][k];
+          if (marks ? marked.has(i) : this.nodes[i].expanded) continue;
+          if (this.nodes.length > stateBudget * (1 + extra) || Date.now() - t0 > timeBudget * (1 + extra)) { this.truncated = true; break outer; }
+          const before = this.nodes.length;
+          if (marks) marked.add(i);
+          this.expand(i, rng, marks ? 'marks' : 'all');
+          for (let j = before; j < this.nodes.length; j++) put(d + 1, [j, false]);
+        }
+      }
     }
     this.solve();
   }

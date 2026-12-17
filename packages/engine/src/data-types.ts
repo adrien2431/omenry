@@ -36,6 +36,9 @@ export interface ClassPool {
   otherworldly: PoolEntry[]; // breach "otherworldly" mods (Altered Collarbone)
   corrupted: PoolEntry[]; // corruption implicits (Vaal)
   essences: { essence: string; mod: string; perfect: boolean }[];
+  /** 1.0 Reforging: the Bloodforged "of Blood" suffixes a Bloodvial's Bloodmark can become on this class (RePoE domain
+   *  "conquerors"), with the vial that gives each. A mod can come from two vials (Unleash: Rithva and Sevira). */
+  bloodforged?: { mod: string; vial: string }[];
   weightCoverage?: number;
 }
 
