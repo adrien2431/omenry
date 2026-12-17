@@ -162,6 +162,34 @@ export const GOALS: Goal[] = [
 
 const goalById = (id: string) => GOALS.find((g) => g.id === id)!;
 
+/** What the player's attack skills are: skill levels of another kind are worth nothing to them. */
+export type AttackKind = 'any' | 'projectile' | 'melee' | 'trap';
+export interface BuildProfile { attack?: AttackKind }
+
+const LEVEL_STATS = { projectile: 'projectile_skill_gem_level_+', melee: 'melee_skill_gem_level_+', trap: 'trap_skill_gem_level_+' } as const;
+/** Bow-only bonuses: nothing for a melee build. */
+const BOW_STATS = ['chance_to_fire_1_additional_projectile_%_with_rollover_with_bow_attacks', 'damage_+%_with_bow_skills', 'projectile_damage_+%', 'bow_damage_+%'];
+
+/**
+ * The goal for this player's build, on an item of `pool`. Attack goals value the skill levels of the build's attacks
+ * only: "+3 to Level of all Trap Skills" is worth nothing to a bow build. 'any' (no build set) values projectile and
+ * melee levels, and trap levels only on trap weapons: +3 trap amulets list at 1 chaos while +3 projectile ones sell for
+ * 40 chaos to 2 divines (trade, 2026-12-17), so a trap level is no general attack bonus.
+ */
+export function profileGoal(goal: Goal, profile: BuildProfile = {}, pool?: string): Goal {
+  if (goal.kind !== 'dps' && goal.id !== 'attack') return goal;
+  const kind = profile.attack ?? 'any';
+  const w = { ...goal.weights };
+  const trapWeapon = pool === 'Traps';
+  if (kind === 'any') { if (!trapWeapon) delete w[LEVEL_STATS.trap]; }
+  else {
+    for (const [k, stat] of Object.entries(LEVEL_STATS)) if (k !== kind && !(k === 'trap' && trapWeapon)) delete w[stat];
+    if (kind === 'melee') for (const k of BOW_STATS) delete w[k];
+  }
+  return { ...goal, weights: w };
+}
+
+
 /** Special variants nobody crafts on, left out of "best base" figures: runeforged / runemastered and demigod
  *  (not_for_sale) bases, and unreleased placeholders ("[DNT] Banded Flail": the 1.0 data has two dozen such axes and flails). */
 export function specialBase(b: BaseDef): boolean {

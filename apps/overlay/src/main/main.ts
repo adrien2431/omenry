@@ -11,9 +11,10 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rena
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OverlayController, OVERLAY_WINDOW_OPTS } from 'electron-overlay-window';
-import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, GOALS, type PriceTable, type TargetSpec } from '@omenry/engine';
+import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, type PriceTable, type TargetSpec } from '@omenry/engine';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
-import { TradeClient } from './trade.ts';
+import { RateLimitError, TradeClient } from './trade.ts';
+import { marketCurve } from './market.ts';
 import { startUpdater, type Updater } from './updater.ts';
 import { ScreenReader } from './screen.ts';
 import { ScreenWatcher, type Scanner } from './screen-watch.ts';
@@ -22,8 +23,13 @@ import { wellScanner } from './scanners/well.ts';
 import { getLang, pickLang, setLang, t } from '../shared/i18n.ts';
 import type { PriceCheckFilters } from '../shared/trade-types.ts';
 import { baseKey } from '../shared/basekey.ts';
-import { DEFAULT_CONFIG, type Analysis, type AltView, type Config, type AiContext, type UpdateStatus } from '../shared/types.ts';
-import { ask, cancelAll, cleanAiDir, GOAL_SYSTEM, goalPrompt, parseJsonAnswer, strategySystem, strategyPrompt, type LadderBrief } from './ai.ts';
+import { DEFAULT_CONFIG, type Analysis, type AltView, type Config, type AiContext, type ChatMsg, type MarketCurve, type MarketProbe, type PlanView, type UpdateStatus } from '../shared/types.ts';
+import { ask, cancelAll, cleanAiDir, coachSystem, COACH_SITES } from './ai.ts';
+import { laddersText, mcpConfigFile, mcpScript, priceText, startBridge, type Bridge, type LadderText } from './coach.ts';
+import type { TargetArgs } from './coach-tools.ts';
+import { matchStat, statIndexOf, tradeCategory } from './trade.ts';
+import { searchQuery, type SearchSpec } from './market.ts';
+import { randomUUID } from 'node:crypto';
 
 const STANDALONE = process.argv.includes('--no-overlay') || process.argv.includes('--standalone');
 const DIST = __dirname;
@@ -85,6 +91,9 @@ function loadConfig() {
   delete (config as Partial<Config> & { useInventory?: unknown }).useInventory;
   // 0.9.0 read the Remnant on a key press; it is watched now.
   delete (config as Partial<Config> & { remnantKey?: unknown }).remnantKey;
+  // 0.15 dropped goals: an endgame base follows the route worth the most on trade.
+  delete (config as Partial<Config> & { goalId?: unknown }).goalId;
+  delete (config as Partial<Config> & { customGoal?: unknown }).customGoal;
   applyLang();
 }
 /** Tray and toasts follow the panel language. */
@@ -188,8 +197,61 @@ async function priceCheck(filters: PriceCheckFilters, fresh = false) {
   return r;
 }
 
+// ---------------- market: what the outcomes of a craft sell for ----------------
+/** Trade searches the market check may start in an hour: the player's own trade tabs share the site's quota, and the
+ *  site bans an address well below its advertised limits. Past it, plans are valued on the budget until searches free up. */
+const MARKET_SEARCHES_PER_HOUR = 30;
+const marketSearches: number[] = [];
+/** No market searches before this time (the site said to slow down). */
+let marketPausedUntil = 0;
+const MARKET_FILE = () => join(USER, 'market-cache.json');
+
+/** One trade search for the market check or the coach, if the hour's count and a pause the site asked for allow it. */
+function takeSearch() {
+  const at = Date.now();
+  while (marketSearches.length && at - marketSearches[0] > 3600_000) marketSearches.shift();
+  if (at < marketPausedUntil) throw new RateLimitError(Math.ceil((marketPausedUntil - at) / 1000));
+  if (marketSearches.length >= MARKET_SEARCHES_PER_HOUR) throw new RateLimitError(Math.ceil((marketSearches[0] + 3600_000 - at) / 1000));
+  marketSearches.push(at);
+}
+
+/** The market curves of an item's best routes (one per goal weighed): from the cache, else priced on trade now,
+ *  progress shown on the panel. A route left without one (check off, paused, failed, nothing listed) is valued on the
+ *  budget, or left out of the comparison when another route has trade prices; the note says why. */
+async function marketFor(probes: MarketProbe[], onProgress: (done: number, of: number) => void): Promise<{ curves: MarketCurve[]; note?: string }> {
+  const curves: MarketCurve[] = [];
+  if (config.marketCheck === false) return { curves };
+  // Progress over all routes: each one searches its counts of modifiers from the most down (at most one per requirement).
+  const of = probes.reduce((a, p) => a + p.probes.length, 0);
+  let before = 0, note: string | undefined;
+  for (const probe of probes) {
+    try {
+      // Paused or the hour's searches used: cached curves only.
+      const curve = await marketCurve(trade(), probe, {
+        prices, league: config.league || undefined, cacheFile: MARKET_FILE(), log,
+        onProgress: (done) => onProgress(before + done, of),
+        beforeSearch: takeSearch,
+      });
+      if (curve) curves.push(curve); else note ??= t('No comparable item listed on trade: valued on your budget.');
+    } catch (e) {
+      if (e instanceof RateLimitError) {
+        marketPausedUntil = Math.max(marketPausedUntil, Date.now() + Math.max(60, e.retryInSec) * 1000);
+        log('market', 'paused', e.message);
+        note = t('Trade searches paused (rate limit): valued on your budget for now.');
+      } else {
+        log('market', 'failed', String((e as Error).stack ?? e));
+        note = t('Market check failed ({e}): valued on your budget.', { e: (e as Error).message });
+      }
+    }
+    before += probe.probes.length;
+  }
+  return { curves, note };
+}
+
 // ---------------- analysis ----------------
 function send(channel: string, payload: unknown) { win?.webContents.send(channel, payload); }
+/** The plan of the copied item while it is being made (market searches included): the coach waits for it. */
+let planning: Promise<void> | undefined;
 
 async function analyze(text: string, show = false) {
   // A currency stack (currency, essences, bones, omens...): its market value, like Exiled Exchange 2.
@@ -216,16 +278,37 @@ async function analyze(text: string, show = false) {
   send('analysis', { ...quick, planPending: planned });
   if (show) showPanel();
   if (planned && quick.ok) {
+    let done!: () => void;
+    const mine = planning = new Promise<void>((r) => { done = r; });
+    let full: Analysis | undefined;
+    try { full = await plan(); } finally { if (planning === mine) planning = undefined; done(); }
+    if (full && !full.plan?.auto) await alternatives(text, full, seq);
+  }
+  async function plan(): Promise<Analysis | undefined> {
     let full: Analysis;
-    try { full = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices }, withPlan: true }); } catch (err) {
+    // A best route is valued on what its outcomes sell for: those trade searches first (cached by route).
+    let market: { curves: MarketCurve[]; note?: string } = { curves: [] };
+    if (quick.marketProbes?.length) {
+      market = await marketFor(quick.marketProbes, (done, of) => {
+        if (seq === analyzeSeq) send('analysis', { ...quick, planPending: true, marketPending: { done, of } });
+      });
+      if (seq !== analyzeSeq) return undefined;
+      send('analysis', { ...quick, planPending: true });
+    }
+    try {
+      full = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices, markets: market.curves }, withPlan: true });
+      // A note only when the route followed has no trade prices.
+      const r = full.plan?.route;
+      if (market.note && r && !r.market) full = { ...full, plan: { ...full.plan!, errors: [...full.plan!.errors, market.note] } };
+    } catch (err) {
       // The quick analysis stays, without the "planning" spinner.
       if (seq === analyzeSeq) { send('analysis', quick); send('toast', t('Planning failed: {e}', { e: (err as Error).message })); }
-      return;
+      return undefined;
     }
-    if (seq !== analyzeSeq) return;
+    if (seq !== analyzeSeq) return undefined;
     lastAnalysis = full;
     send('analysis', full);
-    if (!full.plan?.auto) await alternatives(text, full, seq);
+    return full;
   }
 }
 let currencyCopy = 0;
@@ -583,9 +666,9 @@ function announce(s: UpdateStatus) {
 // ---------------- IPC ----------------
 function ipc() {
   ipcMain.handle('get-state', () => ({
-    config, analysis: lastAnalysis, mode: STANDALONE ? 'standalone' : 'overlay', goals: GOALS.map((g) => ({ id: g.id, label: g.label, unit: g.unit, description: g.description })),
+    config, analysis: lastAnalysis, mode: STANDALONE ? 'standalone' : 'overlay',
     prices: priceInfo(),
-    interactive, attached, icons: loadIcons(), update: updater?.status(), dataPatch,
+    interactive, attached, icons: loadIcons(), update: updater?.status(), dataPatch, chat: chat.msgs,
   }));
   ipcMain.handle('update-check', async () => { const s = await updater?.check(); if (s) announce(s); return s; });
   ipcMain.on('update-install', () => updater?.install());
@@ -619,8 +702,8 @@ function ipc() {
   ipcMain.on('panel-hold', (_e, v: boolean) => { setHold(v === true); });
   // Only known PoE sites: the panel can never make the app open an arbitrary URL.
   ipcMain.on('open-external', (_e, url: string) => { if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/omenry)/.test(url)) void shell.openExternal(url); });
-  ipcMain.handle('ai-goal', async (_e, wish: string) => aiGoal(wish));
-  ipcMain.handle('ai-explain', async (_e, question: string) => aiExplain(question));
+  ipcMain.handle('ai-chat', async (_e, message: string) => chatSend(message));
+  ipcMain.on('ai-chat-new', () => chatNew());
   ipcMain.on('ai-cancel', () => cancelAll());
   // Standalone test: every scanner reads a saved screenshot of the game, its marks drawn over it (1 image pixel = 1 DIP).
   ipcMain.handle('scan-image', async (_e, file: string) => {
@@ -643,56 +726,172 @@ function loadIcons() {
 const aiLangNote = (fr: string) => (getLang() === 'fr' ? `\n\n${fr}` : '');
 const aiOpts = () => ({ claudePath: config.claudePath || undefined, model: config.aiModel, workDir: join(USER, 'ai') });
 
-async function aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }> {
-  // A copied currency stack is not an item: nothing to build a goal on.
-  if (!currentText || !lastAnalysis?.item) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
-  // The answer takes seconds: it applies to this item, not to one copied meanwhile.
-  const forText = currentText, pool = lastAnalysis?.item?.pool;
-  const ladders = await rpc<LadderBrief[]>({ type: 'ladders', text: forText });
-  const it = lastAnalysis?.item;
-  const item = it && { class: it.itemClass, base: it.base, itemLevel: it.ilvl, rarity: it.rarity, mods: it.mods.map((m) => `${m.side}: ${m.label}${m.tier ? ` (T${m.tier})` : ''}`) };
-  send('ai-status', t('Thinking…'));
-  const text = await ask(goalPrompt(wish, item, ladders) + aiLangNote('Write "note" and the goal label in French. Keep "match" words in English, as in the ladder labels.'), GOAL_SYSTEM, aiOpts(), { onStatus: (s) => send('ai-status', s) });
-  if (currentText !== forText) throw new Error('Another item was copied meanwhile. Ask again.');
-  const j = parseJsonAnswer(text);
-  if (j.mode === 'improve') {
-    if (j.preset && GOALS.some((g) => g.id === j.preset)) { config.goalId = j.preset; config.target = undefined; }
-    else {
-      const known = new Set(ladders.flatMap((l) => l.stats));
-      const weights = Object.fromEntries(Object.entries(j.goal?.weights ?? {}).filter(([k, v]) => known.has(k) && typeof v === 'number')) as Record<string, number>;
-      if (!Object.keys(weights).length) throw new Error('The AI goal used no known stat. Try rephrasing.');
-      // Made from this item's mod ladders: it applies to items of the same kind only (customGoalFits).
-      config.customGoal = { id: 'custom', label: String(j.goal.label ?? 'My goal').slice(0, 40), kind: 'weights', unit: String(j.goal.unit ?? 'pts').slice(0, 8), weights, description: wish, pool };
-      config.goalId = 'custom';
-      config.target = undefined;
-    }
-    saveConfig(); send('config', config); reanalyze();
-    return { note: String(j.note ?? ''), kind: 'improve' };
-  }
-  if (j.mode === 'target') {
-    const spec: TargetSpec = { name: String(j.target?.name ?? wish).slice(0, 60), pool, mods: (j.target?.mods ?? []).map((m: any) => ({ match: String(m.match), maxTier: Number(m.maxTier) || undefined })), need: j.target?.need };
-    const r = await rpc<{ target?: unknown; errors: string[] }>({ type: 'resolveTarget', spec });
-    if (!r.target) throw new Error(r.errors.join(' '));
-    config.target = spec;
-    saveConfig(); send('config', config); reanalyze();
-    return { note: String(j.note ?? ''), kind: 'target', errors: r.errors };
-  }
-  throw new Error('Unexpected AI answer.');
+let recipes = '';
+/** The planner's answer for the coach: the move the panel shows, what the item is worth and spends, the alternatives. */
+function aiDecision(p: PlanView): AiContext['decision'] {
+  const r = p.route, top = p.ranked[0], n = p.status.length;
+  const stopNet = r ? r.rate * r.now : 0;
+  return {
+    next: r?.stop ? 'Stop: keep the item as it is (sell or use it)' : p.restart ? 'Start over on a fresh base' : top?.label ?? 'No move helps',
+    nextCost: r?.stop ? 0 : top?.cost,
+    ifItWorks: p.path.map((s) => s.action),
+    requirements: p.status,
+    stop: r?.stop ?? p.done,
+    worth: r && {
+      market: r.market, unit: r.market ? 'ex (trade price of comparable items)' : `${r.unit} (goal points, ${r.rate.toFixed(3)} ex each)`,
+      now: r.now, whenDone: r.final, spendUntilDone: r.spend, freshBaseNet: r.fresh.net,
+      buyFinished: r.values?.[n], buyFinishedIsGuess: r.estimated?.[n],
+    },
+    alternatives: p.ranked.slice(r?.stop ? 0 : 1, 7).map((x) => ({
+      move: x.label, cost: x.cost, worthWhenDone: x.final, spendUntilDone: x.spend, netVsStopping: x.net !== undefined ? x.net - stopNet : undefined,
+      expectedCost: r ? undefined : x.expected, pBetter: x.pGain, pWorse: x.pLoss,
+    })),
+    notes: p.errors,
+  };
 }
 
-let recipes = '';
-async function aiExplain(question: string): Promise<string> {
-  if (!lastAnalysis?.ok || !lastAnalysis.item) throw new Error('Copy an item first (Ctrl+Alt+C on it in game).');
-  if (!recipes) { try { recipes = readFileSync(join(DIST, 'recipes.md'), 'utf8'); } catch { recipes = '(none)'; } }
-  const a = lastAnalysis;
-  const ctx: AiContext = {
-    item: a.item, goal: a.goal, score: a.score,
-    advice: a.advice && { ...a.advice, options: a.advice.options.slice(0, 10) },
-    plan: a.plan, currencies: config.allowed,
+/** What the coach gets with an item: the item as the panel reads it, its grade, and the planner's decision (the one-click
+ *  advice only when there is no plan: it can disagree with the plan, and the plan is the answer). */
+function coachContext(a: Analysis): AiContext {
+  return {
+    item: a.item, grade: a.grade && { tier: a.grade.tier, verdict: a.grade.verdict, reasons: a.grade.reasons }, dps: a.dps,
+    ...(a.plan && isFinite(a.plan.expected)
+      ? { decision: aiDecision(a.plan) }
+      : { advice: a.advice && { ...a.advice, options: a.advice.options.slice(0, 8) }, plan: a.plan }),
+    currencies: config.allowed, budgetEx: config.budgetUnit === 'div' ? config.budget * (prices.divineInEx || 500) : config.budget,
   };
-  return ask(strategyPrompt(question, ctx) + aiLangNote('Answer in French. Keep item, modifier and currency names in English, as the game shows them.'), strategySystem(recipes), aiOpts(), {
-    onDelta: (t) => send('ai-delta', t), onStatus: (s) => send('ai-status', s),
-  });
+}
+
+// ---------------- AI coach: a chat session about the copied item ----------------
+/** The coach's conversation: one claude session, resumed at each message. The copied item is attached to the next
+ *  message whenever it changed. */
+const chat = { id: undefined as string | undefined, msgs: [] as ChatMsg[], itemText: '', busy: false };
+let bridge: Bridge | undefined;
+
+/** Pool of the attached item (targets are made for it). */
+function coachItem() {
+  const a = lastAnalysis;
+  if (!currentText || !a?.ok || !a.item) throw new Error('No item attached: the player has to copy one in game (Ctrl+Alt+C).');
+  return { text: currentText, a, item: a.item };
+}
+function coachTarget(args: Record<string, unknown>): TargetSpec {
+  const t0 = args as unknown as TargetArgs;
+  if (!Array.isArray(t0.mods) || !t0.mods.length) throw new Error('Give at least one modifier (words from a mod_tiers label).');
+  return {
+    name: String(t0.name ?? 'Coach target').slice(0, 60), pool: coachItem().item.pool, need: t0.need ? Number(t0.need) : undefined,
+    mods: t0.mods.map((m) => ({ match: String(m.match), maxTier: Number(m.maxTier) || undefined })),
+  };
+}
+async function resolved(spec: TargetSpec) {
+  const r = await rpc<{ target?: unknown; errors: string[] }>({ type: 'resolveTarget', spec });
+  if (!r.target) throw new Error(r.errors.join(' ') || 'The target matches no modifier of this item.');
+  return r.errors;
+}
+
+/** One coach tool call (mcp.ts forwards them here). */
+async function coachTool(name: string, args: Record<string, unknown>): Promise<string> {
+  switch (name) {
+    case 'price_item': {
+      coachItem();
+      const f = await priceFilters();
+      if (!f) throw new Error('No item attached.');
+      takeSearch();
+      return priceText(await priceCheck(f));
+    }
+    case 'trade_search': {
+      const a = args as { itemClass?: string; base?: string; stats?: { text: string; max?: number }[]; count?: number; rarity?: SearchSpec['rarity']; corrupted?: boolean; itemLevel?: number };
+      const itemClass = a.itemClass || lastAnalysis?.item?.itemClass || '';
+      const client = trade();
+      const index = statIndexOf(await client.loadData());
+      const stats: SearchSpec['stats'] = [], unmatched: string[] = [];
+      for (const st of a.stats ?? []) {
+        const m = matchStat(index, String(st.text), 'explicit', itemClass) ?? matchStat(index, String(st.text), 'implicit', itemClass);
+        if (!m?.ids.length) { unmatched.push(String(st.text)); continue; }
+        const min = Math.floor(Math.abs(m.value) * 100) / 100;
+        stats.push({ id: m.ids[0], min: min || undefined, max: typeof st.max === 'number' ? st.max : undefined });
+      }
+      if (!stats.length && unmatched.length) throw new Error(`No trade stat matches: ${unmatched.join('; ')}. Write the lines as the game does, e.g. "+100 to maximum Life".`);
+      const category = itemClass ? tradeCategory(itemClass)?.id : undefined;
+      takeSearch();
+      const r = await client.searchPrice(searchQuery({ category, base: a.base || undefined, stats, count: a.count, rarity: a.rarity, corrupted: a.corrupted, ilvl: a.itemLevel }),
+        { prices, league: config.league || undefined, status: 'securable' });
+      return `${unmatched.length ? `Not matched, left out: ${unmatched.join('; ')}\n` : ''}${priceText(r)}`;
+    }
+    case 'mod_tiers': {
+      const { text } = coachItem();
+      return laddersText(await rpc<LadderText[]>({ type: 'ladders', text }), typeof args.filter === 'string' ? args.filter : undefined);
+    }
+    case 'plan_craft': {
+      const { text } = coachItem();
+      const spec = coachTarget(args);
+      const errors = await resolved(spec);
+      const a = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices, target: spec }, withPlan: true });
+      const p = a.plan;
+      if (!p) throw new Error('No plan.');
+      if (p.done) return `This item already meets "${spec.name}".`;
+      if (!isFinite(p.expected)) return `Not reachable: ${p.errors.join(' ')}`;
+      return [
+        `Target "${spec.name}": ${p.status.map((x) => `${x.label} (${x.status})`).join(', ')}${errors.length ? `. Notes: ${errors.join(' ')}` : ''}`,
+        `Expected cost from this item: ${p.expected.toFixed(1)} ex${p.sim ? `; typical ${p.sim.p50.toFixed(1)} ex, unlucky ${isFinite(p.sim.p90) ? `${p.sim.p90.toFixed(1)} ex` : 'never finishes in 1 of 10'}; ${Math.round(p.sim.pWithinBudget * 100)}% within the budget of ${Math.round(p.sim.budget)} ex` : ''}.`,
+        `From a fresh base: ${(p.basePrice ?? 0) + p.fromScratch < 1e9 ? `${((p.basePrice ?? 0) + p.fromScratch).toFixed(1)} ex` : 'not reachable'}.`,
+        `Next move: ${p.restart ? 'start over on a fresh base' : p.ranked[0]?.label ?? 'none'}${p.ranked[0] ? ` (${p.ranked[0].cost.toFixed(1)} ex per use)` : ''}.`,
+        p.path.length > 1 ? `If it works: ${p.path.slice(1, 6).map((x) => x.action).join(' -> ')}.` : '',
+        p.truncated ? 'Large plan: the cost is an estimate.' : '',
+        ...p.errors,
+      ].filter(Boolean).join('\n');
+    }
+    case 'set_target': {
+      const spec = coachTarget(args);
+      const errors = await resolved(spec);
+      config.target = spec;
+      saveConfig(); send('config', config); reanalyze();
+      return `Target "${spec.name}" set in the overlay: the panel now plans toward it.${errors.length ? ` Notes: ${errors.join(' ')}` : ''}`;
+    }
+  }
+  throw new Error(`Unknown tool ${name}.`);
+}
+
+async function chatSend(message: string): Promise<ChatMsg[]> {
+  if (chat.busy) throw new Error('The coach is still answering.');
+  chat.busy = true;
+  try {
+    if (!recipes) { try { recipes = readFileSync(join(DIST, 'recipes.md'), 'utf8'); } catch { recipes = '(none)'; } }
+    // The coach answers with the plan the panel shows: wait for it when it is still being made.
+    if (planning) await Promise.race([planning, new Promise((r) => setTimeout(r, 30_000))]);
+    const a = lastAnalysis;
+    const item = currentText && a?.ok && a.item ? currentText : undefined;
+    const attach = !!item && item !== chat.itemText;
+    const q = message.trim() || 'What should I do next with this item, and why?';
+    const prompt = attach ? `${q}\n\nATTACHED ITEM (as copied in game):\n${item}\n\nENGINE:\n${JSON.stringify(coachContext(a!), null, 1)}` : q;
+    chat.msgs.push({ role: 'user', text: q, item: attach ? a!.item!.name || a!.item!.base : undefined });
+    send('ai-chat', chat.msgs);
+    bridge ??= await startBridge(coachTool);
+    const workDir = join(USER, 'ai');
+    const id = chat.id ?? randomUUID();
+    try {
+      const text = await ask(prompt + aiLangNote('Answer in French. Keep item, modifier and currency names in English, as the game shows them.'), coachSystem(recipes, dataPatch), aiOpts(),
+        { onDelta: (d) => send('ai-delta', d), onStatus: (st) => send('ai-status', st) },
+        {
+          session: { id, resume: !!chat.id }, tools: ['WebSearch', 'WebFetch'],
+          allowed: ['WebSearch', ...COACH_SITES.map((d) => `WebFetch(domain:${d})`), 'mcp__omenry'],
+          mcpConfig: mcpConfigFile(workDir, bridge, mcpScript(DIST)),
+        });
+      chat.id = id;
+      if (attach) chat.itemText = item!;
+      chat.msgs.push({ role: 'assistant', text });
+    } catch (e) {
+      // The item was not seen: it is attached again with the next message.
+      chat.msgs.push({ role: 'assistant', text: (e as Error).message, error: true });
+    }
+  } finally { chat.busy = false; }
+  send('ai-chat', chat.msgs);
+  return chat.msgs;
+}
+
+function chatNew() {
+  if (chat.busy) cancelAll();
+  chat.id = undefined; chat.msgs = []; chat.itemText = '';
+  send('ai-chat', chat.msgs);
 }
 
 // ---------------- start ----------------

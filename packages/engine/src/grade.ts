@@ -175,6 +175,22 @@ export function modLabel(m: ModDef): string {
 const open = (n: number, w: string) => `${n} open ${w}${n > 1 ? 'es' : ''}`;
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
 
+/**
+ * How far the item already is toward each goal of its class: its score against that goal's ideal item (0..1), the
+ * goal it leans to most first, the class default first among ties (a blank base leans to nothing).
+ */
+export function goalLeaning(game: Game, s: ItemState, goals?: Goal[]): { goal: Goal; ratio: number }[] {
+  const qc = !!qualityCurrency(game, s);
+  const idealQ = qc ? Math.max(maxQuality(game, s), s.quality ?? 0) : undefined;
+  const top = Math.max(MAX_ILVL, s.ilvl);
+  const atTop: ItemState = { ...s, quality: qc ? idealQ : s.quality, ilvl: top };
+  const def = defaultGoal(game, s).id;
+  return gradeGoals(game, s, goals).map((goal) => {
+    const best = ideal(game, s, goal, top, idealQ);
+    return { goal, ratio: best.score > 0 ? clamp(score(game, atTop, goal) / best.score) : 0 };
+  }).sort((a, b) => (Math.abs(b.ratio - a.ratio) > 1e-9 ? b.ratio - a.ratio : (b.goal.id === def ? 1 : 0) - (a.goal.id === def ? 1 : 0)));
+}
+
 /** Grades an item for the goals that fit its class; the goal it scores best at wins. */
 export function gradeItem(game: Game, s: ItemState, goals?: Goal[]): Grade {
   const dead = !!(s.corrupted || s.sanctified || s.unique); // sanctified items cannot be modified either

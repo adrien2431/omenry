@@ -25,6 +25,8 @@ files:
 npmRebuild: false
 asarUnpack:
   - "**/*.node"
+  # The AI coach's MCP server runs as plain Node, which cannot read inside app.asar.
+  - "dist/mcp.js"
 
 win:
   target:

@@ -1,5 +1,6 @@
-// AI strategist: runs the user's own `claude -p` (no API key, no paid API), like the YT Brief host.
-// Two jobs: (1) turn a sentence into a goal or a target the engine understands, (2) explain the engine's numbers.
+// AI coach: runs the user's own `claude -p` (no API key, no paid API), like the YT Brief host.
+// A chat session about the copied item, with the engine's numbers, trade searches through the overlay (coach.ts), and the
+// PoE2 wiki and databases.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -8,6 +9,21 @@ import { createInterface } from 'node:readline';
 
 export interface AiOptions { claudePath?: string; model?: string; workDir: string }
 export interface AiStream { onDelta?: (t: string) => void; onStatus?: (s: string) => void }
+/** A chat turn: the session to start or resume, and the tools it may use (none by default). */
+export interface AiTurn {
+  session?: { id: string; resume: boolean };
+  /** Built-in tools made available, and the tools allowed without asking (anything else is refused). */
+  tools?: string[]; allowed?: string[];
+  mcpConfig?: string;
+}
+
+/** What a tool call looks like on the panel while the coach works. */
+function toolStatus(name: string): string {
+  if (name === 'WebSearch') return 'searching the web';
+  if (name === 'WebFetch') return 'reading a page';
+  const m = name.match(/^mcp__omenry__(\w+)$/);
+  return m ? ({ price_item: 'pricing the item on trade', trade_search: 'searching trade', mod_tiers: 'reading the mod tiers', plan_craft: 'planning the craft', set_target: 'setting the target' } as Record<string, string>)[m[1]] ?? m[1] : name;
+}
 
 const running = new Set<ChildProcess>();
 let askSeq = 0;
@@ -42,10 +58,14 @@ function killTree(c?: ChildProcess) {
   else c.kill('SIGTERM');
 }
 
-/** One `claude -p` turn. Resolves with the full text. */
-export function ask(prompt: string, system: string, o: AiOptions, s: AiStream = {}): Promise<string> {
+/** One `claude -p` turn. Resolves with the full text (in a chat, every message of the turn, tool calls in between). */
+export function ask(prompt: string, system: string, o: AiOptions, s: AiStream = {}, turn: AiTurn = {}): Promise<string> {
   mkdirSync(o.workDir, { recursive: true });
-  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', '', '--strict-mcp-config', '--setting-sources', ''];
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', (turn.tools ?? []).join(','), '--strict-mcp-config', '--setting-sources', ''];
+  if (turn.mcpConfig) args.push('--mcp-config', turn.mcpConfig);
+  if (turn.allowed?.length) args.push('--allowedTools', turn.allowed.join(','), '--permission-mode', 'dontAsk');
+  if (turn.session) args.push(turn.session.resume ? '--resume' : '--session-id', turn.session.id);
+  else args.push('--no-session-persistence');
   if (o.model && /^(haiku|sonnet|opus)$/.test(o.model)) args.push('--model', o.model);
   // Through a file, never argv: with the recipes the system prompt is ~50 KB, past Windows' 32 KB command line (ENAMETOOLONG).
   const sysFile = join(o.workDir, `system-${process.pid}-${++askSeq}.md`);
@@ -60,7 +80,7 @@ export function ask(prompt: string, system: string, o: AiOptions, s: AiStream = 
     let child: ChildProcess;
     try { child = spawn(bin, args, { cwd: o.workDir, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { dropSysFile(); reject(new Error(`Cannot start claude (${bin}): ${(e as Error).message}`)); return; }
     running.add(child);
-    let text = '', stderr = '', result: string | undefined, failed: string | undefined;
+    let text = '', stderr = '', result: string | undefined, failed: string | undefined, blocks = 0;
     child.on('error', (e) => { dropSysFile(); reject(new Error(`Cannot start claude (${bin}): ${e.message}`)); });
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (d) => { stderr = (stderr + d).slice(-3000); });
@@ -72,11 +92,16 @@ export function ask(prompt: string, system: string, o: AiOptions, s: AiStream = 
         const e = ev.event;
         if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta' && e.delta.text) { text += e.delta.text; s.onDelta?.(e.delta.text); }
         else if (e?.type === 'content_block_start' && e.content_block?.type === 'thinking') s.onStatus?.('thinking');
-        else if (e?.type === 'content_block_start' && e.content_block?.type === 'text') s.onStatus?.('writing');
+        else if (e?.type === 'content_block_start' && e.content_block?.type === 'tool_use') s.onStatus?.(toolStatus(String(e.content_block.name)));
+        else if (e?.type === 'content_block_start' && e.content_block?.type === 'text') {
+          // A new text block after a tool call: a paragraph break between the messages of the turn.
+          if (blocks++ && text && !text.endsWith('\n\n')) { const sep = text.endsWith('\n') ? '\n' : '\n\n'; text += sep; s.onDelta?.(sep); }
+          s.onStatus?.('writing');
+        }
       } else if (ev.type === 'system' && ev.subtype === 'init') s.onStatus?.('started');
       else if (ev.type === 'result') {
         if (ev.is_error) failed = String(ev.result || (ev.errors || []).join('\n') || 'claude error');
-        else result = typeof ev.result === 'string' && ev.result.length >= text.length ? ev.result : text;
+        else result = turn.session ? text || String(ev.result ?? '') : typeof ev.result === 'string' && ev.result.length >= text.length ? ev.result : text;
       }
     });
     child.on('close', (code) => {
@@ -90,64 +115,39 @@ export function ask(prompt: string, system: string, o: AiOptions, s: AiStream = 
   });
 }
 
-// ---------- (1) sentence -> goal / target ----------
+// ---------- the coach ----------
 
-export interface LadderBrief { key: string; side: string; label: string; tiers: number; stats: string[]; desecrated: boolean }
+/** Hosts the coach may read pages of (WebFetch): game data, wiki, prices, crafting sims and build sites. The trade site
+ *  is searched through the overlay's own tool (rate limited), never fetched directly. */
+export const COACH_SITES = ['poe2db.tw', 'www.poe2wiki.net', 'poe2wiki.net', 'poe.ninja', 'www.craftofexile.com', 'craftofexile.com', 'mobalytics.gg', 'maxroll.gg', 'www.reddit.com'];
 
-export const GOAL_SYSTEM = `You turn a Path of Exile 2 player's crafting wish into JSON for a crafting engine.
-You receive the item (class, base, item level, current modifiers) and the list of modifier ladders this item can roll
-(label, side, number of tiers, stat ids). Answer with ONE JSON object and nothing else, no markdown fence.
+export function coachSystem(recipes: string, patch?: string): string {
+  return `You are the Path of Exile 2 crafting and trading coach inside Omenry, an in-game overlay. This is a chat: the
+player asks between two clicks, in their own words. Answer short, concrete and in plain words, in the player's
+language (item, modifier and currency names stay in English, as the game shows them).${patch ? ` Game data: patch ${patch}.` : ''}
 
-Two kinds of answers:
-1. The player wants the item to get better at something (leveling, "more DPS", "best I can with my currency", "focus fire spells"):
-   {"mode":"improve","goal":{"label":"<short>","unit":"pts","weights":{"<stat id>":<points per stat point>,...}},"note":"<one sentence>"}
-   Use only stat ids from the list. Weights express how much one point of that stat is worth for the player's wish:
-   e.g. for fire spells: "spell_damage_+%":1, "fire_damage_+%":1, "fire_spell_skill_gem_level_+":16, "base_cast_speed_+%":1.2.
-   Typical scale (one gem level, measured in the game files): spell skill +16, trap skill +7.2, other attack skill +5.3;
-   1% increased damage = 1, 1 flat life = 1, 1% resistance = 1.2.
-   Prefer a preset whenever one matches the wish: answer {"mode":"improve","preset":"<id>","note":"..."} instead.
-   Presets: "attack-dps" (weapon attack DPS), "attack" (attack damage on rings, amulets, quivers and gloves: added damage,
-   attack speed, crit), "spell", "minion", "life-res", "defences", "flask", "charm".
-   Build your own goal only when the wish narrows or mixes what the presets cover ("fire spells only", "cold attacks and
-   life"). Its label names the wish, not the item ("Fire spells", not "Fire spells (ring)").
-2. The player describes an exact finished item ("T1 life, 2 resistances and movement speed", "+5 minion sceptre"):
-   {"mode":"target","target":{"name":"<short>","mods":[{"match":"<words from one ladder label>","maxTier":<n>}],"need":<optional n>},"note":"<one sentence>"}
-   "match" must be words that appear in exactly the ladder label you mean (e.g. "maximum life", "fire resistance", "level of all minion skills").
-   maxTier: 1 = only the best tier; when the player does not say, use 2 for the main mods and 3-4 for secondary ones.
-   Respect the item's limits: at most 3 prefixes and 3 suffixes (2 and 2 on jewels).
-Never invent ladders or stat ids that are not in the list.`;
-
-export function goalPrompt(wish: string, item: unknown, ladders: LadderBrief[]): string {
-  const ls = ladders.map((l) => `- [${l.side}${l.desecrated ? ', desecrated only' : ''}] ${l.label} | tiers: ${l.tiers} | stats: ${l.stats.join(', ')}`).join('\n');
-  return `Player wish: ${wish}\n\nItem:\n${JSON.stringify(item, null, 1)}\n\nModifier ladders on this item class:\n${ls}`;
-}
-
-export function parseJsonAnswer(text: string): any {
-  const s = text.indexOf('{'), e = text.lastIndexOf('}');
-  if (s < 0 || e < s) throw new Error('The AI did not answer with JSON.');
-  return JSON.parse(text.slice(s, e + 1));
-}
-
-// ---------- (2) strategy / explanation ----------
-
-export function strategySystem(recipes: string): string {
-  return `You are a Path of Exile 2 crafting coach inside an in-game overlay. The player reads you between two clicks:
-be short, concrete and in plain words (no jargon without a short explanation). Use the player's language if they wrote in one.
+What you get:
+- ATTACHED ITEM blocks: the item the player copied in game (its text as the game copies it) and the ENGINE block, the
+  overlay's numbers for it. A new block replaces the previous item.
+- Tools: price_item (the attached item on trade), trade_search (any search on the official trade site), mod_tiers
+  (tiers from the game data), plan_craft (Omenry's planner: cost and next move toward a target), set_target (sets the
+  target in the overlay, only when asked), WebSearch and WebFetch (poe2db.tw, poe2wiki.net, poe.ninja, craftofexile,
+  build sites) for mechanics, mod pools, patch changes and builds.
 
 Hard rules:
-- Every probability, cost and expected value you mention must come from the ENGINE NUMBERS block. Never invent odds.
-  If a number is not given, say it qualitatively ("unlikely", "cheap") without a figure.
-- Costs are in Exalted Orbs (ex). Say when a price is an estimate (marked "est.").
-- The engine's ranking is the source of truth for "what to click next"; you explain why, warn about risks,
-  and you may mention a known recipe from the RECIPES block when it fits this item.
-- Mention the GGG rule when relevant: the tool never clicks for the player; one action per key press.
+- Every probability, cost and price you give comes from the ENGINE block or a tool result. Never invent odds or prices;
+  without a number, say it qualitatively. Costs are in exalted orbs (ex) unless said; say when a price is an estimate.
+- "ENGINE.decision" is the planner's answer, worked out over every currency, omen, essence, restart and stop:
+  "decision.next" is THE move to make now and the overlay shows the same; never recommend another next click (others
+  only as worse alternatives, with their numbers). "decision.worth" with "market": true values the item at the trade
+  price of comparable items: weigh every craft against resale. "decision.stop": tell the player to stop crafting and
+  sell or use the item. "freshBaseNet" below zero: crafting this base from white loses currency, buying a finished one
+  ("buyFinished") is cheaper.
+- Trade searches share the player's rate limit with their own trade tabs: search only what the answer needs, 5 per
+  answer at most, and never loop over many variants.
+- Check game facts you are not sure of (1.0 changed many mechanics) on poe2db or the wiki before stating them.
+- The tool never clicks for the player (GGG rule: one action per key press).
 
-Format: 1 line verdict, then up to 5 short bullets, then (optional) "If it goes wrong:" one line.
-
-RECIPES (community strategies, patch 0.5.x; 1.0 may change some):
+RECIPES (community strategies, patch 0.5.x; 1.0 changed some):
 ${recipes}`;
-}
-
-export function strategyPrompt(question: string, ctx: unknown): string {
-  return `${question || 'What should I do next with this item, and why?'}\n\nENGINE NUMBERS:\n${JSON.stringify(ctx, null, 1)}`;
 }

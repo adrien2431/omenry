@@ -1255,9 +1255,14 @@ export class TradeClient {
     // Without a name, a type or a category, the search would find every item of the rarity.
     const it = filters.item;
     if (!it.name?.enabled && !it.baseType.enabled && !it.category?.enabled) throw new TradeApiError('Tick the name, the base or the category to search for.');
+    return this.searchPrice(buildQuery(filters, opts.status ?? 'available'), opts);
+  }
+
+  /** Prices a ready-made search body (one search, then one or two fetches): the core of priceCheck, also used to price
+   *  the outcomes of a craft (market.ts). Results are cached like price checks. */
+  async searchPrice(body: Record<string, unknown>, opts: PriceCheckOptions): Promise<PriceCheckResult> {
     const data = await this.loadData();
     const league = await this.league(opts.league);
-    const body = buildQuery(filters, opts.status ?? 'available');
     const key = createHash('sha1').update(JSON.stringify([league, body])).digest('hex');
     const hit = this.results.get(key);
     const ttl = this.opts.resultTtlMs ?? RESULT_TTL;
