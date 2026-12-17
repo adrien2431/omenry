@@ -94,6 +94,8 @@ export interface Listing {
   online?: boolean;
   instantBuyout?: boolean;
   mods?: string[];
+  /** The explicit lines alone (fractured and desecrated ones included): what explicit stat filters search. */
+  explicit?: string[];
   /** Dropped from the estimate (price fixing, stale...). */
   ignored?: string;
 }

@@ -1,11 +1,9 @@
 // Messages shared by the main process, the engine worker and the panel.
-import type { Goal, TargetSpec, WellPanel } from '@omenry/engine';
+import type { TargetSpec, WellPanel } from '@omenry/engine';
 import type { LangSetting } from './i18n.ts';
 
 export interface Config {
-  /** Goal id from GOALS, or 'custom' (customGoal), or 'target' (target spec). */
-  goalId: string;
-  customGoal?: Goal;
+  /** The player's own target item; without one, an endgame base follows the route worth the most on trade. */
   target?: TargetSpec;
   /** Not saved: white base prices learned from price checks this session (exalts, by baseKey), sent with each analysis. */
   basePrices?: Record<string, number>;
@@ -44,13 +42,35 @@ export interface Config {
   remnantRunes: boolean;
   /** Watch the screen for the Well of Souls and rate the modifiers it offers (tier, roll, the one to take). */
   wellWatch: boolean;
+  /** The player's attack skills: skill levels of another kind count for nothing in the goals and the best route. */
+  attackKind?: 'any' | 'projectile' | 'melee' | 'trap';
+  /** Best route: price what the craft's outcomes sell for on trade (a few searches per item kind, cached 3 hours). */
+  marketCheck?: boolean;
+  /** Not saved: the market curves of the copied item's routes, sent with the full analysis. */
+  markets?: MarketCurve[];
+  /** Not saved: what a price check of the copied item says it sells for (exalts), sent with the full analysis. */
+  itemPrice?: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
-  goalId: 'auto', budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
+  budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
   overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
   priceOverrides: {}, allowDesecration: true, allowFracture: true, allowReforge: true, autoPrice: true, remnantWatch: true, remnantMinEx: 10, remnantPick: 'runes', remnantRunes: true, wellWatch: true,
+  attackKind: 'any', marketCheck: true,
 };
+
+/** What the trade site is asked to price a best route: the requirements as item lines (lowest accepted roll). */
+/** The trade searches pricing one best route (the route of one goal of the item's class). */
+export interface MarketProbe { key: string; goal: string; itemClass: string; base: string; probes: string[][] }
+/** Worth in exalts of an item holding k of the route's requirements (k = 0..n), from the cheapest comparable listings. */
+export interface MarketCurve {
+  key: string; league: string; at: number;
+  values: number[];
+  /** Listings found for each count, and the search link. */
+  totals: number[]; urls: string[];
+  /** Counts nobody lists: guessed from the count below. */
+  estimated: boolean[];
+}
 
 // ---------- marks: what a screen scanner writes over the game ----------
 /** good: the thing to do; bad: a warning; plain: information; muted: nothing known. */
@@ -131,8 +151,8 @@ export interface PlanView {
   fromScratch: number;
   done: boolean;
   status: { label: string; status: string }[];
-  ranked: { label: string; items: string[]; expected: number; cost: number; costEstimate: boolean; pDone: number; pGain: number; pLoss: number; outcomes: { label: string; p: number; kind: string }[] }[];
-  path: { action: string; expected: number }[];
+  ranked: { label: string; kind?: string; items: string[]; expected: number; cost: number; costEstimate: boolean; pDone: number; pGain: number; pLoss: number; outcomes: { label: string; p: number; kind: string }[]; final?: number; spend?: number; net?: number }[];
+  path: { action: string; items?: string[]; expected: number }[];
   states: number;
   truncated: boolean;
   approx: string[];
@@ -153,6 +173,19 @@ export interface PlanView {
   altPending?: boolean;
   errors: string[];
   ms: number;
+  /** Best route (no target of the player's own): what the item is worth now and when the plan stops, what it spends.
+   *  `unit` 'ex': worth is the trade price of comparable items (market); else goal points, valued at `rate` exalts each
+   *  (the budget sets it). */
+  route?: {
+    /** The goal of the route followed, and the routes compared: worth when done minus spend, in exalts. */
+    goal: string; choices?: { goal: string; net: number }[];
+    unit: string; market: boolean; rate: number; now: number; final: number; spend: number; full: number; stop: boolean;
+    /** From a white base: worth when done, spend, net of the base price; `stop`: no craft from it pays for itself. */
+    fresh: { final: number; spend: number; net: number; stop: boolean };
+    /** Market: listings and search links per count of requirements, the count now. */
+    totals?: number[]; urls?: string[]; estimated?: boolean[]; values?: number[]; met: number;
+    budget: number;
+  };
 }
 
 export interface AltView { kind: 'tier' | 'drop' | 'need'; label: string; spec: TargetSpec; expected: number; pWithinBudget: number; p50: number; p90: number; truncated: boolean }
@@ -168,8 +201,6 @@ export interface Analysis {
     other?: { kind: string; label: string }[];
   };
   /** Keep / sell grade, also for uncrafted items. */
-  /** Ids of the goals that fit this item (the goal chips): presets for its class, plus 'custom' where it fits. */
-  goals?: string[];
   grade?: { tier: 'S' | 'A' | 'B' | 'C'; verdict: string; goal: { id: string; label: string }; score: number; levelScore: number; potential: number; reasons: string[] };
   /** Raise quality to 20% with quality currency. */
   qualityTip?: { currency: string; uses: number; gain: number; to: number };
@@ -181,6 +212,11 @@ export interface Analysis {
   plan?: PlanView;
   /** No target of the player's own, but the item is planned toward its best-in-slot core (in the full analysis). */
   autoPlan?: boolean;
+  /** The trade searches that price the best routes' outcomes, one per goal weighed (main runs them before the full
+   *  analysis, which follows the route worth the most). */
+  marketProbes?: MarketProbe[];
+  /** Main is running those searches (done of at most `of`). */
+  marketPending?: { done: number; of: number };
   /** Advice limited to the ticked currencies. */
   tracking?: boolean;
   /** A copied stack of currency (no item): its market value. The panel asks for the live exchange offers. */
@@ -216,22 +252,37 @@ export interface SpendView { runs: number; mean: number; p10: number; p50: numbe
 export type WorkerRequest =
   | { id: number; type: 'init'; dataPath: string }
   | { id: number; type: 'prices'; table: unknown }
-  | { id: number; type: 'analyze'; text: string; config: Config; withPlan: boolean }
+  /** `whatIf`: a plan for the coach (another target), not the panel's: it changes nothing the panel follows. */
+  | { id: number; type: 'analyze'; text: string; config: Config; withPlan: boolean; whatIf?: boolean }
   | { id: number; type: 'spend'; text: string; config: Config }
   | { id: number; type: 'ladders'; text: string }
   | { id: number; type: 'alternative'; text: string; config: Config; index: number }
   | { id: number; type: 'resolveTarget'; spec: TargetSpec }
   | { id: number; type: 'catalog' }
-  | { id: number; type: 'well'; panel: WellPanel; text: string; config: Config };
+  /** `goalId`: the goal the panel follows for the copied item (the plan engine picks it; the Well rates on it too). */
+  | { id: number; type: 'well'; panel: WellPanel; text: string; config: Config; goalId?: string };
 
 export interface CatalogView { groups: { id: string; label: string; items: { name: string; ex: number; estimate: boolean }[] }[]; starter: string[] }
 
+/** A message of the coach chat; `item`: the name of the item attached to it. */
+export interface ChatMsg { role: 'user' | 'assistant'; text: string; item?: string; error?: boolean }
+
 export interface AiContext {
   item?: Analysis['item'];
-  goal?: Analysis['goal'];
-  score?: number;
+  grade?: { tier: string; verdict: string; reasons: string[] };
+  dps?: Analysis['dps'];
+  budgetEx?: number;
+  /** Exalts per divine: the coach writes big amounts in divines, as the panel does. */
+  divineInEx?: number;
   advice?: Analysis['advice'];
   plan?: PlanView;
+  /** The planner's answer, given instead of the advice and the plan when there is a plan: what the panel shows. */
+  decision?: {
+    next: string; nextCost?: number; ifItWorks: string[]; requirements: { label: string; status: string }[]; stop: boolean;
+    worth?: { market: boolean; unit: string; now: number; whenDone: number; spendUntilDone: number; aboveBudget?: boolean; freshBaseNet?: number; freshBaseNotWorthCrafting?: boolean; buyFinished?: number; buyFinishedIsGuess?: boolean };
+    alternatives: { move: string; cost: number; worthWhenDone?: number; spendUntilDone?: number; netVsStopping?: number; expectedCost?: number; pBetter: number; pWorse: number }[];
+    notes: string[];
+  };
   currencies?: string[] | null;
 }
 

@@ -1,12 +1,12 @@
 // The panel: the copied item at a glance (tier, price, DPS), then two columns: what to click next (craft) and what it
 // sells for (price check). Odds, the target planner, the AI coach and settings sit under the craft column.
-import type { Analysis, CatalogView, Config, CurrencyView, Mark, MarkLayer, OptionView, PlanView, SpendView, TradeItemView, UpdateStatus } from '../shared/types.ts';
+import type { Analysis, CatalogView, ChatMsg, Config, CurrencyView, Mark, MarkLayer, OptionView, PlanView, SpendView, TradeItemView, UpdateStatus } from '../shared/types.ts';
 import type { ExchangeResult, PriceCheckFilters, PriceCheckResult, StatFilter, RangeToggle } from '../shared/trade-types.ts';
 import { getLang, LANGS, pickLang, setLang, t, tr } from '../shared/i18n.ts';
 import { formatEx } from '../shared/format.ts';
 
 interface Api {
-  getState(): Promise<{ config: Config; analysis?: Analysis; mode: 'overlay' | 'standalone'; goals: GoalInfo[]; prices: PriceInfo; interactive: boolean; attached?: boolean; icons: Record<string, string>; update?: UpdateStatus; dataPatch?: string }>;
+  getState(): Promise<{ config: Config; analysis?: Analysis; mode: 'overlay' | 'standalone'; prices: PriceInfo; chat?: ChatMsg[]; interactive: boolean; attached?: boolean; icons: Record<string, string>; update?: UpdateStatus; dataPatch?: string }>;
   catalog(): Promise<CatalogView>;
   setConfig(p: Partial<Config>): Promise<Config>;
   analyzeText(t: string): Promise<void>;
@@ -17,8 +17,8 @@ interface Api {
   exchangeCheck(fresh?: boolean): Promise<ExchangeResult>;
   ladders(): Promise<LadderInfo[]>;
   findAlternatives(): Promise<void>;
-  aiGoal(wish: string): Promise<{ note: string; kind: string; errors?: string[] }>;
-  aiExplain(q: string): Promise<string>;
+  aiChat(message: string): Promise<ChatMsg[]>;
+  aiChatNew(): void;
   aiCancel(): void;
   focusGame(): void;
   panelRect(r: { x: number; y: number; width: number; height: number } | null): void;
@@ -36,11 +36,11 @@ interface Api {
   onPrices(cb: (p: PriceInfo) => void): void;
   onAiDelta(cb: (t: string) => void): void;
   onAiStatus(cb: (s: string) => void): void;
+  onAiChat(cb: (msgs: ChatMsg[]) => void): void;
   onUpdate(cb: (s: UpdateStatus) => void): void;
   onDismiss(cb: (why: 'escape' | 'click') => void): void;
   onMarks(cb: (layer: MarkLayer) => void): void;
 }
-interface GoalInfo { id: string; label: string; unit: string; description?: string }
 interface PriceInfo { league: string; updated: string; divineInEx: number; count: number }
 interface LadderInfo { key: string; side: string; label: string; tiers: number; tierList: TierInfo[]; desecrated: boolean; bloodforged?: string[]; example: string }
 /** One tier of a modifier on this item class: required item level and the low end of its roll. */
@@ -58,7 +58,6 @@ const S = {
   a: undefined as (Analysis & { planPending?: boolean }) | undefined,
   /** The item shown before a copied currency stack: its draft, price check and coach answer wait for it. */
   itemA: undefined as (Analysis & { planPending?: boolean }) | undefined,
-  goals: [] as GoalInfo[],
   prices: undefined as PriceInfo | undefined,
   interactive: false,
   attached: false,
@@ -73,7 +72,8 @@ const S = {
   draftBase: '',
   spend: undefined as SpendView | undefined,
   spending: false,
-  ai: { out: '', status: '', busy: false, note: '', wish: '', q: '' },
+  /** The coach chat: messages, the answer being written, what it is doing, the message being typed. */
+  ai: { msgs: [] as ChatMsg[], live: '', status: '', busy: false, draft: '' },
   /** Target picker: side shown (all, prefix, suffix) and order (A-Z or most likely first). */
   pick: { side: '' as '' | 'prefix' | 'suffix', sort: 'az' as 'az' | 'odds', all: false },
   /** Target tab: the optional prices section is open. */
@@ -130,6 +130,47 @@ function icons(items: string[], size = 24, missing?: Set<string>) {
   for (const n of items) counts.set(n, (counts.get(n) ?? 0) + 1);
   return h('span', { class: 'cur-row' }, [...counts].map(([n, k]) => h('span', { class: `cur-wrap ${missing?.has(n) ? 'cur-missing' : ''}` }, icon(n, size), k > 1 ? h('b', { class: 'cur-n' }, `${k}×`) : null)));
 }
+// ---------- line icons: drawn, one stroke weight (24 grid, 2 px), coloured by the text around them ----------
+type Shape = [string, Record<string, number | string>];
+const P = (d: string): Shape => ['path', { d }];
+const O = (cx: number, cy: number, r: number): Shape => ['circle', { cx, cy, r }];
+const GLYPHS: Record<string, Shape[]> = {
+  check: [P('M20 6 9 17l-5-5')],
+  x: [P('M18 6 6 18M6 6l12 12')],
+  dot: [O(12, 12, 3.5)],
+  ext: [P('M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6')],
+  chev: [P('m9 18 6-6-6-6')],
+  up: [P('m18 15-6-6-6 6')],
+  down: [P('m6 9 6 6 6-6')],
+  flag: [P('M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1zM4 22v-7')],
+  cart: [O(8, 21, 1), O(19, 21, 1), P('M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12')],
+  crosshair: [O(12, 12, 10), P('M22 12h-4M6 12H2M12 6V2M12 22v-4')],
+  target: [O(12, 12, 10), O(12, 12, 6), O(12, 12, 2)],
+  route: [O(6, 19, 3), P('M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15'), O(18, 5, 3)],
+  chat: [P('M7.9 20A9 9 0 1 0 4 16.1L2 22Z')],
+  sliders: [P('M20 7h-9M14 17H5'), O(17, 17, 3), O(7, 7, 3)],
+  info: [O(12, 12, 10), P('M12 16v-4M12 8h.01')],
+  alert: [P('m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01')],
+  refresh: [P('M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5')],
+  send: [P('M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904zM6 12h16')],
+  stop: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 1 }]],
+  plus: [P('M5 12h14M12 5v14')],
+};
+function glyph(name: string, size = 16, cls = ''): HTMLElement {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  const attrs: Record<string, string | number> = { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: `ic ${cls}`, 'aria-hidden': 'true' };
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, String(v));
+  for (const [tag, a] of GLYPHS[name] ?? []) {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(a)) el.setAttribute(k, String(v));
+    svg.append(el);
+  }
+  return svg as unknown as HTMLElement;
+}
+/** A square icon button: the label is its tooltip and its accessible name. */
+const iconBtn = (name: string, label: string, onclick: () => void, cls = '') => h('button', { class: `icon-btn ${cls}`, title: label, 'aria-label': label, onclick }, glyph(name, 14));
+
 const allowedSet = () => new Set(S.cfg.allowed ?? []);
 const missingOf = (items: string[]) => (Array.isArray(S.cfg.allowed) ? new Set(items.filter((n) => !allowedSet().has(n))) : new Set<string>());
 
@@ -140,7 +181,6 @@ function render() {
   $('panel').classList.toggle('has-item', priceable());
   renderHead();
   renderCards();
-  renderGoals();
   renderBody();
   renderTabs();
   renderTab();
@@ -188,6 +228,7 @@ function renderHead() {
   const n = S.cfg.allowed?.length;
   fill($('btn-cur'), icon('Exalted Orb', 16), h('span', {}, n == null ? t('Currency') : t('{n} currencies', { n })));
   $('btn-cur').title = t('My crafting currency');
+  if (!$('btn-close').firstElementChild) fill($('btn-close'), glyph('x', 14));
   $('btn-close').title = S.mode === 'overlay' ? t('Hide ({k} shows it again)', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Close');
 }
 const copyKey = () => S.cfg.copyKey || 'Ctrl+Alt+C';
@@ -219,8 +260,14 @@ function renderCards() {
       [`${t(TIER_TEXT[g.tier])} · ${tr(g.verdict)}`, [g.goal.label, ...g.reasons].map(tr).join(' · '),
         g.levelScore > g.score + 0.1 ? t('{p} for its level', { p: pctS(String(Math.round(g.levelScore * 100))) }) : ''].filter(Boolean).join('\n')));
   }
+  // What to do with it: the best route's decision when there is one (it weighs every craft against trade prices),
+  // else the grade's verdict. Never both: on a white base the grade says "craft it" when no craft pays.
+  const r = !S.cfg.target ? a.plan?.route : undefined;
   const vc = g && VERDICT_CARD[g.verdict];
-  if (g) {
+  if (r && a.plan) kids.push(decisionCard(r, a.plan, card));
+  else if (!S.cfg.target && a.autoPlan && a.planPending) {
+    kids.push(card('decision', t('Best route'), h('span', { class: 'spin lg' }), t(a.marketPending ? 'pricing on trade' : 'planning')));
+  } else if (g) {
     kids.push(vc
       ? card(`verdict v-${vc[2]}`, t('Verdict'), t(vc[0]), t(vc[1]), tr(g.verdict))
       : card('verdict', t('Verdict'), tr(g.verdict), '', tr(g.verdict)));
@@ -231,17 +278,32 @@ function renderCards() {
     kids.push(card('dps', 'DPS', num(a.dps.total), `${a.dps.ele >= 1 ? `${num(a.dps.phys)} + ${num(a.dps.ele)} · ` : ''}${a.dps.aps.toFixed(2)} APS`,
       [t('{p} phys + {e} ele · {a} APS', { p: num(a.dps.phys), e: num(a.dps.ele), a: a.dps.aps.toFixed(2) }),
         worth ? `${t('· worth {n}', { n: num(a.score!) })}: ${t('DPS plus skill levels and attack bonuses, in DPS equivalents. Gains below use this.')}` : ''].filter(Boolean).join('\n')));
-  } else if (a.score != null) {
-    kids.push(card('score', tr(a.goal?.label ?? ''), num(a.score), a.goal?.unit ?? '', tr(a.goal?.description ?? '')));
   }
-  const pl = S.cfg.target || a.plan?.auto ? a.plan : undefined;
+  const pl = S.cfg.target ? a.plan : undefined;
   if (pl && (pl.done || isFinite(pl.expected))) {
     const need = pl.need ?? pl.status.length;
     const on = pl.status.filter((x) => x.status === 'ok' || x.status === 'locked').length;
-    kids.push(card(`target ${pl.done ? 'done' : ''}`, t(pl.auto ? 'Best in slot' : 'Target'), pl.done ? '✓' : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
+    kids.push(card(`target ${pl.done ? 'done' : ''}`, t(pl.auto ? 'Best in slot' : 'Target'), pl.done ? glyph('check', 22) : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
       pl.done ? '' : t('Expected cost to finish from this item, playing the plan.'), () => openTab('target')));
   }
   fill(el, kids);
+}
+
+type CardFn = (cls: string, k: string, v: Kids, s: Kids, title?: string, onclick?: () => void) => HTMLElement;
+/** The best route's call in one word: craft (and the net it makes), sell (and for how much), start over or keep it. */
+function decisionCard(r: Route, p: PlanView, card: CardFn) {
+  const open = () => openTab('options');
+  if (r.stop) {
+    return card('decision d-stop', t('Best route'), t(r.market ? 'Sell' : 'Keep'), r.market ? `~${ex(r.now)}` : t('use it'),
+      t(r.market ? 'No craft adds more to what it sells for than it costs.' : 'No move is worth its price at your budget.'), open);
+  }
+  if (p.restart) return card('decision d-good', t('Best route'), t('Start over'), t('fresh base'), '', open);
+  const net = r.final - r.now - r.spend;
+  // Pays on average, but needs more than the budget: most runs end before it pays. Said in the card, as the coach does.
+  const over = r.spend > r.budget * 1.0001;
+  return card(`decision ${over ? 'd-stop' : !r.market || net >= 0 ? 'd-good' : 'd-bad'}`, t('Best route'), t('Craft'),
+    [over ? glyph('alert', 12) : null, r.market ? `${net >= 0 ? '+' : '−'}${ex(Math.abs(net))} ${t('net')}` : t('{w} when done', { w: worth(r, r.final) })],
+    over ? t('Above your budget ({b}): most runs end before it pays.', { b: ex(r.budget) }) : t('Expected worth when the route stops, and the currency it spends until then.'), open);
 }
 
 const VERDICT_WORD: Record<string, string> = { trash: 'Nothing listed', vendor: 'Vendor', sell: 'Sell', valuable: 'Valuable' };
@@ -260,50 +322,18 @@ function priceCard() {
     tr(r.verdict.text));
 }
 
-function renderGoals() {
-  const short: Record<string, string> = { 'attack-dps': 'Weapon', attack: 'Attack', spell: 'Spell', minion: 'Minion', 'life-res': 'Life & res', defences: 'Defences' };
-  if (S.a?.currency || S.a?.trade) { $('goals').replaceChildren(); return; }
-  const custom = S.cfg.customGoal;
-  const labelOf = (id: string) => (id === 'custom' ? custom?.label ?? '' : short[id] ? t(short[id]) : tr(S.goals.find((g) => g.id === id)?.label ?? id));
-  // The chip in effect: a chosen goal that does not fit this item (a weapon goal on a ring) gives way to Auto, as in
-  // the worker's goalChip.
-  const chosen = S.cfg.goalId === 'custom' && !custom ? 'auto' : S.cfg.goalId;
-  const fits = S.a?.ok && S.a.goals?.length ? S.a.goals : undefined;
-  const setAside = chosen !== 'auto' && fits && !fits.includes(chosen) ? chosen : undefined;
-  const cur = S.cfg.target ? 'target' : setAside ? 'auto' : chosen;
-  // Only the goals that fit this item (a belt has no "Weapon" or "Flask" chip), plus the one in effect.
-  const fit = fits ? new Set([...fits, cur]) : undefined;
-  const shown = S.goals.filter((g) => !fit || fit.has(g.id));
-  const chips: [string, string][] = [['auto', t('Auto')], ...shown.map((g) => [g.id, labelOf(g.id)] as [string, string])];
-  if (custom && (!fit || fit.has('custom'))) chips.push(['custom', custom.label]);
-  if (S.cfg.target) chips.push(['target', t('Target: {n}', { n: S.cfg.target.name ? tr(S.cfg.target.name) : t('my item') })]);
-  const title = (id: string) => {
-    if (id === 'target') return t('Planning toward your target item');
-    if (id === 'auto') return setAside && !S.cfg.target ? t('"{g}" does not fit this item: Auto is used here, your goal comes back on items it fits.', { g: labelOf(setAside) }) : '';
-    if (id === 'custom') return [custom?.description ? `“${custom.description}”` : '', custom?.pool && S.a?.item ? t('Your AI goal, for {c}.', { c: S.a.item.poolLabel }) : t('Your AI goal.')].filter(Boolean).join('\n');
-    return tr(S.goals.find((g) => g.id === id)?.description ?? '');
-  };
-  fill($('goals'), chips.map(([id, label]) => h('button', {
-    class: `chip ${cur === id ? 'on' : ''} ${id === 'custom' ? 'custom' : ''}`,
-    title: title(id),
-    onclick: () => {
-      if (id === 'target') { openTab('target'); return; }
-      void setConfig({ goalId: id, target: undefined });
-    },
-  }, label, id === 'custom' ? h('span', {
-    class: 'chip-x', role: 'button', title: t('Delete this goal'),
-    onclick: (e: Event) => { e.stopPropagation(); void setConfig({ customGoal: undefined, ...(S.cfg.goalId === 'custom' ? { goalId: 'auto' } : {}) }); },
-  }, '×') : null)));
-}
-
 function renderBody() {
   const a = S.a, body = $('body');
   if (!a) {
-    fill(body, h('div', { class: 'card' },
-      h('div', { class: 'big' }, t('Ready')),
-      h('div', { class: 'line' }, t('1. In game, hover the item you want to craft and press {k}.', { k: copyKey() })),
-      h('div', { class: 'line' }, t('2. Read the next move here, use it in game, then {k} again.', { k: copyKey() })),
-      h('div', { class: 'sub' }, S.mode === 'overlay' ? t('{k} shows or hides this panel; rest the mouse on it to click.', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Or paste an item here with Ctrl+V.'))),
+    const step = (icon: Kids, label: string) => h('div', { class: 'stp' }, icon, h('span', {}, label));
+    fill(body, h('div', { class: 'card ready' },
+      h('div', { class: 'steps' },
+        step(h('kbd', {}, copyKey()), t('on an item in game')), glyph('chev', 16, 'stp-sep'),
+        step(glyph('route', 22), t('read the next move')), glyph('chev', 16, 'stp-sep'),
+        step(glyph('refresh', 22), t('use it, copy again'))),
+      h('div', { class: 'sub' }, S.mode === 'overlay'
+        ? [h('kbd', {}, S.cfg.overlayKey || 'Shift+Space'), t(' shows or hides this panel')]
+        : [h('kbd', {}, 'Ctrl+V'), t(' pastes an item here')])),
       currencyBanner());
     return;
   }
@@ -313,14 +343,15 @@ function renderBody() {
   const kids: HTMLElement[] = [];
   const banner = currencyBanner();
   if (banner) kids.push(banner);
-  if (S.cfg.target || a.plan?.auto) kids.push(planCard(a.plan, a.planPending));
+  if (S.cfg.target) kids.push(planCard(a.plan, a.planPending));
+  // An endgame base follows its best route; the one-click advice never shows meanwhile (it can disagree with it).
+  else if (a.plan?.route || (a.autoPlan && a.planPending)) kids.push(routeCard(a));
   else {
     const c = adviceCard(a);
     if (c) kids.push(c);
-    // The best-in-slot plan takes a few seconds: the one-click advice shows meanwhile.
-    if (a.planPending && a.autoPlan) kids.push(h('div', { class: 'hint' }, h('span', { class: 'spin' }), t(' Planning the best-in-slot route…')));
   }
-  kids.push(modsCard(a));
+  const mods = modsCard(a);
+  if (mods) kids.push(mods);
   if (a.warnings.length) kids.push(h('div', { class: 'hint' }, a.warnings.slice(0, 3).map(tr).join(' · ')));
   fill(body, kids);
 }
@@ -328,14 +359,16 @@ function renderBody() {
 /** An item priced only (gem, waystone, tablet...): its properties and modifiers, as the game shows them. */
 function tradeItemCard(tv: TradeItemView) {
   return h('div', { class: 'card' },
-    h('div', { class: 'card-k' }, t('Price check only')),
-    h('div', { class: 'sub' }, t('No crafting advice for this item: its price is on the right.')),
+    h('div', { class: 'card-k', title: t('No crafting advice for this item: its price is on the right.') }, t('Price check only')),
     tv.props.length ? tv.props.map((l) => h('div', { class: 'line' }, l)) : null,
     tv.mods.length ? h('div', { class: 'mods' }, tv.mods.map((m) => h('div', { class: `mod ${SIDE[m.kind] ? '' : 'implicit'}` },
       h('span', { class: 'side', title: tr(m.kind) }, SIDE[m.kind] ?? 'I'), h('span', { class: 'txt' }, m.label),
       h('span', { class: 'tags' }, SIDE[m.kind] ? null : h('span', { class: 'flag' }, tr(m.kind)))))) : null);
 }
 const SIDE: Record<string, string> = { prefix: 'P', suffix: 'S', explicit: '·', unique: '·' };
+
+/** A figure of a move: an icon and a number, the meaning in the tooltip. */
+const stat = (cls: string, icon: string | null, text: Kids, title: string) => h('span', { class: `stat ${cls}`, title }, icon ? glyph(icon, 12) : null, text);
 
 function adviceCard(a: Analysis) {
   const adv = a.advice, unit = a.goal?.unit ?? 'pts';
@@ -344,18 +377,18 @@ function adviceCard(a: Analysis) {
   return h('div', { class: 'card next' },
     h('div', { class: 'card-k' }, t('Next move')),
     d ? h('div', { class: 'move', title: `${t('Costs {c} · best case: {b}', { c: ex(d.cost, d.costEstimate), b: tr(d.best) })}${d.pWorse > 0 ? t(' · worst case: {w}', { w: tr(d.worst) }) : ''}` },
-      icons(d.items, 38),
+      icons(d.items, 40),
       h('div', { class: 'move-main' },
         h('div', { class: 'big' }, tr(d.label)),
-        h('div', { class: 'pills' },
-          h('span', { class: `pill ${d.gain > 0 ? 'good' : 'bad'}`, title: t(' on average · ').replace(/[\s·]+$/, '') }, `${sign(d.gain)} ${unit}`),
-          h('span', { class: 'pill good', title: t('{p} better', { p: pct(d.pBetter) }) }, '▲ ', pct(d.pBetter)),
-          h('span', { class: `pill ${d.pWorse > 0 ? 'bad' : 'dim'}`, title: t('{p} worse', { p: pct(d.pWorse) }) }, '▼ ', pct(d.pWorse)),
-          h('span', { class: 'pill dim' }, ex(d.cost, d.costEstimate)))))
+        h('div', { class: 'stats' },
+          stat(d.gain > 0 ? 'good' : 'bad', null, `${sign(d.gain)} ${unit}`, t(' on average · ').replace(/[\s·]+$/, '')),
+          stat('good', 'up', pct(d.pBetter), t('{p} better', { p: pct(d.pBetter) })),
+          stat(d.pWorse > 0 ? 'bad' : 'dim', 'down', pct(d.pWorse), t('{p} worse', { p: pct(d.pWorse) })),
+          stat('dim', null, ex(d.cost, d.costEstimate), t('Costs {c} per use', { c: ex(d.cost, d.costEstimate) })))))
       : h('div', { class: 'big' }, tr(adv.verdict)),
     w ? h('div', { class: 'wait move sm', title: t('Then {l}: {g} {u} on average ({p} better) for {c}.', { l: tr(w.label), g: sign(w.gain), u: unit, p: pct(w.pBetter), c: ex(w.cost, w.costEstimate) }) },
       h('span', { class: 'wait-k' }, t('Worth waiting for')), icons(w.missing, 22), h('span', { class: 'wait-l' }, w.missing.join(' + ')),
-      h('span', { class: 'pill good' }, `${sign(w.gain)} ${unit}`)) : null,
+      stat('good', null, `${sign(w.gain)} ${unit}`, '')) : null,
     qualityLine(a));
 }
 
@@ -365,38 +398,66 @@ function qualityLine(a: Analysis) {
   if (!q) return null;
   return h('div', { class: 'wait move sm', title: `${t('Quality to {q}%: ', { q: q.to })}${sign(q.gain)} ${a.goal?.unit ?? ''}${t(', guaranteed and cheap.')}` },
     h('span', { class: 'wait-k' }, t('Quality to {q}%: ', { q: q.to }).replace(/[\s:]+$/, '')), icons([q.currency], 22), h('span', { class: 'wait-l' }, `${q.uses} × ${q.currency}`),
-    h('span', { class: 'pill good' }, `${sign(q.gain)} ${a.goal?.unit ?? ''}`));
+    stat('good', null, `${sign(q.gain)} ${a.goal?.unit ?? ''}`, ''));
+}
+
+/** The requirements of a target or route: a tick when on the item, a cross when it cannot roll, the tier range aside. */
+function reqList(status: PlanView['status'], need?: number) {
+  const n = status.length;
+  return h('div', { class: 'reqs' },
+    status.map((s) => {
+      const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
+      const m = /^(.*?)\s*\((T\d+(?:-T\d+)?)\)$/.exec(s.label);
+      return h('div', { class: `req ${ok ? 'ok' : blocked ? 'blocked' : ''}`, title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' },
+        glyph(ok ? 'check' : blocked ? 'x' : 'dot', 14), h('span', { class: 'req-l' }, hashy(m ? m[1] : s.label)), m ? h('span', { class: 'req-t' }, m[2]) : null);
+    }),
+    need !== undefined && need < n ? h('div', { class: 'req-need' }, t('Any {k} of these {n}.', { k: need, n })) : null);
+}
+
+/** The move to make now, its odds and cost, then the likeliest next clicks as icons. */
+function nextMove(p: PlanView, finish = false) {
+  const best = p.ranked[0];
+  if (!best) return h('div', { class: 'line' }, t('No action helps from here.'));
+  return h('div', { class: 'nm' },
+    h('div', { class: 'card-k' }, t('Next move')),
+    h('div', { class: 'move' },
+      p.restart ? h('span', { class: 'move-ic' }, glyph('refresh', 26)) : best.items.length ? icons(best.items, 40) : null,
+      h('div', { class: 'move-main' },
+        h('div', { class: 'big' }, p.restart ? t('Start over on a fresh {b}', { b: S.a?.item?.base ?? t('base') }) : tr(best.label)),
+        p.restart ? null : h('div', { class: 'stats' },
+          finish ? stat('good', 'check', oneIn(best.pDone), t('Finishes the target with this one use')) : null,
+          stat(best.pGain > 0 ? 'good' : 'dim', 'up', pct(best.pGain), t('Gets closer to the target')),
+          stat(best.pLoss > 0 ? 'bad' : 'dim', 'down', pct(best.pLoss), t('Loses progress')),
+          stat('dim', null, ex(best.cost, best.costEstimate), t('Costs {c} per use', { c: ex(best.cost, best.costEstimate) }))))),
+    chain(p.path));
+}
+
+/** "If it works, then": the next clicks of the likeliest path, as their currency icons. */
+function chain(path: PlanView['path']) {
+  const rest = path.slice(1, 7);
+  if (!rest.length) return null;
+  const step = (s: PlanView['path'][number]) => /^Stop/.test(s.action) ? h('span', { class: 'chain-end', title: tr(s.action) }, glyph('flag', 15))
+    : /^Start over/.test(s.action) ? h('span', { class: 'chain-end', title: tr(s.action) }, glyph('refresh', 15))
+    : s.items?.length ? h('span', { class: 'chain-step', title: tr(s.action) }, icons(s.items, 24))
+    : h('span', { class: 'chain-txt', title: tr(s.action) }, tr(s.action));
+  return h('div', { class: 'chain', title: t('If it works, then: {s}', { s: path.slice(1).map((s) => tr(s.action)).join(' → ') }) },
+    h('span', { class: 'chain-k' }, t('then')),
+    rest.map((s, i) => [i ? glyph('chev', 12, 'chain-sep') : null, step(s)]),
+    path.length > 7 ? h('span', { class: 'chain-txt' }, '…') : null);
 }
 
 function planCard(p: PlanView | undefined, pending?: boolean, embedded = false) {
   const wrap = (...k: Kids[]) => h('div', { class: embedded ? 'tplan' : 'card next' }, ...k);
-  if (!p) return wrap(embedded ? null : h('div', { class: 'card-k' }, t('Target plan')), h('div', { class: 'line' }, pending ? h('span', {}, h('span', { class: 'spin' }), t(' Planning the cheapest route…')) : t('No plan yet.')));
-  const updating = pending ? h('div', { class: 'sub' }, h('span', { class: 'spin' }), t(' Updating…')) : null;
-  if (p.errors.length && !isFinite(p.expected)) return wrap(h('div', { class: 'notice' }, p.errors.map(tr).join(' ')), altBlock(p), updating);
-  if (p.done) return wrap(h('div', { class: 'big good' }, t('Done: this item meets "{n}".', { n: tr(p.name) })));
-  const best = p.ranked[0];
-  const n = p.status.length, need = p.need ?? n;
+  const head = (title: string) => embedded ? null : h('div', { class: 'card-head' }, h('span', { class: 'card-k' }, title), h('span', { class: 'grow' }), pending ? h('span', { class: 'spin', title: t('Updating…') }) : null);
+  if (!p) return wrap(head(t('Target plan')), h('div', { class: 'pending' }, pending ? [h('span', { class: 'spin' }), t('Planning the cheapest route…')] : t('No plan yet.')));
+  if (p.errors.length && !isFinite(p.expected)) return wrap(head(t('Target plan')), h('div', { class: 'notice' }, p.errors.map(tr).join(' ')), altBlock(p));
+  if (p.done) return wrap(h('div', { class: 'verdict-box good' }, glyph('check', 22), h('div', { class: 'big' }, t('Done: this item meets "{n}".', { n: tr(p.name) }))));
   return wrap(
-    embedded ? null : h('div', { class: 'card-k' }, p.auto ? t('Best in slot') : t('Target: {n}', { n: tr(p.name) })),
-    embedded ? null : h('div', { class: 'mods', style: 'margin:2px 0 6px' }, p.status.map((s) => {
-      const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
-      return h('div', { class: 'mod', title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' }, h('span', { class: ok ? 'good' : blocked ? 'bad' : 'faint' }, ok ? '✓' : blocked ? '✕' : '·'),
-        h('span', { class: 'txt', style: ok ? '' : 'color:var(--muted)' }, s.label), h('span'));
-    }), need < n ? h('div', { class: 'sub' }, t('Any {k} of these {n}.', { k: need, n })) : null),
+    head(p.auto ? t('Best in slot') : t('Target: {n}', { n: tr(p.name) })),
+    embedded ? null : reqList(p.status, p.need),
     costBlock(p),
-    best ? [
-      h('div', { class: 'card-k', style: 'margin-top:10px' }, t('Next move')),
-      h('div', { class: 'move' }, best.items.length ? icons(best.items, 36) : null,
-        h('div', { class: 'move-main' },
-          h('div', { class: 'big' }, p.restart ? t('Start over on a fresh {b}', { b: S.a?.item?.base ?? t('base') }) : tr(best.label)),
-          p.restart ? null : h('div', { class: 'pills' },
-            h('span', { class: 'pill good', title: t('Finishes the target with this one use') }, '✓ ', oneIn(best.pDone)),
-            h('span', { class: 'pill good', title: t('Gets closer to the target') }, '▲ ', pct(best.pGain)),
-            h('span', { class: `pill ${best.pLoss > 0 ? 'bad' : 'dim'}`, title: t('Loses progress') }, '▼ ', pct(best.pLoss)),
-            h('span', { class: 'pill dim', title: t('Costs {c} per use', { c: ex(best.cost, best.costEstimate) }) }, ex(best.cost, best.costEstimate))))),
-      p.path.length > 1 ? h('div', { class: 'sub' }, t('If it works, then: {s}', { s: `${p.path.slice(1, 4).map((s) => tr(s.action)).join(' → ')}${p.path.length > 4 ? ' …' : ''}` })) : null,
-    ] : h('div', { class: 'line' }, t('No action helps from here.')),
-    keepLine(p), buyLine(p), p.auto ? autoLine(p) : altBlock(p), updating);
+    nextMove(p, true),
+    keepLine(p), buyLine(p), p.auto ? autoLine(p) : altBlock(p));
 }
 
 /** The best-in-slot core is picked from the goal: keep it as the player's own target to change tiers or mods. */
@@ -404,6 +465,89 @@ function autoLine(p: PlanView) {
   const spec = p.autoSpec;
   return h('div', { class: 'sub' }, t('Toward the best mods for {g}, T1-T2. ', { g: tr(S.a?.goal?.label ?? '') }),
     spec ? h('button', { class: 'linkish', onclick: () => useTarget(spec) }, t('Make it my target')) : null);
+}
+
+type Route = NonNullable<PlanView['route']>;
+/** A worth: exalts on the market, else goal points. */
+const worth = (r: Route, v: number) => (r.market ? ex(v) : `${num(v)} ${tr(r.unit)}`);
+
+/**
+ * What items holding 0..n of the route's modifiers sell for on trade: one bar each (log scale), this item's count
+ * framed, the counts nobody lists hatched (a guess). A bar opens its trade search.
+ */
+function valueLadder(r: Route, n: number) {
+  if (!r.market || !r.values?.length) return null;
+  // The item's own price is the floor of what keeps its modifiers: the planner values it so.
+  const v = r.values.map((x, k) => (k >= r.met ? Math.max(x, r.now) : x));
+  const pos = v.filter((x) => x > 0), top = Math.max(...pos, 1), lo = Math.min(...pos, top);
+  const height = (x: number) => 10 + 90 * (top > lo * 1.0001 ? Math.log(Math.max(x, lo) / lo) / Math.log(top / lo) : 1);
+  return h('div', { class: 'ladder', style: `grid-template-columns:repeat(${v.length},minmax(0,1fr))` },
+    v.map((x, k) => {
+      const url = r.urls?.[k] || undefined, guess = !!r.estimated?.[k], listed = r.totals?.[k];
+      const tip = [`${k}/${n} · ${ex(x)}`, guess ? t('Guess: none listed') : listed != null ? t('{n} listed', { n: listed.toLocaleString(loc()) }) : '', url ? t('Open on trade site') : ''].filter(Boolean).join('\n');
+      return h(url ? 'button' : 'div', { class: `rung ${k === r.met ? 'here' : k > r.met ? 'ahead' : 'behind'} ${guess ? 'guess' : ''}`, title: tip, onclick: url ? () => api.openExternal(url) : undefined },
+        h('span', { class: 'rung-v' }, `${guess ? '~' : ''}${ex(x)}`),
+        h('span', { class: 'rung-well' }, h('span', { class: 'rung-bar', style: `height:${height(x).toFixed(0)}%` })),
+        h('span', { class: 'rung-k' }, k === r.met ? t('now') : `${k}/${n}`));
+    }));
+}
+
+/**
+ * Best route of an endgame base (no target of the player's own). Every move is weighed against what it adds to the
+ * item's worth: the price of comparable items on trade, else goal points valued so that a craft from white spends the
+ * budget. The plan stops when nothing is worth its price ("sell or use it"), and says when a white base is not worth
+ * crafting at all (buy a finished one).
+ */
+function routeCard(a: Analysis & { planPending?: boolean }) {
+  const p = a.plan, r = p?.route;
+  const choices = r?.choices && r.choices.length > 1
+    ? [t('{g}: the most valuable route on trade ({n} compared). ', { g: tr(r.goal), n: r.choices.length }), ...r.choices.map((c) => `${tr(c.goal)}: ${c.net >= 0 ? '+' : '−'}${ex(Math.abs(c.net))}`)].join('\n') : '';
+  const n = p?.status.length ?? 0;
+  const buy = r?.market ? r.urls?.[n] || undefined : undefined;
+  const head = h('div', { class: 'card-head' },
+    h('span', { class: 'card-k' }, t('Best route')),
+    r ? h('span', { class: 'goal-chip', title: choices || tr(r.goal) }, tr(r.goal)) : null,
+    h('span', { class: 'grow' }),
+    a.planPending && r ? h('span', { class: 'spin', title: t('Updating…') }) : null,
+    buy ? iconBtn('cart', t('Buy one finished on trade'), () => api.openExternal(buy)) : null,
+    p?.autoSpec ? iconBtn('crosshair', t('Make it my target'), () => useTarget(p.autoSpec!)) : null);
+  if (!p || !r) {
+    const m = a.marketPending;
+    return h('div', { class: 'card next' }, head, h('div', { class: 'pending' }, h('span', { class: 'spin' }),
+      m ? [t('Pricing on trade'), h('span', { class: 'segs' }, Array.from({ length: m.of }, (_, i) => h('i', { class: i < m.done ? 'on' : i === m.done ? 'cur' : '' })))]
+        : t('Planning the best route…')));
+  }
+  const net = r.final - r.now - r.spend;
+  const over = r.spend > r.budget * 1.0001;
+  const tile = (v: string, label: string, title: string, cls = '') => h('div', { class: `tstat ${cls}`, title }, h('b', {}, v), h('span', {}, label));
+  const op = (s: string) => h('span', { class: 'op' }, s);
+  const white = a.item?.rarity === 'normal';
+  const fresh = white && r.market && (r.fresh.stop || r.fresh.net < 0)
+    ? h('div', { class: 'warnline', title: r.fresh.stop ? t('No craft from white pays for itself on this base.') : t('Crafting this base from white loses ~{l} on average.', { l: ex(-r.fresh.net) }) },
+      glyph('alert', 14), h('span', {}, t('Not worth crafting: buy one finished')), buy ? iconBtn('cart', t('Buy one finished on trade'), () => api.openExternal(buy), 'sm') : null)
+    : null;
+  return h('div', { class: 'card next' },
+    head,
+    reqList(p.status),
+    valueLadder(r, n),
+    r.stop
+      ? h('div', { class: 'verdict-box stop', title: t(r.market ? 'No craft adds more to what it sells for than it costs.' : 'No move is worth its price at your budget.') },
+        glyph('flag', 22),
+        h('div', {}, h('div', { class: 'big' }, r.market ? t('Stop · sell ~{v}', { v: ex(r.now) }) : t('Stop · use it')),
+          h('div', { class: 'sub' }, t(r.market ? 'No craft pays for itself.' : 'No move is worth its price.'))))
+      : [
+        h('div', { class: 'eq' },
+          tile(worth(r, r.now), t('now'), r.market ? t('What it sells for now: comparable items on trade, or its own price check.') : t('Goal points of this item.')),
+          op('→'),
+          tile(worth(r, r.final), t('when done'), t('Expected worth when the route stops (good and bad rolls averaged).')),
+          op('−'),
+          tile(ex(r.spend), t('spend'), over ? t('Above your budget ({b}): most runs end before it pays.', { b: ex(r.budget) }) : t('Expected currency spent until the route stops.'), over ? 'warn' : ''),
+          r.market ? [op('='), tile(`${net >= 0 ? '+' : '−'}${ex(Math.abs(net))}`, t('net'), t('Worth gained minus currency spent.'), net >= 0 ? 'good' : 'bad')] : null),
+        nextMove(p),
+      ],
+    fresh,
+    p.errors.length ? h('div', { class: 'warnline' }, glyph('alert', 14), h('span', {}, p.errors.map(tr).join(' '))) : null,
+    !r.market ? h('div', { class: 'sub' }, t('Valued on your budget ({b} per craft from white): no trade prices for this item.', { b: ex(r.budget) })) : null);
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -484,19 +628,20 @@ function modsCard(a: Analysis) {
   const openText = (n: number, side: string) => t(side === 'P' ? (n > 1 ? '{n} open prefixes' : '{n} open prefix') : (n > 1 ? '{n} open suffixes' : '{n} open suffix'), { n });
   const open = (n: number, side: string) => (n > 0 && it.rarity !== 'normal' ? [h('div', { class: 'mod' }, h('span', { class: 'side' }, side), h('span', { class: 'empty-slot' }, openText(n, side)), h('span'))] : []);
   const other = it.other ?? [];
+  if (!other.length && !it.mods.length && it.rarity === 'normal') return null;
   const sep = () => h('div', { class: 'sep' });
   return h('div', { class: 'mods' },
     other.length ? [...other.map((o) => h('div', { class: 'mod implicit' }, h('span', { class: 'side', title: tr(o.kind) }, o.kind === 'rune' ? 'R' : o.kind === 'enchant' ? 'E' : 'I'), h('span', { class: 'txt' }, o.label), h('span', { class: 'tags' }, h('span', { class: 'flag' }, tr(o.kind))))), pre.length || suf.length ? sep() : null] : null,
     pre.map(row), open(it.open.prefix, 'P'), pre.length || suf.length ? sep() : null, suf.map(row), open(it.open.suffix, 'S'));
 }
 
-const TABS: [Tab, string][] = [['options', 'Moves'], ['target', 'Target'], ['ai', 'AI coach'], ['settings', 'Settings']];
+const TABS: [Tab, string, string][] = [['options', 'Moves', 'route'], ['target', 'Target', 'target'], ['ai', 'AI coach', 'chat'], ['settings', 'Settings', 'sliders']];
 function renderTabs() {
   $('craft').className = `col col-craft view-${S.tab}`;
-  fill($('tabs'), TABS.map(([id, label]) => h('button', {
-    class: `${S.tab === id ? 'on' : ''} ${id === 'settings' ? 'gear' : ''}`, title: id === 'settings' ? t(label) : null,
+  fill($('tabs'), TABS.map(([id, label, icon]) => h('button', {
+    class: `${S.tab === id ? 'on' : ''} ${id === 'settings' ? 'gear' : ''}`, title: id === 'settings' ? t(label) : null, 'aria-label': t(label),
     onclick: () => openTab(id),
-  }, id === 'settings' ? '⚙' : t(label))));
+  }, glyph(icon, 15), id === 'settings' ? null : h('span', {}, t(label)))));
 }
 /** Every way into the Target tab loads this item's modifiers: the picker and the draft need them. */
 function openTab(id: Tab) {
@@ -515,18 +660,47 @@ function renderTab() {
   }
 }
 
+/** How big the plan was and what it assumed: one faint line, the details in its tooltip. */
+function planFoot(p: PlanView) {
+  return h('div', { class: 'tfoot', title: p.approx.map(tr).join('\n') }, glyph('info', 13),
+    `${t('{n} states', { n: p.states.toLocaleString(loc()) })} · ${(p.ms / 1000).toFixed(1)} s${p.truncated ? t(' · search truncated') : ''}`);
+}
+
 function optionsTab() {
   if (S.a?.currency || S.a?.trade) return null;
-  if ((S.cfg.target || S.a?.plan?.auto) && S.a?.plan?.ranked.length) {
-    const p = S.a.plan;
-    return [h('table', {},
-      h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num' }, t('Done now')), h('th', { class: 'num' }, t('Closer')), h('th', { class: 'num' }, t('Exp. cost'))),
-      p.ranked.map((r) => h('tr', { title: `${tr(r.label)}\n${t('Costs {c} per use · {p} chance to lose progress', { c: ex(r.cost, r.costEstimate), p: pct(r.pLoss) })}` }, h('td', {}, h('div', { class: 'move sm' }, r.items.length ? icons(r.items, 20, missingOf(r.items)) : null, h('span', {}, tr(r.label)))), h('td', { class: 'num' }, oneIn(r.pDone)), h('td', { class: 'num' }, pct(r.pGain)), h('td', { class: 'num' }, ex(r.expected))))),
-    p.approx.length ? h('div', { class: 'hint' }, p.approx.map(tr).join(' ')) : null,
-    h('div', { class: 'hint' }, `${t('{n} states', { n: p.states.toLocaleString(loc()) })} · ${(p.ms / 1000).toFixed(1)} s${p.truncated ? t(' · search truncated') : ''}`)];
+  const route = S.a?.plan?.route;
+  if (!S.cfg.target && route && S.a?.plan?.ranked.length) {
+    const p = S.a.plan, stop = route.rate * route.now;
+    const netTip = route.market
+      ? t('Net: what the move adds to the trade worth, minus all it spends until the route stops, against stopping now.')
+      : t('Net: points gained at {r} each, minus all it spends until the route stops, against stopping now.', { r: ex(route.rate) });
+    return [h('table', { class: 'moves' },
+      h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num', title: t('Expected worth when the route stops (good and bad rolls averaged).') }, t('When done')),
+        h('th', { class: 'num', title: t('Expected currency spent until the route stops.') }, t('Spend')), h('th', { class: 'num', title: netTip }, t('Net'))),
+      p.ranked.map((r, i) => {
+        const net = (r.net ?? 0) - stop;
+        const lead = r.kind === 'stop' ? glyph('flag', 16) : r.kind === 'restart' ? glyph('refresh', 16) : r.items.length ? icons(r.items, 22, missingOf(r.items)) : null;
+        return h('tr', { class: i === 0 ? 'top' : '', title: `${tr(r.label)}\n${t('Costs {c} per use · {p} chance to lose progress', { c: ex(r.cost, r.costEstimate), p: pct(r.pLoss) })}` },
+          h('td', {}, h('div', { class: 'move sm' }, lead, h('span', {}, tr(r.label)))),
+          h('td', { class: 'num' }, r.final !== undefined ? worth(route, r.final) : ''), h('td', { class: 'num' }, ex(r.spend ?? r.expected)),
+          h('td', { class: `num ${net > 1e-6 ? 'good' : net < -1e-6 ? 'bad' : ''}` }, `${net >= 0 ? '+' : '−'}${ex(Math.abs(net))}`));
+      })),
+    planFoot(p)];
   }
+  if (S.cfg.target && S.a?.plan?.ranked.length) {
+    const p = S.a.plan;
+    return [h('table', { class: 'moves' },
+      h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num', title: t('Finishes the target with this one use') }, t('Done now')), h('th', { class: 'num', title: t('Gets closer to the target') }, t('Closer')),
+        h('th', { class: 'num', title: t('Expected cost to finish from this item, playing the plan.') }, t('Exp. cost'))),
+      p.ranked.map((r, i) => h('tr', { class: i === 0 ? 'top' : '', title: `${tr(r.label)}\n${t('Costs {c} per use · {p} chance to lose progress', { c: ex(r.cost, r.costEstimate), p: pct(r.pLoss) })}` },
+        h('td', {}, h('div', { class: 'move sm' }, r.items.length ? icons(r.items, 22, missingOf(r.items)) : r.kind === 'restart' ? glyph('refresh', 16) : null, h('span', {}, tr(r.label)))),
+        h('td', { class: 'num' }, oneIn(r.pDone)), h('td', { class: 'num' }, pct(r.pGain)), h('td', { class: 'num' }, ex(r.expected))))),
+    planFoot(p)];
+  }
+  // An endgame base waits for its best route: the one-click list could disagree with it.
+  if (!S.cfg.target && S.a?.autoPlan && S.a.planPending) return null;
   const all = S.a?.advice?.options ?? [];
-  if (!all.length) return h('div', { class: 'hint' }, t(S.a ? 'No currency move changes this item.' : 'Copy an item first.'));
+  if (!all.length) return S.a ? h('div', { class: 'hint' }, t('No currency move changes this item.')) : null;
   const unit = S.a?.goal?.unit ?? '';
   // Usable moves first; the rest only on demand, so the list stays short.
   const usable = all.filter((o) => o.have), other = all.filter((o) => !o.have);
@@ -621,7 +795,7 @@ function setDraftPrice(k: 'base' | 'buy', v: number | undefined) {
 /** Modifier text with its value placeholders (#) dimmed. */
 const hashy = (label: string) => label.split('#').flatMap((x, i) => (i ? [h('span', { class: 'hash' }, '#'), x] : [x]));
 /** Prefix / suffix badge; a tick when the item already has the modifier. */
-const sideBadge = (side: string, ok = false) => h('span', { class: `sbadge ${ok ? 'ok' : ''}`, title: ok ? t('On the item') : t(side === 'prefix' ? 'Prefixes' : 'Suffixes') }, ok ? '✓' : side === 'prefix' ? 'P' : 'S');
+const sideBadge = (side: string, ok = false) => h('span', { class: `sbadge ${ok ? 'ok' : ''}`, title: ok ? t('On the item') : t(side === 'prefix' ? 'Prefixes' : 'Suffixes') }, ok ? glyph('check', 12) : side === 'prefix' ? 'P' : 'S');
 
 function draftRow(d: DraftMod, i: number, ilvl: number, status?: string) {
   const L = d.tierList.length;
@@ -636,7 +810,7 @@ function draftRow(d: DraftMod, i: number, ilvl: number, status?: string) {
       ? h('select', { title: t('Worst tier you accept, and its lowest roll'), onchange: (e: Event) => { d.maxTier = Number((e.target as HTMLSelectElement).value); renderTab(); } },
         Array.from({ length: L }, (_, k) => h('option', { value: k + 1, selected: k + 1 === d.maxTier }, opt(k + 1))))
       : h('span', { class: 'faint tier-one' }, L ? 'T1' : t('any tier')),
-    h('button', { class: 'icon-btn ghost', title: t('Remove'), onclick: () => { S.draft.splice(i, 1); renderTab(); } }, '✕'));
+    iconBtn('x', t('Remove'), () => { S.draft.splice(i, 1); renderTab(); }, 'ghost'));
 }
 
 /** Adds the modifiers already on the item, each at its current tier or better. */
@@ -694,7 +868,7 @@ function targetTab() {
             Array.from({ length: n }, (_, k) => n - k).map((k) => h('option', { value: k, selected: k === need }, k === n ? t('All {n}', { n }) : t('Any {k} of {n}', { k, n }))))) : null,
         dirty || !tgt
           ? h('button', { class: 'btn primary', disabled: !n || over, onclick: () => void setConfig({ target: draftSpec() }) }, t(tgt ? 'Update plan' : 'Plan it'))
-          : h('span', { class: 'pill good' }, '✓ ', t('Planned')),
+          : stat('good', 'check', t('Planned'), ''),
         h('span', { class: 'tcur' }, S.cfg.allowed == null ? t('Any currency. ') : t('Your {n} currencies. ', { n: S.cfg.allowed.length }),
           h('button', { class: 'linkish', onclick: () => void openPicker() }, t(S.cfg.allowed == null ? 'Choose mine' : 'Change')))) : null,
       tgt && !dirty ? planCard(a.plan, a.planPending, true) : null,
@@ -728,7 +902,7 @@ function targetTab() {
         l.bloodforged?.length ? h('span', { class: 'flag fractured', title: l.bloodforged.join(', ') }, ` ${t('Bloodforged')}`) : null),
       o ? h('span', { class: 'pick-odds', title: `${t('Chance the next random modifier (Exalted Orb, no omen) is this one')}${top ? `\n${t('Best tier here')}: T${top.tier} · ${oneIn(top.p)}` : ''}${o.known ? '' : `\n${t('Weight unknown, estimated')}`}` }, oneIn(o.p), o.known ? '' : '?') : h('span'),
       h('span', { class: 'pick-t' }, l.tierList?.length > 1 ? t('{n} tiers', { n: l.tierList.length }) : ''),
-      h('span', { class: 'pick-add' }, '+'));
+      h('span', { class: 'pick-add' }, glyph('plus', 13)));
     })),
     !f && (S.pick.all || avail.length > 3) ? h('button', { class: 'more', onclick: () => { S.pick.all = !S.pick.all; renderTab(); } },
       S.pick.all ? t('Show fewer') : t('Show {n} more', { n: avail.length - 3 })) : null,
@@ -789,7 +963,7 @@ function exchangeCard(c: CurrencyView) {
       h('span', { class: 'col-title' }, t('Currency exchange')),
       h('button', { class: `chip sm ${autoPrice() ? 'on' : ''}`, title: t('Price check as soon as an item is copied'), onclick: () => void setConfig({ autoPrice: !autoPrice() }) }, t('Auto')),
       h('span', { style: 'flex:1' }),
-      r?.url ? h('button', { class: 'icon-btn', title: t('Open on trade site'), onclick: () => api.openExternal(r.url) }, '↗') : null,
+      r?.url ? iconBtn('ext', t('Open on trade site'), () => api.openExternal(r.url)) : null,
       h('button', { class: `btn ${r ? '' : 'primary'}`, disabled: x.busy, onclick: () => void runExchange(true), title: t('Official trade site, read only: one exchange search per check, rate limits respected.') },
         x.busy ? h('span', { class: 'spin' }) : null, t(x.busy ? 'Searching…' : r ? 'Search again' : 'Check'))),
     x.error ? h('div', { class: 'notice' }, tr(x.error)) : null,
@@ -803,9 +977,9 @@ function exchangeCard(c: CurrencyView) {
           ratio ? h('td', { class: 'faint' }, money(o.pay, o.currency, 15), ` : ${o.get.toLocaleString(loc())}`) : null,
           h('td', { class: 'num' }, o.stock.toLocaleString(loc())),
           h('td', { class: 'num faint' }, o.indexed ? age(o.indexed) : '')))),
-      h('div', { class: 'hint' }, t('{n} offers online, cheapest first.', { n: r.total.toLocaleString(loc()) })),
+      h('div', { class: 'tfoot' }, t('{n} offers online, cheapest first.', { n: r.total.toLocaleString(loc()) })),
     ] : null,
-    !r && !x.busy && !x.error ? h('div', { class: 'hint' }, t('Press Check for the live offers on the official currency exchange.')) : null);
+    null);
 }
 
 // ---------- price check ----------
@@ -890,7 +1064,7 @@ function priceColumn() {
       h('span', { class: 'col-title' }, t('Price')),
       h('button', { class: `chip sm ${autoPrice() ? 'on' : ''}`, title: t('Price check as soon as an item is copied'), onclick: () => void setConfig({ autoPrice: !autoPrice() }) }, t('Auto')),
       h('span', { style: 'flex:1' }),
-      r?.url ? h('button', { class: 'icon-btn', title: t('Open on trade site'), onclick: () => api.openExternal(r.url) }, '↗') : null,
+      r?.url ? iconBtn('ext', t('Open on trade site'), () => api.openExternal(r.url)) : null,
       search),
     r ? h('div', { class: `price-hero p-${r.verdict.kind} ${r.verdict.loosen ? 'loosen' : ''}`, title: tr(r.verdict.text) },
       h('div', { class: 'ph-main' },
@@ -907,7 +1081,6 @@ function priceColumn() {
     r?.verdict.loosen ? h('div', { class: 'hint warn' }, t('Few results: untick a filter or lower a minimum, then search again.')) : null,
     r?.warning ? h('div', { class: 'hint' }, tr(r.warning)) : null,
     p.error ? h('div', { class: 'notice' }, tr(p.error)) : null,
-    !r && !p.busy && !p.error ? h('div', { class: 'hint' }, t('Press Search to price this item.')) : null,
     f ? [
       f.stats.length ? [h('h4', {}, t('Modifiers'), h('span', { class: 'h4-n' }, `${nOn}/${f.stats.length}`)), h('div', { class: 'pfs' }, f.stats.map(statRow))] : null,
       h('h4', { title: f.summary ? tr(f.summary) : '' }, t('Search for')),
@@ -965,8 +1138,8 @@ function currencyBanner() {
   if (Array.isArray(S.cfg.allowed)) return null;
   // Until currencies are ticked, every move counts as available (even a 25 ex omen). Leveling: one click to the basic orbs.
   const leveling = !S.a?.item || S.a.item.ilvl < 65;
-  return h('div', { class: 'card banner' },
-    h('div', {}, h('b', {}, t('Which currency do you use?')), t(' Tick it once; advice then sticks to it.')),
+  return h('div', { class: 'card banner', title: t('Tick it once; advice then sticks to it.') },
+    glyph('sliders', 16), h('b', { class: 'grow' }, t('Which currency do you use?')),
     h('div', { class: 'row' },
       h('button', { class: `btn ${leveling ? 'primary' : ''}`, title: t('Transmutation, Augmentation, Regal, Alchemy, Exalted and Chaos orbs'), onclick: () => void useStarter() }, t('Leveling')),
       h('button', { class: `btn ${leveling ? '' : 'primary'}`, onclick: () => void openPicker() }, t('Choose'))));
@@ -1030,7 +1203,7 @@ function renderPicker() {
         h('div', { class: 'cur-grid' }, items.map((i) => h('button', {
           class: `cur-tile ${sel.has(i.name) ? 'on' : ''}`, title: `${i.name} · ${ex(i.ex, i.estimate)}`,
           onclick: () => { const n = new Set(sel); if (n.has(i.name)) n.delete(i.name); else n.add(i.name); setAllowed(n); },
-        }, icon(i.name, 40), h('span', { class: 'cur-check' }, '✓'), h('span', { class: 'cur-name' }, shortCur(i.name)), h('span', { class: 'cur-price' }, ex(i.ex, i.estimate))))));
+        }, icon(i.name, 40), h('span', { class: 'cur-check' }, glyph('check', 11)), h('span', { class: 'cur-name' }, shortCur(i.name)), h('span', { class: 'cur-price' }, ex(i.ex, i.estimate))))));
     }))));
 }
 function renderPickerKeepFocus() {
@@ -1048,82 +1221,111 @@ async function doSpend() {
   S.spending = false; renderTab();
 }
 
+const QUICK_ASKS = ['Keep crafting or sell?', 'What is it worth?', 'Explain the next move', 'Cheapest way to finish?'];
+/** The coach: a chat about the copied item (attached to the next message whenever it changes). */
 function aiTab() {
   if (!S.cfg.aiEnabled) return h('div', { class: 'hint' }, t('The AI coach is off (Settings).'));
-  const wish = h('textarea', { placeholder: t('What do you want? e.g. "I am leveling, more DPS on my bow" or "T1 life, 2 res and movement speed boots"'), value: S.ai.wish, oninput: (e: Event) => { S.ai.wish = (e.target as HTMLTextAreaElement).value; } }) as HTMLTextAreaElement;
-  const q = h('input', { type: 'text', placeholder: t('Ask the coach (or leave empty: "what next and why?")'), style: 'flex:1', value: S.ai.q, oninput: (e: Event) => { S.ai.q = (e.target as HTMLInputElement).value; } }) as HTMLInputElement;
-  const busy = S.ai.busy;
-  return [
-    h('h4', {}, t('Say what you want')),
-    wish,
-    h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: busy || !hasItem(), onclick: () => void doAiGoal(wish.value) }, t('Set my goal')),
-      h('span', { class: 'faint' }, t('Uses your own claude (no API key).'))),
-    S.ai.note ? h('div', { class: 'sub good' }, S.ai.note) : null,
-    h('h4', {}, t('Coach')),
-    h('div', { class: 'row' }, q, h('button', { class: 'btn', disabled: busy || !hasItem(), onclick: () => void doAiExplain(q.value) }, t('Ask')),
-      busy ? h('button', { class: 'btn', onclick: () => api.aiCancel() }, t('Stop')) : null),
-    S.ai.status && busy ? h('div', { class: 'hint' }, h('span', { class: 'spin' }), ` ${tr(S.ai.status)}`) : null,
-    S.ai.out ? h('div', { class: 'ai-out', id: 'ai-out' }, S.ai.out) : null,
-  ];
+  const c = S.ai, item = hasItem() ? S.a!.item!.name || S.a!.item!.base : '';
+  const input = h('textarea', {
+    rows: 2, placeholder: t('Ask the coach…'), value: c.draft,
+    oninput: (e: Event) => { c.draft = (e.target as HTMLTextAreaElement).value; },
+    onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void doChat(); } },
+  });
+  const ask = (q: string) => { c.draft = t(q); void doChat(); };
+  return h('div', { class: 'chat' },
+    h('div', { class: 'chat-log', id: 'chat-log' },
+      !c.msgs.length && !c.busy ? h('div', { class: 'chat-empty' },
+        h('div', { class: 'chat-hi', title: t('The copied item is attached; the coach searches trade, poe2db and the wiki.') }, glyph('chat', 18), t('Ask about this item')),
+        item ? h('div', { class: 'qasks' }, QUICK_ASKS.map((q) => h('button', { class: 'qask', onclick: () => ask(q) }, t(q)))) : null) : null,
+      c.msgs.map((m) => h('div', { class: `msg ${m.role}${m.error ? ' err' : ''}` },
+        m.item ? h('div', { class: 'msg-item' }, glyph('crosshair', 11), m.item) : null,
+        h('div', { class: 'msg-text' }, m.role === 'assistant' && !m.error ? rich(m.text) : tr(m.text)))),
+      c.busy ? h('div', { class: 'msg assistant' }, h('div', { class: 'msg-text', id: 'chat-live' }, rich(c.live)),
+        h('div', { class: 'msg-status', id: 'chat-status' }, h('span', { class: 'spin' }), ` ${tr(c.status || 'starting')}…`)) : null),
+    h('div', { class: 'chat-row' }, input,
+      c.busy ? iconBtn('stop', t('Stop'), () => api.aiCancel(), 'send') : iconBtn('send', t('Send'), () => void doChat(), 'send primary')),
+    h('div', { class: 'chat-bar' },
+      h('span', { class: `chat-att ${item ? '' : 'faint'}` }, glyph('crosshair', 12), item || t('No item: copy one in game.')),
+      c.msgs.length || c.busy ? iconBtn('plus', t('New chat'), () => { api.aiChatNew(); c.live = ''; }) : null));
 }
 
-async function doAiGoal(wish: string) {
-  if (!wish.trim()) return;
-  S.ai = { ...S.ai, busy: true, status: 'starting', note: '' }; renderTab();
-  try { const r = await api.aiGoal(wish); S.ai.note = `${r.kind === 'target' ? t('Target set') : t('Goal set')}: ${r.note}${r.errors?.length ? ` (${r.errors.map(tr).join(' ')})` : ''}`; if (r.kind === 'target') { S.draftOf = ''; void loadLadders(); } } catch (e) { S.ai.note = ''; toast(errText(e)); }
-  S.ai.busy = false; renderTab();
-}
-async function doAiExplain(q: string) {
-  S.ai = { ...S.ai, busy: true, status: 'starting', out: '' }; renderTab();
-  try { S.ai.out = await api.aiExplain(q); } catch (e) { toast(errText(e)); }
-  S.ai.busy = false; renderTab();
+/** The coach's answers: bullets, headings, **bold**, `code` and links (trade, wiki), built as elements (never HTML). */
+function rich(text: string): HTMLElement[] {
+  return text.split('\n').map((line) => {
+    const bullet = /^\s*[-*•]\s+/.test(line), head = /^#{1,4}\s+/.test(line);
+    const body = line.replace(/^\s*[-*•]\s+/, '').replace(/^#{1,4}\s+/, '');
+    const parts: Kids[] = [];
+    // A link ends before the punctuation that closes its sentence.
+    for (const seg of body.split(/(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)>\]]*[^\s)>\].,;:!?'"])/)) {
+      if (!seg) continue;
+      if (/^\*\*.+\*\*$/.test(seg)) parts.push(h('b', {}, seg.slice(2, -2)));
+      else if (/^`.+`$/.test(seg)) parts.push(h('code', {}, seg.slice(1, -1)));
+      else if (/^https?:\/\//.test(seg)) parts.push(h('button', { class: 'linkish', title: seg, onclick: () => api.openExternal(seg) }, seg.replace(/^https?:\/\/(www\.)?/, '').slice(0, 40) + (seg.length > 48 ? '…' : '')));
+      else parts.push(seg);
+    }
+    return h('div', { class: bullet ? 'md-li' : head ? 'md-h' : line.trim() ? 'md-p' : 'md-gap' }, ...parts);
+  });
 }
 
+const scrollChat = () => { const el = document.getElementById('chat-log'); if (el) el.scrollTop = el.scrollHeight; };
+
+async function doChat() {
+  const c = S.ai;
+  if (c.busy) return;
+  const msg = c.draft;
+  c.draft = ''; c.busy = true; c.live = ''; c.status = 'starting';
+  renderTabKeepFocus(); scrollChat();
+  try { c.msgs = await api.aiChat(msg); } catch (e) { toast(errText(e)); }
+  c.busy = false; c.live = '';
+  if (S.tab === 'ai') { renderTabKeepFocus(); scrollChat(); }
+}
+
+/** Settings: short labels in two columns of sections, the explanations in tooltips. */
 function settingsTab() {
   const c = S.cfg;
-  const text = (key: keyof Config, label: string, ph = '') => h('div', { class: 'row' }, h('label', { style: 'width:120px' }, label),
-    h('input', { type: 'text', value: String(c[key] ?? ''), placeholder: ph, style: 'flex:1', onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLInputElement).value.trim() } as Partial<Config>) }));
-  const check = (key: keyof Config, label: string) => h('div', { class: 'row' }, h('label', {}, h('input', { type: 'checkbox', checked: !!c[key], onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLInputElement).checked } as Partial<Config>) }), ` ${label}`));
+  const row = (label: string, control: Kids, tip = '') => h('div', { class: 'srow', title: tip }, h('label', {}, label), control);
+  const text = (key: keyof Config, ph = '') => h('input', { type: 'text', value: String(c[key] ?? ''), placeholder: ph, onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLInputElement).value.trim() } as Partial<Config>) });
+  const check = (key: keyof Config, label: string, tip = '') => h('label', { class: 'scheck', title: tip }, h('span', {}, label),
+    h('input', { type: 'checkbox', class: 'sw', checked: !!c[key], onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLInputElement).checked } as Partial<Config>) }));
+  const select = <K extends keyof Config>(key: K, options: [string, string][], cur: string) => h('select', { onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLSelectElement).value } as Partial<Config>) },
+    options.map(([v, l]) => h('option', { value: v, selected: cur === v }, l)));
+  const sect = (title: string, ...kids: Kids[]) => h('section', { class: 'ssect' }, h('h4', {}, title), ...kids);
   const p = S.prices;
-  return [
-    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Language')), h('select', { onchange: (e: Event) => void setConfig({ lang: (e.target as HTMLSelectElement).value as Config['lang'] }) },
-      LANGS.map((l) => h('option', { value: l.id, selected: (c.lang ?? 'auto') === l.id }, l.id === 'auto' ? t('Auto (system language)') : l.label))),
-      h('span', { class: 'faint' }, t('Item and modifier names stay in English, as the game copies them.'))),
-    text('league', t('League'), t('current league (auto)')),
-    keyField('copyKey', t('Copy item key'), 'Ctrl+Alt+C'),
-    h('div', { class: 'hint' }, isNativeCopy(c.copyKey) ? t("The game's own copy key: nothing is sent to the game.") : t('Each press of {k} makes Omenry press Ctrl+Alt+C once in the game. Backspace on the field: back to Ctrl+Alt+C.', { k: c.copyKey })),
-    keyField('overlayKey', t('Show/hide key'), 'Shift+Space'),
-    text('windowTitle', t('Game window'), 'Path of Exile 2'),
-    check('allowDesecration', t('Plans may use desecration (bones)')),
-    check('allowFracture', t('Plans may use Fracturing Orbs')),
-    check('allowReforge', t('Plans may use Reforging (Forgemarks, Bloodvials)')),
-    check('aiEnabled', t('AI coach (runs your local claude)')),
-    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('AI model')), h('select', { onchange: (e: Event) => void setConfig({ aiModel: (e.target as HTMLSelectElement).value as Config['aiModel'] }) },
-      ['haiku', 'sonnet', 'opus'].map((m) => h('option', { value: m, selected: c.aiModel === m }, m)))),
-    text('claudePath', t('claude path'), 'auto'),
-    h('h4', {}, t('Runic Remnant')),
-    check('remnantWatch', t('Price the Runeshape Combinations when the panel opens')),
-    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Reroll a Remnant under')),
-      h('input', { type: 'number', min: 0, step: 1, value: String(c.remnantMinEx ?? 10), style: 'width:70px', onchange: (e: Event) => { const v = Number((e.target as HTMLInputElement).value); if (v >= 0) void setConfig({ remnantMinEx: v }); } }),
-      h('span', { class: 'faint' }, 'ex')),
-    h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('Pick a Remnant by')), h('select', { onchange: (e: Event) => void setConfig({ remnantPick: (e.target as HTMLSelectElement).value as Config['remnantPick'] }) },
-      h('option', { value: 'runes', selected: c.remnantPick !== 'price' }, t('Runes (Grand Expedition guide)')),
-      h('option', { value: 'price', selected: c.remnantPick === 'price' }, t('Price only')))),
-    check('remnantRunes', t("Show each recipe's runes")),
-    h('div', { class: 'hint' }, c.remnantPick === 'price'
-      ? t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR and priced. The most valuable reward is framed; under this much, the sign says skip.')
-      : t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR, priced, and the runes of each recipe shown. A reward of 3 div or more is framed; else an Opulent row; else the best runes (Power, Death, Bond, then Time, Oath, Rebirth). A Remnant of 5 runes or fewer without a good purple rune nor a reward worth this much says reroll.')),
-    h('h4', {}, t('Well of Souls')),
-    check('wellWatch', t('Rate the modifiers the Well offers')),
-    h('div', { class: 'hint' }, t('Each option gets its tier and roll from the game data, and the one that adds most to your goal is framed. Copy the item (Ctrl+Alt+C) before you reveal it to judge on that item; otherwise every base that can be offered these options is checked, and there is a pick only when they all agree.')),
-    h('h4', {}, t('Prices')),
-    h('div', { class: 'hint' }, p && p.count ? `poe.ninja · ${p.league} · ${t('{n} items', { n: p.count })} · 1 div = ${Math.round(p.divineInEx)} ex · ${new Date(p.updated).toLocaleTimeString(loc())}` : t('Estimated prices (poe.ninja not loaded yet).')),
-    h('button', { class: 'btn', onclick: () => void api.refreshPrices().then(() => toast(t('Prices refreshed'))) }, t('Refresh prices')),
-    h('h4', {}, t('Updates')),
-    updateBlock(),
-    h('h4', {}, t('Fair play')),
-    h('div', { class: 'hint' }, t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only to spot and read the panels the game cannot copy: the Runic Remnant and the Well of Souls. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.')),
-  ];
+  return h('div', { class: 'settings' },
+    sect(t('General'),
+      row(t('Language'), select('lang', LANGS.map((l) => [l.id, l.id === 'auto' ? t('Auto') : l.label]), c.lang ?? 'auto'), t('Item and modifier names stay in English, as the game copies them.')),
+      row(t('League'), text('league', t('current league (auto)'))),
+      keyField('copyKey', t('Copy item key'), 'Ctrl+Alt+C'),
+      keyField('overlayKey', t('Show/hide key'), 'Shift+Space'),
+      row(t('Game window'), text('windowTitle', 'Path of Exile 2'))),
+    sect(t('Crafting'),
+      row(t('My attacks'), select('attackKind', [['any', t('Any (no trap levels)')], ['projectile', t('Projectile')], ['melee', t('Melee')], ['trap', t('Traps')]], c.attackKind ?? 'any'),
+        t('Skill levels of another kind count for nothing in the grade and the best route.')),
+      check('marketCheck', t('Value crafts on trade prices'), t('The best route prices what its outcomes sell for (a few trade searches per kind of item, at most 30 an hour, kept 3 hours): it says when to stop and sell, and when buying beats crafting. Off: crafts are valued on your budget.')),
+      check('allowDesecration', t('Desecration (bones)')),
+      check('allowFracture', t('Fracturing Orbs')),
+      check('allowReforge', t('Reforging (Forgemarks, Bloodvials)'))),
+    sect(t('AI coach'),
+      check('aiEnabled', t('On (your local claude)')),
+      row(t('Model'), select('aiModel', ['haiku', 'sonnet', 'opus'].map((m) => [m, m]), c.aiModel)),
+      row(t('claude path'), text('claudePath', 'auto'))),
+    sect(t('Runic Remnant'),
+      check('remnantWatch', t('Price the combinations'), t('While the game has focus, a small capture of its left half a few times a second spots the panel; the rewards are read with the Windows OCR and priced.')),
+      row(t('Reroll under'), h('span', { class: 'sunit' }, h('input', { type: 'number', min: 0, step: 1, value: String(c.remnantMinEx ?? 10), onchange: (e: Event) => { const v = Number((e.target as HTMLInputElement).value); if (v >= 0) void setConfig({ remnantMinEx: v }); } }), 'ex'),
+        t('A Remnant of 5 runes or fewer without a good purple rune nor a reward worth this much says reroll.')),
+      row(t('Pick by'), select('remnantPick', [['runes', t('Runes')], ['price', t('Price only')]], c.remnantPick === 'price' ? 'price' : 'runes'),
+        t('Runes: a reward of 3 div or more first, else an Opulent row, else the best runes (Power, Death, Bond, then Time, Oath, Rebirth). Price only: the most valuable reward.')),
+      check('remnantRunes', t("Show each recipe's runes"))),
+    sect(t('Well of Souls'),
+      check('wellWatch', t('Rate the offered modifiers'), t('Each option gets its tier and roll; the one that adds most to the item is framed. Copy the item before you reveal it to judge on that item.')),
+      h('h4', {}, t('Prices')),
+      h('div', { class: 'srow' }, h('span', { class: 'faint', title: p && p.count ? `poe.ninja · ${p.league} · ${t('{n} items', { n: p.count })}` : '' },
+        p && p.count ? `1 div = ${Math.round(p.divineInEx)} ex · ${new Date(p.updated).toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit' })}` : t('Estimated prices (poe.ninja not loaded yet).')),
+        h('button', { class: 'btn sm', onclick: () => void api.refreshPrices().then(() => toast(t('Prices refreshed'))) }, t('Refresh'))),
+      h('h4', {}, t('Updates')),
+      updateBlock()),
+    h('div', { class: 'sfoot faint', title: t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only to spot and read the panels the game cannot copy: the Runic Remnant and the Well of Souls. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.') },
+      t('Fair play: reads, never clicks.')));
 }
 
 // Key fields: click, then press the key. Backspace restores the default.
@@ -1137,9 +1339,10 @@ function accelerator(e: KeyboardEvent): string | undefined {
 function isNativeCopy(k: string) { return /^ctrl\+(alt\+)?c$/i.test(k.replace(/\s+/g, '')); }
 function keyField(key: 'copyKey' | 'overlayKey', label: string, def: string) {
   const shown = () => S.cfg[key] || def;
-  return h('div', { class: 'row' }, h('label', { style: 'width:120px' }, label),
+  const tip = key === 'copyKey' && !isNativeCopy(shown()) ? t('Each press of {k} makes Omenry press Ctrl+Alt+C once in the game. Backspace on the field: back to Ctrl+Alt+C.', { k: shown() }) : t('Click, then press the new key. Backspace: default.');
+  return h('div', { class: 'srow', title: tip }, h('label', {}, label),
     h('input', {
-      type: 'text', readonly: true, class: 'key-input', value: shown(), title: t('Click, then press the new key. Backspace: default.'), style: 'flex:1',
+      type: 'text', readonly: true, class: 'key-input', value: shown(),
       onfocus: (e: Event) => { (e.target as HTMLInputElement).value = t('Press a key…'); },
       onblur: (e: Event) => { (e.target as HTMLInputElement).value = shown(); },
       onkeydown: (e: KeyboardEvent) => {
@@ -1168,11 +1371,10 @@ function updateBlock() {
     ready: t('Version {v} is ready. It installs when you quit.', { v: u.next ?? '' }),
     error: `${t('Version {v}', { v })} · ${u.error ? tr(u.error) : t('update check failed')}`,
   }[u.status];
-  return h('div', {},
-    h('div', { class: 'hint' }, line),
-    S.dataPatch ? h('div', { class: 'hint' }, t('Game data: patch {p}.', { p: S.dataPatch })) : null,
-    u.status === 'ready' ? h('button', { class: 'btn primary', onclick: () => api.installUpdate() }, t('Restart and update'))
-      : u.status !== 'disabled' ? h('button', { class: 'btn', disabled: u.status === 'checking' || u.status === 'downloading', onclick: () => void api.checkUpdate() }, t('Check for updates')) : null);
+  return h('div', { class: 'srow' },
+    h('span', { class: 'faint', title: S.dataPatch ? t('Game data: patch {p}.', { p: S.dataPatch }) : '' }, line),
+    u.status === 'ready' ? h('button', { class: 'btn sm primary', onclick: () => api.installUpdate() }, t('Restart and update'))
+      : u.status !== 'disabled' ? h('button', { class: 'btn sm', disabled: u.status === 'checking' || u.status === 'downloading', onclick: () => void api.checkUpdate() }, t('Check now')) : null);
 }
 
 function renderFoot() {
@@ -1184,6 +1386,18 @@ function renderFoot() {
     u?.status === 'ready'
       ? h('button', { class: 'foot-update', title: t('Restart now to install {v}', { v: u.next ?? '' }), onclick: () => api.installUpdate() }, t('Update {v} ready · restart', { v: u.next ?? '' }))
       : h('span', {}, p?.count ? t('{l} prices', { l: p.league }) : t('est. prices'), S.a?.ms ? ` · ${S.a.ms} ms` : ''));
+}
+
+/** Everything, but the coach's chat is redrawn only for another item (its "Item:" line), keeping what is typed, the
+ *  focus and the scroll: plan progress and price updates come every few seconds while the player writes. */
+function renderKeepChat(itemChanged: boolean) {
+  if (S.tab !== 'ai') { render(); return; }
+  document.body.classList.toggle('standalone', S.mode === 'standalone');
+  $('panel').classList.toggle('passive', S.mode === 'overlay' && !S.interactive);
+  $('panel').classList.toggle('has-item', priceable());
+  renderHead(); renderCards(); renderBody(); renderTabs(); renderPrice(); renderFoot();
+  if (itemChanged && !S.ai.busy) { renderTabKeepFocus(); scrollChat(); }
+  reportRect();
 }
 
 function renderTabKeepFocus() {
@@ -1310,7 +1524,7 @@ function applyLang() {
 
 async function boot() {
   const st = await api.getState();
-  S.mode = st.mode; S.cfg = st.config; S.a = st.analysis; S.goals = st.goals; S.prices = st.prices; S.interactive = st.interactive; S.attached = !!st.attached; S.icons = st.icons ?? {}; S.update = st.update; S.dataPatch = st.dataPatch;
+  S.mode = st.mode; S.cfg = st.config; S.a = st.analysis; S.ai.msgs = st.chat ?? []; S.prices = st.prices; S.interactive = st.interactive; S.attached = !!st.attached; S.icons = st.icons ?? {}; S.update = st.update; S.dataPatch = st.dataPatch;
   applyLang();
   // Overlay: shown only when main says so (a copy, the overlay key, the tray), never by an analysis on its own: prices
   // refreshed or a setting changed analyse the item again in the background.
@@ -1329,7 +1543,7 @@ async function boot() {
       if (S.a?.item || S.a?.trade) S.itemA = S.a;
       S.a = a;
       if (!same) { S.exch = { result: undefined, busy: false, error: '' }; if (autoPrice()) queueMicrotask(() => void runExchange()); }
-      render();
+      renderKeepChat(false);
       return;
     }
     const fromCurrency = !!S.a?.currency;
@@ -1341,9 +1555,9 @@ async function boot() {
     if (a.planPending && !a.plan && sameItem && prev?.plan) a = { ...a, plan: prev.plan };
     S.a = a; if (newItem) { S.ladders = []; if (!S.cfg.target) resetDraft(); if (S.tab === 'target') void loadLadders(); }
     // Another item, even on the same base: its simulation and coach answer belong to the old one.
-    if (!sameItem) { S.spend = undefined; if (!S.ai.busy) { S.ai.out = ''; S.ai.note = ''; } }
+    if (!sameItem) S.spend = undefined;
     if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false, listings: S.price.listings, more: S.price.more }; if (a.ok && (a.item || a.trade) && autoPrice()) queueMicrotask(() => void runPrice()); }
-    if (sameItem && S.tab === 'target' && !fromCurrency) { renderHead(); renderCards(); renderGoals(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else render();
+    if (sameItem && S.tab === 'target' && !fromCurrency) { renderHead(); renderCards(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else renderKeepChat(!sameItem);
   });
   api.onConfig((c) => { const had = !!S.cfg.target; S.cfg = keepUnsaved(c); applyLang(); if (had && !c.target) resetDraft(); syncDraft(); render(); });
   api.onToast(toast);
@@ -1361,9 +1575,14 @@ async function boot() {
   api.onMarks(renderMarks);
   // Standalone test of the marks on a screenshot: a click closes it.
   $('marks').onclick = () => { layers.clear(); drawMarks(); };
-  api.onAiDelta((d) => { S.ai.out += d; const el = document.getElementById('ai-out'); if (el) el.textContent = S.ai.out; else if (S.tab === 'ai') renderTab(); });
+  api.onAiDelta((d) => {
+    S.ai.live += d;
+    const el = document.getElementById('chat-live');
+    if (el) { el.replaceChildren(...rich(S.ai.live)); scrollChat(); }
+  });
+  api.onAiChat((msgs) => { S.ai.msgs = msgs; if (S.tab === 'ai') { renderTabKeepFocus(); scrollChat(); } });
   api.onUpdate((u) => { S.update = u; renderFoot(); if (S.tab === 'settings') renderTab(); });
-  api.onAiStatus((s) => { S.ai.status = s; if (S.tab === 'ai' && S.ai.busy) renderTabKeepFocus(); });
+  api.onAiStatus((s) => { S.ai.status = s; const el = document.getElementById('chat-status'); if (el) el.replaceChildren(h('span', { class: 'spin' }), ` ${tr(s)}…`); });
   new ResizeObserver(() => reportRect()).observe($('panel'));
   window.addEventListener('resize', () => { placePanel(); reportRect(); });
   // Standalone: paste an item with Ctrl+V anywhere.

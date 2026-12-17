@@ -13,6 +13,8 @@ await Promise.all([
   build({ ...node, entryPoints: [join(here, 'src/main/main.ts')], outfile: join(dist, 'main.js'), external: ['electron', 'electron-overlay-window', 'uiohook-napi', 'electron-updater'] }),
   build({ ...node, entryPoints: [join(here, 'src/main/worker.ts')], outfile: join(dist, 'worker.js') }),
   build({ ...node, entryPoints: [join(here, 'src/main/preload.ts')], outfile: join(dist, 'preload.js'), external: ['electron'] }),
+  // The AI coach's MCP server, run by Electron as plain Node (see coach.ts).
+  build({ ...node, entryPoints: [join(here, 'src/main/mcp.ts')], outfile: join(dist, 'mcp.js') }),
   build({ bundle: true, platform: 'browser', format: 'iife', target: 'chrome130', sourcemap: 'linked', logLevel: 'warning',
     entryPoints: [join(here, 'src/renderer/app.ts')], outfile: join(dist, 'renderer/app.js') }),
 ]);

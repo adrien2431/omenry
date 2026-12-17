@@ -3,11 +3,12 @@ import { parentPort } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import {
   Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds, rateWellOptions,
-  resolveTarget, plan, evaluate, autoTarget, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, gradeGoals, qualityTip, costStats, relaxTarget,
-  type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec, type WellPanel, type WellReading,
+  resolveTarget, plan, evaluate, bestRoute, profileGoal, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, goalLeaning, qualityTip, costStats, relaxTarget,
+  type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec, type WellPanel, type WellReading, type ReqStatus, type BestRoute,
 } from '@omenry/engine';
+import { createHash } from 'node:crypto';
 import { baseKey } from '../shared/basekey.ts';
-import type { AltView, Analysis, Config, TradeItemView, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView } from '../shared/types.ts';
+import type { AltView, Analysis, Config, TradeItemView, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView, MarketCurve, MarketProbe } from '../shared/types.ts';
 
 let game: Game | undefined;
 let prices: PriceTable = emptyPrices();
@@ -24,12 +25,20 @@ const ALT_LIMITS = { maxStates: 3500, timeLimitMs: 2500 };
 /** Best-in-slot plans run on every endgame copy: kept short so the next copy is not kept waiting (the first move holds
  *  steady well below this; the cost estimate is rougher). */
 const AUTO_LIMITS = { maxStates: 4000, timeLimitMs: 3000 };
+/** Quick plans that only compare the routes of an item's goals by what they are worth (the chosen one is planned again). */
+const CHOICE_LIMITS = { maxStates: 1500, timeLimitMs: 1000 };
+/** Most goals of an item weighed on trade: each one costs trade searches and a quick plan. */
+const MAX_ROUTES = 3;
 let mainPlan: { key: string; plan: Plan; costs?: number[] } | undefined;
+/** The goal the panel follows for an item text (the route worth the most): the Well of Souls rates its offers on it. */
+let followed: { text: string; goal: Goal } | undefined;
+/** Worth of the routes compared (expected worth when done minus spend, exalts), by plan key. */
+const choiceCache = new Map<string, number>();
 const altCache = new Map<string, { expected: number; costs: number[]; truncated: boolean }>();
 
-function planKey(text: string, target: Target, cfg: Config, limits: object) {
+function planKey(text: string, target: Target, cfg: Config, limits: object, value?: unknown) {
   return JSON.stringify([pricesVersion, text, target.pool, target.base, target.ilvl, target.need, target.basePrice, target.requirements.map((r) => r.mods),
-    cfg.priceOverrides, allowedOf(cfg), cfg.allowDesecration, cfg.allowFracture, cfg.allowReforge, limits]);
+    cfg.priceOverrides, allowedOf(cfg), cfg.allowDesecration, cfg.allowFracture, cfg.allowReforge, limits, value]);
 }
 const planOpts = (cfg: Config) => ({ prices, overrides: cfg.priceOverrides, allowed: allowedOf(cfg), desecration: cfg.allowDesecration, fracture: cfg.allowFracture, reforge: cfg.allowReforge !== false });
 
@@ -40,23 +49,40 @@ function targetSpecFor(cfg: Config, state: ItemState): TargetSpec | undefined {
 }
 const withBase = (t: Target): Target => ({ ...t, basePrice: t.basePrice ?? 1 });
 
-/** Ids of the goals that fit this item: the presets for its class, and the custom goal where it fits. */
-const fittingGoals = (cfg: Config, s: ItemState) =>
-  safe(() => gradeGoals(game!, s, cfg.customGoal ? [...GOALS, cfg.customGoal] : GOALS).map((g) => g.id));
-
-/** The goal chip in effect: the chosen goal on the items it fits, Auto on the others (the choice is kept for later items).
- *  The panel lights its chips the same way (renderGoals). */
-function goalChip(cfg: Config, s: ItemState): string {
-  if (cfg.goalId === 'auto' || (cfg.goalId === 'custom' && !cfg.customGoal)) return 'auto';
-  const fits = fittingGoals(cfg, s);
-  return !fits || fits.includes(cfg.goalId) ? cfg.goalId : 'auto';
+/** The trade searches that price a best route: the item's class and base, and each requirement's lowest accepted rolls.
+ *  The key names the curve main caches, so the full analysis knows the curve it got is this route's. */
+function marketProbe(goal: string, itemClass: string, base: string, probes: string[][]): MarketProbe {
+  const key = createHash('sha1').update(JSON.stringify([itemClass, base, probes])).digest('hex').slice(0, 16);
+  return { key, goal, itemClass, base, probes };
 }
 
-function goalOf(cfg: Config, s: ItemState, chip = goalChip(cfg, s)): Goal {
-  if (chip === 'custom' && cfg.customGoal) return cfg.customGoal;
-  // Auto: the goal this item is best at (same as its grade), so advice and grade agree.
-  const best = chip === 'auto' ? safe(() => gradeItem(game!, s).goal.id) : undefined;
-  return GOALS.find((g) => g.id === chip) ?? GOALS.find((g) => g.id === best) ?? defaultGoal(game!, s);
+/** The best routes worth weighing for an item: one per goal of its class (the player's attack kind applied), the goal
+ *  it leans to most first. Goals far behind the one its modifiers already serve are left out (under half its lean);
+ *  a blank base weighs them all, up to MAX_ROUTES. */
+function candidateRoutes(cfg: Config, s: ItemState): { goal: Goal; route: BestRoute }[] {
+  const lean = safe(() => goalLeaning(game!, s, goalsFor(cfg, s))) ?? [];
+  const top = lean[0]?.ratio ?? 0;
+  const out: { goal: Goal; route: BestRoute }[] = [];
+  for (const { goal, ratio } of lean) {
+    if (out.length >= MAX_ROUTES || (top > 0.05 && ratio < top / 2)) continue;
+    const route = safe(() => bestRoute(game!, s, goal));
+    if (route) out.push({ goal, route });
+  }
+  return out;
+}
+
+/** Met requirements: what the market curve is indexed by. */
+const metCount = (status: ReqStatus[]) => status.filter((x) => x === 'ok' || x === 'locked').length;
+
+/** The preset goals for the player's build on this item (skill levels of other attack kinds count for nothing). */
+const goalsFor = (cfg: Config, s: ItemState) => GOALS.map((g) => profileGoal(g, { attack: cfg.attackKind }, s.pool));
+
+/** The goal the item's modifiers already serve best (its grade's), the class default on a blank base. There is no goal
+ *  to pick: an endgame base follows the route worth the most on trade among its goals (see bestOf). */
+function goalOf(cfg: Config, s: ItemState): Goal {
+  const goals = goalsFor(cfg, s);
+  const best = safe(() => gradeItem(game!, s, goals).goal.id);
+  return goals.find((g) => g.id === best) ?? profileGoal(defaultGoal(game!, s), { attack: cfg.attackKind }, s.pool);
 }
 
 /** Until the player ticks currencies, every move counts as available. */
@@ -94,7 +120,7 @@ function tradeView(p: ReturnType<typeof parseItemText>): TradeItemView {
   };
 }
 
-function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
+function analyze(text: string, cfg: Config, withPlan: boolean, whatIf = false): Analysis {
   const t0 = Date.now();
   if (!game) return { ok: false, error: 'Game data not loaded.', warnings: [], ms: 0 };
   if (parseCurrencyStack(text)) return { ok: false, error: 'currency', warnings: [], ms: 0 };
@@ -105,7 +131,7 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
   if (!state) return { ok: true, warnings, ms: Date.now() - t0, trade: tradeView(parsed) };
   const pool = game.pool(state.pool);
   const base = game.base(state.base)!;
-  const goal = goalOf(cfg, state);
+  let goal = goalOf(cfg, state);
 
   let target = undefined as ReturnType<typeof resolveTarget>['target'];
   let targetErrors: string[] = [];
@@ -114,21 +140,27 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     if (spec.pool === state.pool) ({ target, errors: targetErrors } = resolveTarget(game, spec));
     else targetErrors = [`Your target is for ${game.pool(spec.pool!).label}; this item is ${pool.label}.`];
   }
-  // No target of the player's own: an endgame base is planned toward its best-in-slot core for the goal, with every
-  // currency, omen and fresh-base restart the planner knows, instead of the greedy one-click advice.
-  const auto = !spec ? safe(() => autoTarget(game!, state, goal)) : undefined;
+  // No target of the player's own: an endgame base follows its best route, every modifier worth having on it, weighed
+  // click by click against what it costs and what such items sell for on trade, with every currency, omen, stop and
+  // fresh-base restart the planner knows, instead of the greedy one-click advice. One route per goal of its class; the
+  // full analysis follows the one worth the most.
+  const basePrice = cfg.basePrices?.[baseKey(parsed, base.name)];
+  const cands = !spec && !state.corrupted ? candidateRoutes(cfg, state).map((c) => {
+    const probe = marketProbe(c.goal.id, parsed.itemClass, base.name, c.route.probes);
+    const curve = cfg.markets?.find((m) => m.key === probe.key && m.values.length === c.route.probes.length + 1);
+    return { ...c, probe, curve };
+  }) : [];
+  const chosen = cands.length && withPlan ? bestOf(text, cfg, state, cands, basePrice) : cands.length ? { pick: cands[0], choices: undefined } : undefined;
+  const route = chosen?.pick.route;
+  const auto = route?.target;
+  if (chosen) goal = chosen.pick.goal;
+  if (!whatIf && (withPlan || !followed || followed.text !== text)) followed = { text, goal };
   // Starting over buys the same white base: its price from a price check this session, else 1 exalt.
-  if (auto) target = { ...auto, basePrice: cfg.basePrices?.[baseKey(parsed, base.name)] };
+  if (auto) target = { ...auto, basePrice };
   const ev = target ? evaluate(game, state, target) : undefined;
   const reqOf = new Map<number, number>();
-  if (ev && target) {
-    const sets = target.requirements.map((r) => new Set(r.mods));
-    const used = new Set<number>();
-    target.requirements.forEach((_, i) => {
-      const j = state.mods.findIndex((m, k) => !used.has(k) && sets[i].has(m.id));
-      if (j >= 0) { used.add(j); reqOf.set(j, i); }
-    });
-  }
+  // Which requirement each modifier meets: the planner's own matching.
+  ev?.by.forEach((k, i) => { if (k >= 0) reqOf.set(k, i); });
 
   const mods = state.mods.map((m, k) => {
     if (m.unrevealed) return { side: m.side, label: `Unrevealed desecrated ${m.side}`, unrevealed: true, desecrated: true };
@@ -150,10 +182,11 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
   }));
 
   let planView: PlanView | undefined;
-  if (target && withPlan) {
+  if (chosen && route && target && withPlan) planView = routeView(text, cfg, state, route, withBase(target), chosen.pick.curve, goal, chosen.choices);
+  else if (target && withPlan) {
     const t1 = Date.now();
     const tg = withBase(target);
-    const limits = auto ? AUTO_LIMITS : MAIN_LIMITS;
+    const limits = MAIN_LIMITS;
     const key = planKey(text, tg, cfg, limits);
     if (mainPlan?.key !== key) {
       mainPlan = undefined; // free the old one before building
@@ -167,14 +200,14 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     const sim = mp.costs && costStats(mp.costs, budget);
     const restartAt = tg.basePrice! + pl.fromScratch;
     planView = {
-      name: target.name ?? 'My target', auto: !!auto, autoSpec: auto && { pool: auto.pool, mods: auto.requirements.map((r) => ({ match: r.label, ids: r.mods })) },
+      name: target.name ?? 'My target',
       expected: reachable ? pl.expected : NaN, fromScratch: pl.fromScratch, done: pl.done,
       status: target.requirements.map((r, i) => ({ label: r.label, status: pl.status[i] })),
       ranked: (reachable ? pl.ranked : []).slice(0, 12).map((r: RankedAction) => ({
         label: r.label, items: r.items, expected: r.expected, cost: r.cost, costEstimate: r.costEstimate, pDone: r.pDone, pGain: r.pGain, pLoss: r.pLoss,
         outcomes: r.outcomes.slice(0, 6),
       })),
-      path: pl.path.map((p) => ({ action: p.action, expected: p.expected })), states: pl.states, truncated: pl.truncated,
+      path: pl.path.map((p) => ({ action: p.action, items: p.items, expected: p.expected })), states: pl.states, truncated: pl.truncated,
       approx: pl.approx, priceEstimates: pl.priceEstimates,
       sim: sim && { budget, pWithinBudget: sim.pWithinBudget, p50: sim.p50, p90: sim.p90, mean: sim.mean },
       need: target.need ?? target.requirements.length, basePrice: tg.basePrice,
@@ -199,8 +232,94 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
     score: advisor.score(state),
     dps: d && { phys: d.phys, ele: d.ele, aps: d.aps, total: d.total },
     advice: { verdict: adv.verdict, doNow: adv.doNow && optView(adv.doNow), waitFor: adv.waitFor && optView(adv.waitFor), options: adv.options.slice(0, 30).map(optView), reserve: adv.reserve },
-    grade: safe(() => gradeItem(game!, state)), goals: fittingGoals(cfg, state), qualityTip: safe(() => qualityTip(game!, state, goal)),
-    odds, plan: planView, autoPlan: !!auto, tracking: tracking(cfg), ms: Date.now() - t0,
+    grade: safe(() => gradeItem(game!, state, goalsFor(cfg, state))), qualityTip: safe(() => qualityTip(game!, state, goal)),
+    odds, plan: planView, autoPlan: !!auto, marketProbes: cands.length ? cands.map((c) => c.probe) : undefined, tracking: tracking(cfg), ms: Date.now() - t0,
+  };
+}
+
+/**
+ * Best-route plan of an endgame base. With the market curve, an item's worth is what comparable items sell for on
+ * trade (exalts, one for one against the spend): the plan stops when no move adds more than it costs, and says when a
+ * fresh base is not worth crafting at all. Without it, goal points are valued so that a craft from a white base spends
+ * the budget on average.
+ */
+/** How a route is valued: its market curve (exalts, one for one against the spend), else its goal points at the rate
+ *  that makes a craft from white spend the budget. Also the plan key part. */
+function valueOf(cfg: Config, state: ItemState, route: BestRoute, curve: MarketCurve | undefined, basePrice?: number) {
+  const n = route.probes.length, budget = budgetEx(cfg);
+  if (!curve) return { spec: { points: route.points, budget }, key: ['budget', budget] as unknown[] };
+  // The curve counts requirements, not which: "2 of 5" is mostly cheap pairs, while this item's two may be the dear
+  // ones. A price check of the item itself is what stopping sells it for, and the floor of the items the craft makes
+  // from it while they keep all its modifiers (the planner's startPoints).
+  const anchor = state.rarity !== 'normal' && cfg.itemPrice && cfg.itemPrice > 0 ? cfg.itemPrice : 0;
+  const points = (st: ReqStatus[]) => curve.values[Math.min(n, metCount(st))] ?? 0;
+  // A white base sells for its own price (a price check of it), whatever a junk item of no requirement fetches.
+  return {
+    spec: { points, rate: 1, whitePoints: basePrice, startPoints: anchor || undefined },
+    key: ['market', curve.key, curve.values, basePrice ?? null, anchor] as unknown[],
+  };
+}
+
+type Cand = { goal: Goal; route: BestRoute; probe: MarketProbe; curve?: MarketCurve };
+/**
+ * The route worth the most: with trade prices, each priced route is planned quickly and the one whose expected worth
+ * when done, minus what it spends, is highest wins (the item's own modifiers count where they serve). Without prices
+ * for the route the item leans to most, that route: another one is never picked only because it has prices.
+ */
+function bestOf(text: string, cfg: Config, state: ItemState, cands: Cand[], basePrice?: number): { pick: Cand; choices?: { goal: string; net: number }[] } {
+  const priced = cands.filter((c) => c.curve);
+  if (!cands[0].curve || priced.length < 2) return { pick: cands[0] };
+  const choices = priced.map((c) => {
+    const tg = withBase({ ...c.route.target, basePrice });
+    const v = valueOf(cfg, state, c.route, c.curve, basePrice);
+    const key = planKey(text, tg, cfg, CHOICE_LIMITS, v.key);
+    let net = choiceCache.get(key);
+    if (net === undefined) {
+      const s = safe(() => plan(game!, state, tg, { ...planOpts(cfg), ...CHOICE_LIMITS, value: v.spec }).value);
+      net = s ? s.rate * s.final - s.spend : -Infinity;
+      if (choiceCache.size > 200) choiceCache.delete(choiceCache.keys().next().value!);
+      choiceCache.set(key, net);
+    }
+    return { c, net };
+  });
+  const best = choices.reduce((a, b) => (b.net > a.net ? b : a));
+  return { pick: best.c, choices: choices.map((x) => ({ goal: x.c.goal.label, net: x.net })) };
+}
+
+function routeView(text: string, cfg: Config, state: ItemState, route: BestRoute, tg: Target, curve: MarketCurve | undefined, goal: Goal, choices?: { goal: string; net: number }[]): PlanView {
+  const t1 = Date.now();
+  const budget = budgetEx(cfg);
+  const v0 = valueOf(cfg, state, route, curve, tg.basePrice), value = v0.spec;
+  const key = planKey(text, tg, cfg, AUTO_LIMITS, v0.key);
+  if (mainPlan?.key !== key) {
+    mainPlan = undefined; // free the old one before building
+    mainPlan = { key, plan: plan(game!, state, tg, { ...planOpts(cfg), ...AUTO_LIMITS, value }) };
+  }
+  const mp = mainPlan, pl = mp.plan, v = pl.value!;
+  if (!v.stop) mp.costs ??= pl.costs(1500);
+  const sim = mp.costs && costStats(mp.costs, budget);
+  const basePrice = tg.basePrice ?? 0;
+  const met = metCount(pl.status);
+  return {
+    name: tg.name ?? 'Best route', auto: true,
+    autoSpec: { pool: tg.pool, mods: tg.requirements.map((r) => ({ match: r.label, ids: r.mods })) },
+    expected: v.spend, fromScratch: v.fresh.spend, done: v.stop,
+    status: tg.requirements.map((r, i) => ({ label: r.label, status: pl.status[i] })),
+    ranked: pl.ranked.slice(0, 12).map((r: RankedAction) => ({
+      label: r.label, kind: r.action.kind, items: r.items, expected: r.expected, cost: r.cost, costEstimate: r.costEstimate, pDone: r.pDone, pGain: r.pGain, pLoss: r.pLoss,
+      outcomes: r.outcomes.slice(0, 6), final: r.final, spend: r.spend, net: r.net,
+    })),
+    path: pl.path.map((p) => ({ action: p.action, items: p.items, expected: p.expected })), states: pl.states, truncated: pl.truncated,
+    approx: pl.approx, priceEstimates: pl.priceEstimates,
+    sim: sim && { budget, pWithinBudget: sim.pWithinBudget, p50: sim.p50, p90: sim.p90, mean: sim.mean },
+    need: tg.requirements.length, basePrice,
+    restart: pl.ranked[0]?.action.kind === 'restart',
+    route: {
+      goal: goal.label, choices, unit: curve ? 'ex' : goal.unit, market: !!curve, rate: v.rate, now: v.now, final: v.final, spend: v.spend, full: v.full, stop: v.stop,
+      fresh: { final: v.fresh.final, spend: v.fresh.spend, net: v.rate * v.fresh.final - v.fresh.spend - basePrice, stop: v.fresh.stop },
+      totals: curve?.totals, urls: curve?.urls, estimated: curve?.estimated, values: curve?.values, met, budget,
+    },
+    errors: [], ms: Date.now() - t1,
   };
 }
 
@@ -279,9 +398,14 @@ function laddersFor(text: string) {
 
 /** The Well of Souls options read on screen, judged on the last copied item when it is the one in the Well. The
  *  copied item gets the goal the panel shows for it; a bare base gets the goal chip when it fits, else its class's. */
-function well(panel: WellPanel, text: string, cfg: Config): WellReading {
+function well(panel: WellPanel, text: string, cfg: Config, goalId?: string): WellReading {
   const item = text && isItemText(text) ? safe(() => load(text).state) : undefined;
-  return rateWellOptions(game!, panel, item, (s, copied) => (copied || goalChip(cfg, s) !== 'auto' ? goalOf(cfg, s) : defaultGoal(game!, s)));
+  // The best route is picked by the other engine: this one knows its goal by id only.
+  const panelGoal = (s: ItemState) => (followed?.text === text && (!goalId || followed.goal.id === goalId) ? followed.goal
+    : goalId ? safe(() => candidateRoutes(cfg, s).find((c) => c.goal.id === goalId)?.goal) : undefined);
+  const goalFor = (s: ItemState, copied: boolean) => (!copied ? profileGoal(defaultGoal(game!, s), { attack: cfg.attackKind }, s.pool)
+    : panelGoal(s) ?? (followed?.text === text ? followed.goal : goalOf(cfg, s)));
+  return rateWellOptions(game!, panel, item, goalFor);
 }
 
 parentPort!.on('message', (m: WorkerRequest) => {
@@ -290,13 +414,13 @@ parentPort!.on('message', (m: WorkerRequest) => {
     switch (m.type) {
       case 'init': game = new Game(JSON.parse(readFileSync(m.dataPath, 'utf8'))); result = { pools: Object.keys(game.data.pools).length, patch: game.data.meta.patch }; break;
       case 'prices': prices = m.table as PriceTable; pricesVersion++; mainPlan = undefined; altCache.clear(); result = true; break;
-      case 'analyze': result = analyze(m.text, m.config, m.withPlan); break;
+      case 'analyze': result = analyze(m.text, m.config, m.withPlan, m.whatIf); break;
       case 'spend': result = spend(m.text, m.config); break;
       case 'ladders': result = laddersFor(m.text); break;
       case 'alternative': result = alternative(m.text, m.config, m.index); break;
       case 'resolveTarget': result = resolveTarget(game!, m.spec); break;
       case 'catalog': result = catalog(); break;
-      case 'well': result = well(m.panel, m.text, m.config); break;
+      case 'well': result = well(m.panel, m.text, m.config, m.goalId); break;
     }
     parentPort!.postMessage({ id: m.id, result });
   } catch (e) {
