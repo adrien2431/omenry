@@ -52,7 +52,7 @@ export interface LadderInfo { key: string; side: Side; families: string[]; label
 export function ladders(game: Game, poolKey: string): LadderInfo[] {
   const p = game.pool(poolKey);
   const all = new Map<string, ModDef>();
-  for (const e of [...p.normal, ...p.desecrated, ...p.otherworldly]) all.set(e.mod, game.mod(e.mod));
+  for (const e of [...p.normal, ...p.desecrated, ...p.otherworldly, ...(p.bloodforged ?? [])]) all.set(e.mod, game.mod(e.mod));
   // Essence mods made for another base type (Enhancement's "% increased Armour" in an evasion pool) are left out.
   const tagSets = p.bases.map((n) => new Set(game.base(n)?.tags ?? []));
   const byEssence = new Map<string, ModDef[]>();
@@ -64,7 +64,7 @@ export function ladders(game: Game, poolKey: string): LadderInfo[] {
   const groups = new Map<string, ModDef[]>();
   for (const m of all.values()) {
     if (m.side === 'corrupted') continue;
-    const k = Game.ladderKey(m) + (m.domain === 'desecrated' ? '|d' : '');
+    const k = Game.ladderKey(m) + (m.domain === 'desecrated' ? '|d' : m.domain === 'conquerors' ? '|b' : '');
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k)!.push(m);
   }
@@ -153,6 +153,8 @@ export function resolveTarget(game: Game, spec: TargetSpec): { target?: Target; 
   };
 }
 
+const hasFractured = (s: ItemState) => s.mods.some((m) => m.fractured);
+
 /** Per-requirement status of an item. A modifier satisfies at most one requirement. */
 export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStatus[]; met: number; done: boolean; junk: number[] } {
   const used = new Set<number>();
@@ -169,6 +171,9 @@ export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStat
     if (j >= 0) status[i] = s.mods[j].fractured ? 'blocked' : 'wrong';
     // Item level gates random rolls, not essences: an essence modifier stays reachable on a low item level.
     else if (t.requirements[i].mods.every((id) => game.mod(id).level > s.ilvl && !game.isEssenceMod(s.pool, id))) status[i] = 'blocked';
+    // Bloodforged modifiers only come from a reforge, and an item with a fractured modifier cannot be marked.
+    else if (hasFractured(s) && t.requirements[i].mods.every((id) => game.mod(id).domain === 'conquerors')
+      && !s.marks?.some((m) => m.tier === 'blood')) status[i] = 'blocked';
   });
   const met = status.filter((x) => x === 'ok' || x === 'locked').length;
   const junk = s.mods.map((_, k) => k).filter((k) => !used.has(k));

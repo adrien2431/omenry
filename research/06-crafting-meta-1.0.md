@@ -11,13 +11,16 @@ League week 1, patch 1.0.0b Hotfix 3 (15 Dec): no hotfix touched crafting. Guide
 - Catalysing Exaltation boosts only the first mod, so skip Greater Exaltation with it.
 - Recombinators and Omen of Recombination are gone (0.5); Omen of Corruption no longer drops.
 
-## New in 1.0, not modelled yet: Reforging
+## New in 1.0: Reforging (modelled since 2026-12-17, see docs/1.0-update.md)
 - A Forgemark replaces a mod you choose; at the bench each mark becomes a random fractured mod from the item's normal pool.
   Rares only, one reforge per item; an item with a fractured mod cannot be reforged and a reforged item cannot be fractured.
 - Tiers: base / Greater (min mod level 35) / Perfect (min mod level 50). Weapons and quivers Crimson / Sanguine / Sovereign Iron;
   armour and belts Scarlet / Incurable / Undying Hide; jewellery Vermilion / Auric / Eternal Gold.
 - Bloodvials (Komaki weapons, Eldra armour, Rithva jewellery, Sevira amulet or belt) mark a suffix: a "Bloodforged" mod, min level 65.
-- Open questions: which bench does it, whether Forgemarks are capped at item level 64, and whether the new mod keeps the side.
+- Bench: Varric's Reforging Bench (Act 1 quest Forged in Blood). Keyword text: "Items can hold any number of Forgemarks, but not if they already have a Fractured Modifier".
+- Bloodforged pools from RePoE match the community counts: Eldra 17, Rithva 11, Sevira 13 (Komaki 26 in RePoE: its two sceptre mods use a `scepter` tag no sceptre base has).
+- Expert trick the planner finds by itself: Scarlet Hide (~1.4 ex) on unwanted suffixes locks them as fractured junk, so later Exalts / Chaos only hit prefixes.
+- Still open: whether the new mod keeps the side (assumed yes), whether base materials are capped at item level 64 (assumed no).
 - Prices are under poe.ninja's `Forgemarks` type (fetched since this note).
 
 ## Expert routes (sources below)

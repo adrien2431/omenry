@@ -1,5 +1,5 @@
-patch 1.0.0.4 (RePoE)  built 2026-12-15T14:12:15.484Z
-pools 66  mods 2233  bases 1880  essences 95
+patch 1.0.0.4 (RePoE)  built 2026-12-17T19:41:13.924Z
+pools 66  mods 2298  bases 1880  essences 95
 
 Equipment classes with no pool rule (add them to CLASS_TO_PAGE in build.ts):
   none
@@ -53,6 +53,12 @@ Pools where under half the weights are known (poe2db weight 1 = unknown):
   Traps: 0%
   Two_Hand_Axes: 0%
   Two_Hand_Swords: 0%
+
+Bloodforged suffixes per Bloodvial (1.0 Reforging, all classes):
+  Bloodvial of Eldra: 17 modifiers
+  Bloodvial of Komaki: 26 modifiers
+  Bloodvial of Rithva: 11 modifiers
+  Bloodvial of Sevira: 13 modifiers
 
 Unmatched poe2db rows: 0 (see unmatched.txt)
 Ambiguous poe2db rows (several RePoE mods fit, the first id is kept): 0

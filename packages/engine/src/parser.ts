@@ -18,6 +18,26 @@ export interface ParsedMod {
   ranges: [number, number][]; // tier range per value when shown "v(min-max)"
   /** The same ranges, per line (a line with a fixed value and one with a range stay apart). */
   lineRanges?: [number, number][][];
+  /** 1.0 Reforging: a Forgemark ("Perfect Forgemark (Armour)") or Bloodmark ("Bloodmarked by Eldra") line. Alone in its
+   *  block it is the mark waiting for the bench; "upgrade" (Upgrading Forgemark) sits on the mod it will raise. */
+  mark?: { tier: 'normal' | 'greater' | 'perfect' | 'upgrade' | 'blood'; vial?: string };
+}
+
+/** Trade site stat texts (explicit.forgemarked): "Forgemark (Weapons)", "Greater Forgemark (Armour)", "Perfect Forgemark
+ *  (Jewellery)", "Forgemark (Jewel)", "Upgrading Forgemark (Armour)", "Bloodmarked by Eldra", "Bloodmarked by Sevira
+ *  (Jewellery)". */
+const FORGEMARK_LINE = /^(Greater |Perfect |Upgrading )?Forgemark(?: \((?:Weapons?|Armour|Jewellery|Jewels?)\))?$/i;
+const BLOODMARK_LINE = /^Bloodmarked by (Komaki|Eldra|Rithva|Sevira)(?: \([^)]*\))?$/i;
+export function markOf(line: string): ParsedMod['mark'] | undefined {
+  const l = stripMarkup(line).replace(/(\s+\((?:fractured|crafted|desecrated)\))+$/, '').trim();
+  const f = FORGEMARK_LINE.exec(l);
+  if (f) {
+    const w = (f[1] ?? '').trim().toLowerCase();
+    return { tier: w === 'upgrading' ? 'upgrade' : w === 'greater' || w === 'perfect' ? w : 'normal' };
+  }
+  const b = BLOODMARK_LINE.exec(l);
+  if (b) return { tier: 'blood', vial: `Bloodvial of ${b[1][0].toUpperCase()}${b[1].slice(1).toLowerCase()}` };
+  return undefined;
 }
 
 export interface ParsedItem {
@@ -182,6 +202,8 @@ function parseModSection(sec: string[], item: ParsedItem) {
     if (/^Desecrated (Prefix|Suffix)$/.test(l)) { cur.unrevealed = true; cur.desecrated = true; continue; }
     if (/^\(.*\)$/.test(l)) continue; // reminder text
     if (/^Cannot be Fractured\.?$/i.test(l)) continue; // 1.0: desecrated mods say so (not a stat line)
+    const mark = markOf(l);
+    if (mark) { cur.mark = mark; if (/\(fractured\)$/.test(l)) cur.fractured = true; continue; }
     addLine(cur, l);
   }
   flush();

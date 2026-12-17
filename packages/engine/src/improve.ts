@@ -1,8 +1,8 @@
 // "Improve" mode: with the currency I have, what should I click next to make this item better for my goal?
 import type { ModDef, Side } from './data-types.ts';
 import { Game } from './game.ts';
-import { apply, actionItems, bonesFor, describeAction, LEGACY_OMENS, type Action, type OmenId, type Strength, type Outcome } from './actions.ts';
-import { type ItemState, type Bone, stateKey, openSlots, isFlaskPool } from './state.ts';
+import { apply, actionItems, bloodvialsFor, bonesFor, describeAction, forgeMaterial, LEGACY_OMENS, type Action, type OmenId, type Strength, type Outcome } from './actions.ts';
+import { type ItemState, type Bone, stateKey, openSlots, isFlaskPool, hasPendingMarks } from './state.ts';
 import { score, type Goal } from './score.ts';
 import { priceOf, type PriceTable } from './prices.ts';
 import { labelOf } from './target.ts';
@@ -20,6 +20,8 @@ export interface AdviceOptions {
   /** Do not suggest items worth more than this (exalts) unless the player allows it. */
   maxItemValue?: number;
   allowLegacyOmens?: boolean;
+  /** 1.0 Reforging moves (Forgemarks, Bloodvials); default on. */
+  reforge?: boolean;
   samples?: number;
   seed?: number;
 }
@@ -79,13 +81,14 @@ function mulberry32(a: number) {
 }
 
 /** Actions worth considering to improve an item (not to reach an exact target). */
-export function improveActions(game: Game, s: ItemState, allowLegacy = false): Action[] {
+export function improveActions(game: Game, s: ItemState, allowLegacy = false, reforge = true): Action[] {
   const out: Action[] = [];
   const ok = (os: OmenId[]) => allowLegacy || os.every((o) => !LEGACY_OMENS.has(o));
   const push = (a: Action) => { if (ok(a.omens)) out.push(a); };
   const st: Strength[] = ['normal', 'greater', 'perfect'];
   const ess = (perfect: boolean) => [...new Set(game.pool(s.pool).essences.filter((e) => e.perfect === perfect).map((e) => e.essence))];
   if (s.corrupted || s.sanctified || s.unique) return out;
+  if (hasPendingMarks(s)) { if (s.rarity === 'rare') push({ kind: 'reforge', marks: [], omens: [] }); return out; }
   if (s.mods.some((m) => m.unrevealed)) { push({ kind: 'reveal', omens: [] }); return out; }
   const flask = isFlaskPool(s.pool); // magic only: no Regal, Alchemy or essence
   if (s.rarity === 'normal') {
@@ -111,6 +114,16 @@ export function improveActions(game: Game, s: ItemState, allowLegacy = false): A
           push({ kind: 'desecrate', bone: b, omens: ['dextral-necromancy'] });
         }
       }
+    }
+    // Reforging, one mark: a Greater or Perfect Forgemark on any modifier (it becomes a fractured one of the same side),
+    // or a Bloodvial on a suffix. Several marks at once are the planner's (Target / Next move).
+    if (reforge && !s.mods.some((m) => m.fractured)) {
+      s.mods.forEach((m, index) => {
+        if (m.desecrated || m.unrevealed) return;
+        const what = game.mod(m.id).affix || undefined;
+        for (const tier of ['greater', 'perfect'] as const) if (forgeMaterial(s.pool, tier)) push({ kind: 'reforge', omens: [], marks: [{ index, tier, what }] });
+        if (m.side === 'suffix') for (const vial of bloodvialsFor(s.pool)) if (game.bloodforged(s.pool, vial).length) push({ kind: 'reforge', omens: [], marks: [{ index, tier: 'blood', vial, what }] });
+      });
     }
   }
   return out;
@@ -208,7 +221,7 @@ export class Advisor {
     const value = this.valuer(this.reserve(s));
     const cur = value(s);
     const res: AdviceOption[] = [];
-    for (const a of improveActions(this.game, s, this.o.allowLegacyOmens)) {
+    for (const a of improveActions(this.game, s, this.o.allowLegacyOmens, this.o.reforge !== false)) {
       const ev = this.evaluate(s, a, value);
       if (ev.illegal || !ev.outs.length) continue;
       const items = actionItems(a, s);

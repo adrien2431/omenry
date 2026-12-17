@@ -48,6 +48,7 @@ describe('references', () => {
         ids.forEach((id) => used.add(id));
       }
       p.essences.forEach((e) => used.add(e.mod));
+      p.bloodforged?.forEach((e) => used.add(e.mod));
     }
     expect(Object.keys(data.mods).filter((id) => !used.has(id))).toEqual([]);
   });

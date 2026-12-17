@@ -14,6 +14,9 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
 
 - **Next move.** The best currency to use now, with the average gain, the chance it gets better or worse, and the
   cost. It also says when a move is worth waiting for, such as an omen you do not have yet.
+- **Reforging (1.0).** Forgemarks (Iron, Hide, Gold, Raw Bloodstone) and Bloodvials (Komaki, Eldra, Rithva, Sevira) are
+  moves like any currency: which modifiers to mark, with which material, and the exact odds of what the Reforging Bench
+  makes of them. Bloodforged modifiers can be picked as targets, and a copied item with marks on it is read as such.
 - **Tier S / A / B / C.** Compares any item, crafted or not, with the best it could roll for its build goal, so you
   know at a glance whether to keep, sell or vendor it.
 - **Price check.** Searches the official trade site like Exiled Exchange 2 does, right beside the moves. You tick

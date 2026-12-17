@@ -42,7 +42,7 @@ interface Api {
 }
 interface GoalInfo { id: string; label: string; unit: string; description?: string }
 interface PriceInfo { league: string; updated: string; divineInEx: number; count: number }
-interface LadderInfo { key: string; side: string; label: string; tiers: number; tierList: TierInfo[]; desecrated: boolean; example: string }
+interface LadderInfo { key: string; side: string; label: string; tiers: number; tierList: TierInfo[]; desecrated: boolean; bloodforged?: string[]; example: string }
 /** One tier of a modifier on this item class: required item level and the low end of its roll. */
 interface TierInfo { tier: number; level: number; min: string }
 /** A modifier of the target being edited. maxTier: accept T1 to this tier. */
@@ -724,7 +724,8 @@ function targetTab() {
           renderTab();
         },
       }, sideBadge(l.side),
-      h('span', { class: 'pick-l' }, hashy(l.label), l.desecrated ? h('span', { class: 'flag desecrated' }, ` ${t('desecrated')}`) : null),
+      h('span', { class: 'pick-l' }, hashy(l.label), l.desecrated ? h('span', { class: 'flag desecrated' }, ` ${t('desecrated')}`) : null,
+        l.bloodforged?.length ? h('span', { class: 'flag fractured', title: l.bloodforged.join(', ') }, ` ${t('Bloodforged')}`) : null),
       o ? h('span', { class: 'pick-odds', title: `${t('Chance the next random modifier (Exalted Orb, no omen) is this one')}${top ? `\n${t('Best tier here')}: T${top.tier} · ${oneIn(top.p)}` : ''}${o.known ? '' : `\n${t('Weight unknown, estimated')}`}` }, oneIn(o.p), o.known ? '' : '?') : h('span'),
       h('span', { class: 'pick-t' }, l.tierList?.length > 1 ? t('{n} tiers', { n: l.tierList.length }) : ''),
       h('span', { class: 'pick-add' }, '+'));
@@ -1095,6 +1096,7 @@ function settingsTab() {
     text('windowTitle', t('Game window'), 'Path of Exile 2'),
     check('allowDesecration', t('Plans may use desecration (bones)')),
     check('allowFracture', t('Plans may use Fracturing Orbs')),
+    check('allowReforge', t('Plans may use Reforging (Forgemarks, Bloodvials)')),
     check('aiEnabled', t('AI coach (runs your local claude)')),
     h('div', { class: 'row' }, h('label', { style: 'width:120px' }, t('AI model')), h('select', { onchange: (e: Event) => void setConfig({ aiModel: (e.target as HTMLSelectElement).value as Config['aiModel'] }) },
       ['haiku', 'sonnet', 'opus'].map((m) => h('option', { value: m, selected: c.aiModel === m }, m)))),

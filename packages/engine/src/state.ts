@@ -18,9 +18,22 @@ export interface ItemMod {
   values?: number[];
   /** For unrevealed mods: how it was desecrated (affects the reveal). */
   veil?: { bone: Bone; lich?: 'ulaman' | 'amanamu' | 'kurgal' };
+  /** Upgrading Forgemark (Crimson Copper, Leather, Silver): the Reforging Bench raises this mod one tier. */
+  upgrade?: boolean;
 }
 
 export type Bone = 'gnawed' | 'preserved' | 'ancient' | 'altered';
+
+/** Forgemark strength (Crimson / Sanguine / Sovereign Iron...) or a Bloodvial's Bloodmark. */
+export type MarkTier = 'normal' | 'greater' | 'perfect' | 'blood';
+
+/** A Forgemark or Bloodmark waiting for the Reforging Bench. It replaced a modifier and holds its slot until then. */
+export interface Mark {
+  side: Side;
+  tier: MarkTier;
+  /** Bloodmarks: the Bloodvial, which picks the Bloodforged pool. */
+  vial?: string;
+}
 
 export interface ItemState {
   base: string;            // base id
@@ -28,6 +41,8 @@ export interface ItemState {
   ilvl: number;
   rarity: Rarity;
   mods: ItemMod[];
+  /** Forgemarks and Bloodmarks not reforged yet (each takes the slot of the modifier it replaced). */
+  marks?: Mark[];
   corrupted?: boolean;
   sanctified?: boolean;
   quality?: number;
@@ -95,19 +110,24 @@ export function caps(s: ItemState): { prefix: number; suffix: number } {
   const base = s.rarity === 'magic' || (s.rarity === 'rare' && isFlaskPool(s.pool)) ? 1 : s.rarity === 'rare' ? (isJewelPool(s.pool) ? 2 : 3) : 0;
   return { prefix: base + (s.extraCaps?.prefix ?? 0), suffix: base + (s.extraCaps?.suffix ?? 0) };
 }
-export function count(s: ItemState, side: Side) { return s.mods.filter((m) => m.side === side).length; }
+export function count(s: ItemState, side: Side) {
+  return s.mods.filter((m) => m.side === side).length + (s.marks?.filter((m) => m.side === side).length ?? 0);
+}
+/** Anything the Reforging Bench would change: a Forgemark, a Bloodmark or an Upgrading Forgemark. */
+export function hasPendingMarks(s: ItemState) { return !!s.marks?.length || s.mods.some((m) => m.upgrade); }
 export function openSlots(s: ItemState) {
   const c = caps(s);
   return { prefix: c.prefix - count(s, 'prefix'), suffix: c.suffix - count(s, 'suffix') };
 }
 
 export function stateKey(s: ItemState): string {
-  const ms = s.mods.map((m) => `${m.side[0]}:${m.id}${m.fractured ? '!' : ''}${m.crafted ? '*' : ''}${m.unrevealed ? `?${m.veil?.bone ?? ''}${m.veil?.lich ?? ''}` : m.desecrated ? '~' : ''}`).sort();
-  return `${s.rarity}|${s.corrupted ? 'C' : ''}${s.sanctified ? 'S' : ''}|${ms.join(',')}`;
+  const ms = s.mods.map((m) => `${m.side[0]}:${m.id}${m.fractured ? '!' : ''}${m.crafted ? '*' : ''}${m.upgrade ? '^' : ''}${m.unrevealed ? `?${m.veil?.bone ?? ''}${m.veil?.lich ?? ''}` : m.desecrated ? '~' : ''}`).sort();
+  const mk = s.marks?.length ? `|${s.marks.map((m) => `${m.side[0]}${m.tier}${m.vial ?? ''}`).sort().join(',')}` : '';
+  return `${s.rarity}|${s.corrupted ? 'C' : ''}${s.sanctified ? 'S' : ''}|${ms.join(',')}${mk}`;
 }
 
 export function clone(s: ItemState): ItemState {
-  return { ...s, mods: s.mods.map((m) => ({ ...m })) };
+  return { ...s, mods: s.mods.map((m) => ({ ...m })), ...(s.marks ? { marks: s.marks.map((m) => ({ ...m })) } : {}) };
 }
 
 export interface ResolveResult {
@@ -133,10 +153,18 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
   const rarity: Rarity = item.rarity === 'Magic' ? 'magic' : item.rarity === 'Rare' ? 'rare' : 'normal';
   if (item.rarity === 'Unique') warnings.push('Unique items cannot be crafted with affix currency.');
   const mods: ItemMod[] = [];
-  let moved = 0, outside = 0;
+  const marks: Mark[] = [];
+  let moved = 0, outside = 0, upgrades = 0;
   let extraCaps: { prefix: number; suffix: number } | undefined;
   for (const pm of item.mods) {
     const side = pm.kind as Side;
+    // A Forgemark or Bloodmark replaced the modifier: it holds the slot until the Reforging Bench. An Upgrading
+    // Forgemark stays on its modifier (read below, flagged).
+    if (pm.mark && pm.mark.tier !== 'upgrade') {
+      marks.push({ side: pm.mark.tier === 'blood' ? 'suffix' : side, tier: pm.mark.tier, ...(pm.mark.vial ? { vial: pm.mark.vial } : {}) });
+      continue;
+    }
+    if (pm.mark?.tier === 'upgrade' && !pm.lines.length) { upgrades++; continue; }
     // Ancient (Potent) Liquid Contempt on a jewel: "+1 Prefix/Suffix Modifier allowed", fractured since 1.0 (notes
     // 2936). Not in the game data: one more slot on the named side, and the mod itself keeps its own slot for good.
     const allowed = pm.lines.length === 1 ? /^\+1 (Prefix|Suffix) Modifiers? allowed$/i.exec(pm.lines[0].trim()) : null;
@@ -177,8 +205,11 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
       ...(pm.fractured ? { fractured: true } : {}),
       ...(pm.desecrated ? { desecrated: true } : {}),
       ...(pm.crafted || (game.isEssenceMod(base.pool, id) && !game.inNormalPool(base.pool, id)) ? { crafted: true } : {}),
+      ...(pm.mark?.tier === 'upgrade' ? { upgrade: true } : {}),
     });
   }
+  if (upgrades) warnings.push(`${upgrades} Upgrading Forgemark(s) not tied to a modifier in the copy; the reforge odds ignore them.`);
+  if (marks.length) warnings.push(`${marks.length} Forgemark/Bloodmark(s) wait for the Reforging Bench: each becomes a random fractured modifier there.`);
   if (unmatched.length) warnings.push(`${unmatched.length} modifier(s) not recognised; odds ignore them.`);
   if (moved) warnings.push(`${moved} modifier(s) changed side since the game data was built; odds may be off until Omenry updates.`);
   if (outside) warnings.push(`${outside} modifier(s) are not in Omenry's modifier pool for this base yet; odds may be off until Omenry updates.`);
@@ -193,7 +224,7 @@ export function resolveItem(game: Game, item: ParsedItem): ResolveResult {
       corrupted: item.corrupted || undefined, sanctified: item.sanctified || undefined, quality: item.quality || undefined,
       catalyst: item.qualityTags.length ? item.qualityTags : undefined,
       ...(Object.keys(fixed).length ? { fixed } : {}), ...(item.rarity === 'Unique' ? { unique: true } : {}),
-      ...(extraCaps ? { extraCaps } : {}),
+      ...(extraCaps ? { extraCaps } : {}), ...(marks.length ? { marks } : {}),
     },
     warnings, unmatched,
   };

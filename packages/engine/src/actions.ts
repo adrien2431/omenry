@@ -2,7 +2,7 @@
 import type { Side, ModDef } from './data-types.ts';
 import { Game } from './game.ts';
 import { eligible, spawnable, totalWeight, type PoolOptions } from './pool.ts';
-import { type ItemState, type ItemMod, type Bone, clone, count, caps, openSlots, stateKey, VEILED, isJewelPool, isFlaskPool, isArmourPool } from './state.ts';
+import { type ItemState, type ItemMod, type Bone, type Mark, type MarkTier, clone, count, caps, openSlots, stateKey, VEILED, isJewelPool, isFlaskPool, isArmourPool, hasPendingMarks } from './state.ts';
 
 export type Strength = 'normal' | 'greater' | 'perfect';
 
@@ -43,7 +43,60 @@ export type Action =
   | { kind: 'desecrate'; bone: Bone; omens: OmenId[] }
   | { kind: 'reveal'; omens: OmenId[] }
   | { kind: 'fracture'; omens: OmenId[] }
-  | { kind: 'flux'; element: FluxElement; omens: OmenId[] };
+  | { kind: 'flux'; element: FluxElement; omens: OmenId[] }
+  /** Puts these marks on the item, then reforges it at the Reforging Bench (marks already on the item included). */
+  | { kind: 'reforge'; marks: MarkPlan[]; omens: OmenId[] };
+
+/** One mark to apply: which modifier (index in the item's mods) it replaces, with which material. `what` names the
+ *  modifier for the label ("Hale"). */
+export interface MarkPlan { index: number; tier: MarkTier; vial?: string; what?: string }
+
+// ---- 1.0 Reforging (Conquerors of Wraeclast) ----
+// RePoE 1.0.0.4 base items: "Applies a [Forgemark|Perfect Forgemark] in place of a modifier of your choice on a Weapon or
+// Quiver" (Sovereign Iron); "Applies a [Bloodmark] in place of a suffix modifier of your choice on an Armour Item"
+// (Bloodvial of Eldra, "left click an armour or belt"). Game keywords: "Forgemarks are unfinished modifiers which can be
+// revealed by Reforging the item in the Reforging Bench", into Fractured Modifiers; "Items can hold any number of
+// Forgemarks, but not if they already have a Fractured Modifier"; "Greater / Perfect Forgemarks transform into Fractured
+// Modifiers with a Minimum Modifier Level of 35 / 50". The mark placeholders are ReforgedPrefix / ReforgedSuffix mods,
+// so a mark keeps the side of the modifier it replaced. Rare items only (poe2db: "on Rare Armour or Belts").
+// A Bloodmark (one per item, suffixes only) becomes a Bloodforged "of Blood" suffix of its vial (RePoE domain
+// "conquerors", level 65, all weight 1). Desecrated modifiers cannot be fractured, so they cannot be marked.
+
+export type ForgeClass = 'weapon' | 'armour' | 'jewellery' | 'jewel';
+export const FORGE_MATERIALS: Record<ForgeClass, Partial<Record<Strength, string>>> = {
+  weapon: { normal: 'Crimson Iron', greater: 'Sanguine Iron', perfect: 'Sovereign Iron' },
+  armour: { normal: 'Scarlet Hide', greater: 'Incurable Hide', perfect: 'Undying Hide' },
+  jewellery: { normal: 'Vermilion Gold', greater: 'Auric Gold', perfect: 'Eternal Gold' },
+  jewel: { normal: 'Raw Bloodstone' },
+};
+export const FORGE_FLOORS: Record<Strength, number> = { normal: 0, greater: 35, perfect: 50 };
+/** Bloodvials and the classes they go on (base item descriptions and directions). */
+export const BLOODVIALS: Record<string, ForgeClass[]> = {
+  'Bloodvial of Komaki': ['weapon'], 'Bloodvial of Eldra': ['armour'], 'Bloodvial of Rithva': ['jewellery'], 'Bloodvial of Sevira': ['jewellery', 'armour'],
+};
+const BLOODVIAL_POOLS: Record<string, RegExp> = {
+  'Bloodvial of Rithva': /^(Rings|Amulets)$/, 'Bloodvial of Sevira': /^(Amulets|Belts)$/,
+};
+
+/** Which Forgemark materials an item class takes: Iron for weapons and quivers, Hide for armour and belts, Gold for
+ *  amulets and rings, Raw Bloodstone for jewels; flasks and charms take none. */
+export function forgeClass(pool: string): ForgeClass | null {
+  if (isFlaskPool(pool)) return null;
+  if (isJewelPool(pool)) return 'jewel';
+  if (/^(Rings|Amulets)$/.test(pool)) return 'jewellery';
+  if (pool === 'Belts' || isArmourPool(pool)) return 'armour';
+  return 'weapon';
+}
+export function forgeMaterial(pool: string, tier: Strength): string | undefined {
+  const c = forgeClass(pool);
+  return c ? FORGE_MATERIALS[c][tier] : undefined;
+}
+/** Bloodvials that can mark this class. */
+export function bloodvialsFor(pool: string): string[] {
+  const c = forgeClass(pool);
+  return Object.entries(BLOODVIALS).filter(([v, cs]) => c && cs.includes(c) && (!BLOODVIAL_POOLS[v] || BLOODVIAL_POOLS[v].test(pool))).map(([v]) => v);
+}
+const MARK_NAMES: Record<MarkTier, string> = { normal: 'Forgemark', greater: 'Greater Forgemark', perfect: 'Perfect Forgemark', blood: 'Bloodmark' };
 
 /** Elemental Fluxes. Void Flux (to Chaos Resistance) is not modelled: chaos resistance tiers do not line up with the
  *  elemental ones, and "equivalent" is not defined for it. */
@@ -102,6 +155,12 @@ export function actionItems(a: Action, s: ItemState): string[] {
       out.push(a.bone === 'altered' ? 'Altered Collarbone' : `${cap(a.bone)} ${cls ?? 'Jawbone'}`); break;
     }
     case 'reveal': break;
+    case 'reforge':
+      for (const m of a.marks) {
+        const n = m.tier === 'blood' ? m.vial : forgeMaterial(s.pool, m.tier);
+        if (n) out.push(n);
+      }
+      break;
   }
   for (const o of a.omens) out.push(OMEN_NAMES[o]);
   return out;
@@ -119,6 +178,16 @@ export function describeAction(a: Action, s?: ItemState): string {
     case 'flux': return FLUX_NAMES[a.element];
     case 'desecrate': return `${s ? actionItems(a, s)[0] : `${a.bone} bone`}${om}`;
     case 'reveal': return `Reveal at the Well of Souls${om}`;
+    case 'reforge': {
+      if (!a.marks.length) return 'Reforge at the Reforging Bench';
+      const parts = a.marks.map((m) => {
+        const mat = m.tier === 'blood' ? m.vial : s ? forgeMaterial(s.pool, m.tier) : MARK_NAMES[m.tier];
+        const mod = s?.mods[m.index];
+        const on = m.what ? `"${m.what}"` : mod ? `the ${mod.side}` : 'a modifier';
+        return `${mat} on ${on}`;
+      });
+      return `${parts.join(' + ')}, then reforge`;
+    }
   }
 }
 
@@ -196,6 +265,9 @@ export function apply(game: Game, s: ItemState, a: Action, opt: ApplyOptions = {
   if (s.sanctified) return illegal('Sanctified items cannot be modified.');
   if (s.unique) return illegal('Unique items cannot be crafted with currency.');
   if (isFlaskPool(s.pool) && (a.kind === 'regal' || a.kind === 'alchemy' || a.kind === 'essence')) return illegal('Flasks and charms cannot be Rare.');
+  if (a.kind === 'reforge') return applyReforge(game, s, a, opt);
+  // Marks wait for the bench: Omenry plans the reforge first (the expert order: settle the locked mods, then craft).
+  if (hasPendingMarks(s)) return illegal('Reforge the marked modifiers at the Reforging Bench first.');
   const open = openSlots(s);
   switch (a.kind) {
     case 'transmute': {
@@ -315,6 +387,122 @@ function applyFlux(game: Game, s: ItemState, a: Extract<Action, { kind: 'flux' }
     outs.push({ state: n, p: 1 / idx.length });
   }
   return { legal: true, outcomes: merge(outs) };
+}
+
+/** The Bloodforged mods a Bloodmark of this vial can become on this item: its class pool, item level 65+ (their level),
+ *  the base's spawn tags, and families still free. */
+export function bloodforgedCandidates(game: Game, s: ItemState, vial: string): ModDef[] {
+  const tags = new Set(game.base(s.base)?.tags ?? []);
+  const present = new Set<string>();
+  for (const im of s.mods) {
+    if (im.id === VEILED) continue;
+    const m = game.mod(im.id);
+    m.families.forEach((f) => present.add(f));
+    m.addsTags.forEach((t) => tags.add(t));
+  }
+  return game.bloodforged(s.pool, vial).filter((m) => m.level <= s.ilvl && spawnable(m.spawn, tags) && !m.families.some((f) => present.has(f)));
+}
+
+/** Upgrading Forgemark: "raise the tier of the Forgemarked modifiers by 1 level" (the next better tier of its ladder). */
+function upgradeOf(game: Game, pool: string, id: string): ModDef | undefined {
+  const ladder = game.ladder(pool, Game.ladderKey(game.mod(id)));
+  const i = ladder.findIndex((m) => m.id === id);
+  return i > 0 ? ladder[i - 1] : undefined;
+}
+
+const fractureLast = (o: Outcome): Outcome => { o.state.mods[o.state.mods.length - 1].fractured = true; return o; };
+
+/** Marks the chosen modifiers, then reforges: every mark (new or already on the item) becomes a fractured modifier. */
+function applyReforge(game: Game, s: ItemState, a: Extract<Action, { kind: 'reforge' }>, opt: ApplyOptions): ApplyResult {
+  if (s.rarity !== 'rare') return illegal('Forgemarks and Bloodmarks go on Rare items.');
+  const cls = forgeClass(s.pool);
+  if (!cls) return illegal('Flasks and charms cannot be reforged.');
+  if (a.marks.length && s.mods.some((m) => m.fractured)) return illegal('An item with a fractured modifier cannot be marked.');
+  const picked = new Set<number>();
+  const marks: Mark[] = (s.marks ?? []).map((m) => ({ ...m }));
+  for (const m of a.marks) {
+    const mod = s.mods[m.index];
+    if (!mod || picked.has(m.index)) return illegal('Each mark replaces a different modifier.');
+    picked.add(m.index);
+    if (mod.desecrated || mod.unrevealed) return illegal('Desecrated modifiers cannot be marked: they cannot be fractured.');
+    if (mod.upgrade) return illegal('This modifier already carries an Upgrading Forgemark.');
+    if (m.tier === 'blood') {
+      if (!m.vial || !bloodvialsFor(s.pool).includes(m.vial)) return illegal(`${m.vial ?? 'This Bloodvial'} does not go on this item class.`);
+      if (mod.side !== 'suffix') return illegal('A Bloodmark replaces a suffix.');
+      marks.push({ side: 'suffix', tier: 'blood', vial: m.vial });
+    } else {
+      if (!FORGE_MATERIALS[cls][m.tier]) return illegal(`No ${MARK_NAMES[m.tier]} material exists for this item class.`);
+      marks.push({ side: mod.side, tier: m.tier });
+    }
+  }
+  if (marks.filter((m) => m.tier === 'blood').length > 1) return illegal('An item can only have one Bloodmark.');
+  if (!marks.length && !s.mods.some((m) => m.upgrade)) return illegal('Nothing is marked.');
+
+  const start = clone(s);
+  start.mods = s.mods.filter((_, i) => !picked.has(i)).map((m) => ({ ...m }));
+  delete start.marks;
+  for (const m of start.mods) {
+    if (!m.upgrade) continue;
+    const up = upgradeOf(game, s.pool, m.id);
+    delete m.upgrade;
+    if (up) { m.id = up.id; delete m.values; }
+    m.fractured = true;
+  }
+  for (const m of a.marks) {
+    if (m.tier === 'blood' && !bloodforgedCandidates(game, start, m.vial!).length)
+      return illegal(s.ilvl < 65 ? 'Bloodforged modifiers need item level 65.' : `${m.vial} has no Bloodforged modifier for this item.`);
+  }
+  // Forgemarks first, the Bloodmark last; each new modifier excludes its family from the next ones.
+  const order = [...marks.filter((m) => m.tier !== 'blood'), ...marks.filter((m) => m.tier === 'blood')];
+  const step = (st: ItemState, mk: Mark, p: number, group?: (m: ModDef) => string): Outcome[] => {
+    if (mk.tier === 'blood') {
+      const c = bloodforgedCandidates(game, st, mk.vial!).map((mod) => ({ mod, w: 1, known: false }));
+      return addFrom(st, c, p, group).map(fractureLast);
+    }
+    return addOne(game, st, { floor: FORGE_FLOORS[mk.tier], sides: [mk.side] }, p, group).map(fractureLast);
+  };
+  const approx = [
+    'Reforging: a Forgemark rolls from the normal pool on the side of the modifier it replaced, usual weights (Greater / Perfect: minimum modifier level 35 / 50).',
+    ...(marks.some((m) => m.tier === 'blood') ? ['Bloodforged modifiers: equally likely (the game data gives each weight 1).'] : []),
+  ];
+  // Exact unless several marks are enumerated mod by mod (a 3-mark reforge has a million leaves): sampled then.
+  if (!opt.group && order.length > 2) {
+    const rng = opt.rng ?? Math.random;
+    const n = opt.samples ?? 2000;
+    const res = new Map<string, Outcome>();
+    for (let i = 0; i < n; i++) {
+      let st = start;
+      for (const mk of order) {
+        const outs = step(st, mk, 1);
+        if (!outs.length) continue;
+        let r = rng();
+        st = outs[outs.length - 1].state;
+        for (const o of outs) { r -= o.p; if (r <= 0) { st = o.state; break; } }
+      }
+      const k = stateKey(st);
+      const e = res.get(k);
+      if (e) e.p += 1 / n; else res.set(k, { state: st, p: 1 / n });
+    }
+    return { legal: true, outcomes: [...res.values()], sampled: true, approx };
+  }
+  let outs: Outcome[] = [{ state: start, p: 1 }];
+  for (const mk of order) {
+    outs = merge(outs.flatMap((o) => {
+      const adds = step(o.state, mk, o.p, opt.group);
+      return adds.length ? adds : [o];
+    }));
+  }
+  return { legal: true, outcomes: outs, approx };
+}
+
+/** One random add among given candidates (weights as given), grouped like addOne. */
+function addFrom(s: ItemState, c: { mod: ModDef; w: number }[], p: number, group?: (m: ModDef) => string): Outcome[] {
+  const W = c.reduce((x, y) => x + y.w, 0);
+  if (!W) return [];
+  if (!group) return c.map((x) => ({ state: withMod(s, x.mod), p: (p * x.w) / W }));
+  const g = new Map<string, { mod: ModDef; w: number }>();
+  for (const x of c) { const k = group(x.mod); const e = g.get(k); if (e) e.w += x.w; else g.set(k, { mod: x.mod, w: x.w }); }
+  return [...g.values()].map((e) => ({ state: withMod(s, e.mod), p: (p * e.w) / W }));
 }
 
 function fluxTarget(game: Game, pool: string, from: ModDef, type: string): ModDef | undefined {

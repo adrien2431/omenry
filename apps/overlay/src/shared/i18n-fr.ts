@@ -78,6 +78,7 @@ export const FR: Record<string, string> = {
   'Perfect and special essences': 'Essences parfaites et spéciales',
   Omens: 'Présages',
   'Abyssal bones': 'Os abyssaux',
+  Reforging: 'Reforgeage',
   Alloys: 'Alliages',
 
   // ---- main process: tray, toasts, errors
@@ -479,6 +480,9 @@ export const FR: Record<string, string> = {
   'Game window': 'Fenêtre du jeu',
   'Plans may use desecration (bones)': 'Les plans peuvent utiliser la profanation (os)',
   'Plans may use Fracturing Orbs': 'Les plans peuvent utiliser les Fracturing Orbs',
+  'Plans may use Reforging (Forgemarks, Bloodvials)': 'Les plans peuvent utiliser le reforgeage (Forgemarks, Bloodvials)',
+  Bloodforged: 'Bloodforged',
+  'Reforge at the Reforging Bench': 'Reforger à l’établi de reforgeage',
   'AI coach (runs your local claude)': 'Coach IA (lance votre claude local)',
   'AI model': 'Modèle IA',
   'claude path': 'Chemin de claude',
@@ -623,6 +627,10 @@ export const FR_PATTERNS: [RegExp, Replacement][] = [
   // worker labels
   [/^Unrevealed desecrated (prefix|suffix)$/, (_m, side) => `${side === 'prefix' ? 'Préfixe' : 'Suffixe'} profané non révélé`],
   [/^Reveal at the Well of Souls/, 'Révéler au Puits des âmes'],
+  [/(\S.*?) on ("[^"]*"|the prefix|the suffix|a modifier)(?= \+ |, then reforge$)/g, (_m, mat, on) => `${mat} sur ${on.replace('the prefix', 'le préfixe').replace('the suffix', 'le suffixe').replace('a modifier', 'un modificateur')}`],
+  [/, then reforge$/, ', puis reforger'],
+  [/^(\d+) Forgemark\/Bloodmark\(s\) wait for the Reforging Bench: each becomes a random fractured modifier there\.$/, '$1 Forgemark/Bloodmark(s) attendent l’établi de reforgeage : chacun y devient un modificateur fracturé aléatoire.'],
+  [/^(\d+) Upgrading Forgemark\(s\) not tied to a modifier in the copy; the reforge odds ignore them\.$/, '$1 Upgrading Forgemark(s) sans modificateur dans la copie ; les chances du reforgeage les ignorent.'],
   // trade.ts search summary ("Rare Expert Iron Mace, ilvl 82+, 4 filters")
   [/, ilvl (\d+)\+(?=,|$)/, ', niv. $1+'],
   [/, 1 filter$/, ', 1 filtre'],

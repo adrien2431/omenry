@@ -213,7 +213,8 @@ export function gradeItem(game: Game, s: ItemState, goals?: Goal[]): Grade {
     && (scLvl - score(game, { ...item, mods: item.mods.filter((x) => x !== im) }, goal)) / perLvl >= LEVEL_MOD);
 
   const rc = caps({ ...s, rarity: 'rare' }), slots = rc.prefix + rc.suffix;
-  const used = s.mods.length;
+  // A Forgemark or Bloodmark holds its slot: the bench fills it with a random fractured modifier, not one to choose.
+  const used = s.mods.length + (s.marks?.length ?? 0);
   const openFrac = clamp((slots - used + veiled * 0.5) / slots);
   const kept = mods.length ? mods.reduce((a, x) => a + x.q, 0) / mods.length : 0;
   // The ideal at the item's level, rescored at `top` like the item (see atTop).

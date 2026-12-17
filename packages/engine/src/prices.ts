@@ -32,6 +32,11 @@ export const FALLBACK_EX: Record<string, number> = {
   'Ancient Jawbone': 414, 'Ancient Rib': 244, 'Ancient Collarbone': 226,
   'Preserved Jawbone': 4, 'Preserved Rib': 11, 'Preserved Collarbone': 46,
   'Perfect Essence of Battle': 61, 'Essence of Hysteria': 164, 'Essence of the Breach': 39,
+  // Reforging (poe.ninja "Forgemarks", 2026-12-17).
+  'Crimson Iron': 1.5, 'Sanguine Iron': 202, 'Sovereign Iron': 810,
+  'Scarlet Hide': 1.4, 'Incurable Hide': 79, 'Undying Hide': 810,
+  'Vermilion Gold': 7, 'Auric Gold': 350, 'Eternal Gold': 794, 'Raw Bloodstone': 36,
+  'Bloodvial of Komaki': 191, 'Bloodvial of Eldra': 61, 'Bloodvial of Rithva': 25, 'Bloodvial of Sevira': 114,
 };
 const FALLBACK_PATTERNS: [RegExp, number][] = [
   [/^Lesser Essence/, 0.5], [/^Greater Essence/, 2], [/^Perfect Essence/, 6], [/^Essence of (Delirium|Horror|Insanity|the Abyss)/, 40], [/^Essence/, 1],
