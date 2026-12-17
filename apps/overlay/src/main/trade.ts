@@ -888,9 +888,9 @@ export function listingFromFetch(r: any, toEx: (amount: number, currency: string
   const amount = Number(price?.amount ?? 0);
   const currency = String(price?.currency ?? '');
   const strip = (s: string) => s.replace(/\[([^\]|]+)\|([^\]]+)\]/g, '$2').replace(/\[([^\]]+)\]/g, '$1');
-  const mods = [...(r.item?.implicitMods ?? []), ...(r.item?.runeMods ?? []), ...(r.item?.fracturedMods ?? []), ...(r.item?.explicitMods ?? []), ...(r.item?.desecratedMods ?? [])]
-    .map((m: any) => strip(typeof m === 'string' ? m : String(m?.description ?? '')))
-    .filter(Boolean);
+  const lines = (xs: unknown[]) => xs.map((m: any) => strip(typeof m === 'string' ? m : String(m?.description ?? ''))).filter(Boolean);
+  const explicit = lines([...(r.item?.fracturedMods ?? []), ...(r.item?.explicitMods ?? []), ...(r.item?.desecratedMods ?? [])]);
+  const mods = [...lines([...(r.item?.implicitMods ?? []), ...(r.item?.runeMods ?? [])]), ...explicit];
   return {
     amount, currency,
     ex: price && amount > 0 ? toEx(amount, currency) : undefined,
@@ -898,7 +898,7 @@ export function listingFromFetch(r: any, toEx: (amount: number, currency: string
     account: r.listing.account?.name,
     online: r.listing.account?.online != null,
     instantBuyout: r.listing.fee != null,
-    mods,
+    mods, explicit,
   };
 }
 
@@ -1162,6 +1162,10 @@ export interface PriceCheckOptions {
   valuableDiv?: number;
   /** Skip the result cache. */
   fresh?: boolean;
+  /** Called when a search is about to go out (not when the result cache answers): may wait, or throw to stop it. */
+  beforeSearch?: () => void | Promise<void>;
+  /** Longest wait for a slot before giving up with RateLimitError (default: the client's maxWaitMs). */
+  maxWaitMs?: number;
 }
 
 export class TradeClient {
@@ -1267,9 +1271,10 @@ export class TradeClient {
     const hit = this.results.get(key);
     const ttl = this.opts.resultTtlMs ?? RESULT_TTL;
     if (hit && !opts.fresh && this.now() - hit.at < ttl) return { ...hit.value, cached: true };
+    await opts.beforeSearch?.();
 
     // Do not start a search whose fetch would have to wait long: fail early instead.
-    const maxWait = this.opts.maxWaitMs ?? 5000;
+    const maxWait = opts.maxWaitMs ?? this.opts.maxWaitMs ?? 5000;
     const w = this.waitMs();
     if (w > maxWait) throw new RateLimitError(Math.ceil(w / 1000));
 

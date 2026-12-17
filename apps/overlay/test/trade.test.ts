@@ -630,9 +630,13 @@ describe('price check (recorded trade2 answers)', () => {
     expect(r.listings[0].mods?.length).toBeGreaterThan(0);
     expect(r.estimate?.low).toBeCloseTo(1.93);
     expect(r.verdict.kind).toBe('sell');
-    const again = await client.priceCheck(parsed, filters, { prices });
+    let asked = 0;
+    const again = await client.priceCheck(parsed, filters, { prices, beforeSearch: () => { asked++; } });
     expect(again.cached).toBe(true);
+    // The result cache answered: no search went out, so none was counted against the market's quota.
+    expect(asked).toBe(0);
     expect(calls.filter((c) => c.includes('/search/'))).toHaveLength(1);
+    expect(r.listings[0].explicit?.length).toBeGreaterThan(0);
   });
 
   it('never searches without a name, a type or a category (it would find every item of the rarity)', async () => {

@@ -113,11 +113,19 @@ export function idealItem(game: Game, s: ItemState, goal: Goal, ilvl = Math.max(
   return ideal(game, s, goal, ilvl, q);
 }
 
+/** A goal's id and weighted stats: a build profile (profileGoal) changes the stats under the same id. */
+const goalKeys = new WeakMap<Goal, string>();
+function goalKey(goal: Goal): string {
+  let k = goalKeys.get(goal);
+  if (k === undefined) goalKeys.set(goal, k = `${goal.id}:${Object.keys(goal.weights).sort().join(',')}`);
+  return k;
+}
+
 /** Ideal rare of the base for a goal: greedy best marginal mod per open slot, one per family, mid-roll of each tier.
  *  Re-scored after each pick because weapon DPS is multiplicative (flat x % x speed). */
 function ideal(game: Game, s: ItemState, goal: Goal, ilvl: number, quality: number | undefined): Ideal {
   const cache = cacheOf(game).ideals;
-  const key = `${s.base}|${ilvl}|${goal.id}|${quality ?? 0}|${JSON.stringify(s.fixed ?? {})}`;
+  const key = `${s.base}|${ilvl}|${goalKey(goal)}|${quality ?? 0}|${JSON.stringify(s.fixed ?? {})}`;
   const hit = cache.get(key);
   if (hit) return hit;
   if (cache.size > 5000) cache.clear();

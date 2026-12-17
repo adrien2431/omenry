@@ -130,6 +130,47 @@ function icons(items: string[], size = 24, missing?: Set<string>) {
   for (const n of items) counts.set(n, (counts.get(n) ?? 0) + 1);
   return h('span', { class: 'cur-row' }, [...counts].map(([n, k]) => h('span', { class: `cur-wrap ${missing?.has(n) ? 'cur-missing' : ''}` }, icon(n, size), k > 1 ? h('b', { class: 'cur-n' }, `${k}×`) : null)));
 }
+// ---------- line icons: drawn, one stroke weight (24 grid, 2 px), coloured by the text around them ----------
+type Shape = [string, Record<string, number | string>];
+const P = (d: string): Shape => ['path', { d }];
+const O = (cx: number, cy: number, r: number): Shape => ['circle', { cx, cy, r }];
+const GLYPHS: Record<string, Shape[]> = {
+  check: [P('M20 6 9 17l-5-5')],
+  x: [P('M18 6 6 18M6 6l12 12')],
+  dot: [O(12, 12, 3.5)],
+  ext: [P('M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6')],
+  chev: [P('m9 18 6-6-6-6')],
+  up: [P('m18 15-6-6-6 6')],
+  down: [P('m6 9 6 6 6-6')],
+  flag: [P('M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1zM4 22v-7')],
+  cart: [O(8, 21, 1), O(19, 21, 1), P('M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12')],
+  crosshair: [O(12, 12, 10), P('M22 12h-4M6 12H2M12 6V2M12 22v-4')],
+  target: [O(12, 12, 10), O(12, 12, 6), O(12, 12, 2)],
+  route: [O(6, 19, 3), P('M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15'), O(18, 5, 3)],
+  chat: [P('M7.9 20A9 9 0 1 0 4 16.1L2 22Z')],
+  sliders: [P('M20 7h-9M14 17H5'), O(17, 17, 3), O(7, 7, 3)],
+  info: [O(12, 12, 10), P('M12 16v-4M12 8h.01')],
+  alert: [P('m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01')],
+  refresh: [P('M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5')],
+  send: [P('M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904zM6 12h16')],
+  stop: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 1 }]],
+  plus: [P('M5 12h14M12 5v14')],
+};
+function glyph(name: string, size = 16, cls = ''): HTMLElement {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  const attrs: Record<string, string | number> = { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', class: `ic ${cls}`, 'aria-hidden': 'true' };
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, String(v));
+  for (const [tag, a] of GLYPHS[name] ?? []) {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(a)) el.setAttribute(k, String(v));
+    svg.append(el);
+  }
+  return svg as unknown as HTMLElement;
+}
+/** A square icon button: the label is its tooltip and its accessible name. */
+const iconBtn = (name: string, label: string, onclick: () => void, cls = '') => h('button', { class: `icon-btn ${cls}`, title: label, 'aria-label': label, onclick }, glyph(name, 14));
+
 const allowedSet = () => new Set(S.cfg.allowed ?? []);
 const missingOf = (items: string[]) => (Array.isArray(S.cfg.allowed) ? new Set(items.filter((n) => !allowedSet().has(n))) : new Set<string>());
 
@@ -187,6 +228,7 @@ function renderHead() {
   const n = S.cfg.allowed?.length;
   fill($('btn-cur'), icon('Exalted Orb', 16), h('span', {}, n == null ? t('Currency') : t('{n} currencies', { n })));
   $('btn-cur').title = t('My crafting currency');
+  if (!$('btn-close').firstElementChild) fill($('btn-close'), glyph('x', 14));
   $('btn-close').title = S.mode === 'overlay' ? t('Hide ({k} shows it again)', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Close');
 }
 const copyKey = () => S.cfg.copyKey || 'Ctrl+Alt+C';
@@ -218,8 +260,14 @@ function renderCards() {
       [`${t(TIER_TEXT[g.tier])} · ${tr(g.verdict)}`, [g.goal.label, ...g.reasons].map(tr).join(' · '),
         g.levelScore > g.score + 0.1 ? t('{p} for its level', { p: pctS(String(Math.round(g.levelScore * 100))) }) : ''].filter(Boolean).join('\n')));
   }
+  // What to do with it: the best route's decision when there is one (it weighs every craft against trade prices),
+  // else the grade's verdict. Never both: on a white base the grade says "craft it" when no craft pays.
+  const r = !S.cfg.target ? a.plan?.route : undefined;
   const vc = g && VERDICT_CARD[g.verdict];
-  if (g) {
+  if (r && a.plan) kids.push(decisionCard(r, a.plan, card));
+  else if (!S.cfg.target && a.autoPlan && a.planPending) {
+    kids.push(card('decision', t('Best route'), h('span', { class: 'spin lg' }), t(a.marketPending ? 'pricing on trade' : 'planning')));
+  } else if (g) {
     kids.push(vc
       ? card(`verdict v-${vc[2]}`, t('Verdict'), t(vc[0]), t(vc[1]), tr(g.verdict))
       : card('verdict', t('Verdict'), tr(g.verdict), '', tr(g.verdict)));
@@ -231,20 +279,31 @@ function renderCards() {
       [t('{p} phys + {e} ele · {a} APS', { p: num(a.dps.phys), e: num(a.dps.ele), a: a.dps.aps.toFixed(2) }),
         worth ? `${t('· worth {n}', { n: num(a.score!) })}: ${t('DPS plus skill levels and attack bonuses, in DPS equivalents. Gains below use this.')}` : ''].filter(Boolean).join('\n')));
   }
-  const r = !S.cfg.target ? a.plan?.route : undefined;
-  if (r) {
-    kids.push(card(`target ${r.stop ? 'done' : ''}`, t('Best route'), r.stop ? t('Stop') : worth(r, r.final),
-      r.stop ? (r.market ? t('sell or use it') : t('use it')) : t('after ~{c}', { c: ex(r.spend) }),
-      r.stop ? '' : t('Expected worth when the route stops, and the currency it spends until then.'), () => openTab('options')));
-  }
   const pl = S.cfg.target ? a.plan : undefined;
   if (pl && (pl.done || isFinite(pl.expected))) {
     const need = pl.need ?? pl.status.length;
     const on = pl.status.filter((x) => x.status === 'ok' || x.status === 'locked').length;
-    kids.push(card(`target ${pl.done ? 'done' : ''}`, t(pl.auto ? 'Best in slot' : 'Target'), pl.done ? '✓' : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
+    kids.push(card(`target ${pl.done ? 'done' : ''}`, t(pl.auto ? 'Best in slot' : 'Target'), pl.done ? glyph('check', 22) : ex(pl.expected), t('{k}/{n} on the item', { k: Math.min(on, need), n: need }),
       pl.done ? '' : t('Expected cost to finish from this item, playing the plan.'), () => openTab('target')));
   }
   fill(el, kids);
+}
+
+type CardFn = (cls: string, k: string, v: Kids, s: Kids, title?: string, onclick?: () => void) => HTMLElement;
+/** The best route's call in one word: craft (and the net it makes), sell (and for how much), start over or keep it. */
+function decisionCard(r: Route, p: PlanView, card: CardFn) {
+  const open = () => openTab('options');
+  if (r.stop) {
+    return card('decision d-stop', t('Best route'), t(r.market ? 'Sell' : 'Keep'), r.market ? `~${ex(r.now)}` : t('use it'),
+      t(r.market ? 'No craft adds more to what it sells for than it costs.' : 'No move is worth its price at your budget.'), open);
+  }
+  if (p.restart) return card('decision d-good', t('Best route'), t('Start over'), t('fresh base'), '', open);
+  const net = r.final - r.now - r.spend;
+  // Pays on average, but needs more than the budget: most runs end before it pays. Said in the card, as the coach does.
+  const over = r.spend > r.budget * 1.0001;
+  return card(`decision ${over ? 'd-stop' : !r.market || net >= 0 ? 'd-good' : 'd-bad'}`, t('Best route'), t('Craft'),
+    [over ? glyph('alert', 12) : null, r.market ? `${net >= 0 ? '+' : '−'}${ex(Math.abs(net))} ${t('net')}` : t('{w} when done', { w: worth(r, r.final) })],
+    over ? t('Above your budget ({b}): most runs end before it pays.', { b: ex(r.budget) }) : t('Expected worth when the route stops, and the currency it spends until then.'), open);
 }
 
 const VERDICT_WORD: Record<string, string> = { trash: 'Nothing listed', vendor: 'Vendor', sell: 'Sell', valuable: 'Valuable' };
@@ -266,11 +325,15 @@ function priceCard() {
 function renderBody() {
   const a = S.a, body = $('body');
   if (!a) {
-    fill(body, h('div', { class: 'card' },
-      h('div', { class: 'big' }, t('Ready')),
-      h('div', { class: 'line' }, t('1. In game, hover the item you want to craft and press {k}.', { k: copyKey() })),
-      h('div', { class: 'line' }, t('2. Read the next move here, use it in game, then {k} again.', { k: copyKey() })),
-      h('div', { class: 'sub' }, S.mode === 'overlay' ? t('{k} shows or hides this panel; rest the mouse on it to click.', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Or paste an item here with Ctrl+V.'))),
+    const step = (icon: Kids, label: string) => h('div', { class: 'stp' }, icon, h('span', {}, label));
+    fill(body, h('div', { class: 'card ready' },
+      h('div', { class: 'steps' },
+        step(h('kbd', {}, copyKey()), t('on an item in game')), glyph('chev', 16, 'stp-sep'),
+        step(glyph('route', 22), t('read the next move')), glyph('chev', 16, 'stp-sep'),
+        step(glyph('refresh', 22), t('use it, copy again'))),
+      h('div', { class: 'sub' }, S.mode === 'overlay'
+        ? [h('kbd', {}, S.cfg.overlayKey || 'Shift+Space'), t(' shows or hides this panel')]
+        : [h('kbd', {}, 'Ctrl+V'), t(' pastes an item here')])),
       currencyBanner());
     return;
   }
@@ -287,7 +350,8 @@ function renderBody() {
     const c = adviceCard(a);
     if (c) kids.push(c);
   }
-  kids.push(modsCard(a));
+  const mods = modsCard(a);
+  if (mods) kids.push(mods);
   if (a.warnings.length) kids.push(h('div', { class: 'hint' }, a.warnings.slice(0, 3).map(tr).join(' · ')));
   fill(body, kids);
 }
@@ -295,14 +359,16 @@ function renderBody() {
 /** An item priced only (gem, waystone, tablet...): its properties and modifiers, as the game shows them. */
 function tradeItemCard(tv: TradeItemView) {
   return h('div', { class: 'card' },
-    h('div', { class: 'card-k' }, t('Price check only')),
-    h('div', { class: 'sub' }, t('No crafting advice for this item: its price is on the right.')),
+    h('div', { class: 'card-k', title: t('No crafting advice for this item: its price is on the right.') }, t('Price check only')),
     tv.props.length ? tv.props.map((l) => h('div', { class: 'line' }, l)) : null,
     tv.mods.length ? h('div', { class: 'mods' }, tv.mods.map((m) => h('div', { class: `mod ${SIDE[m.kind] ? '' : 'implicit'}` },
       h('span', { class: 'side', title: tr(m.kind) }, SIDE[m.kind] ?? 'I'), h('span', { class: 'txt' }, m.label),
       h('span', { class: 'tags' }, SIDE[m.kind] ? null : h('span', { class: 'flag' }, tr(m.kind)))))) : null);
 }
 const SIDE: Record<string, string> = { prefix: 'P', suffix: 'S', explicit: '·', unique: '·' };
+
+/** A figure of a move: an icon and a number, the meaning in the tooltip. */
+const stat = (cls: string, icon: string | null, text: Kids, title: string) => h('span', { class: `stat ${cls}`, title }, icon ? glyph(icon, 12) : null, text);
 
 function adviceCard(a: Analysis) {
   const adv = a.advice, unit = a.goal?.unit ?? 'pts';
@@ -311,18 +377,18 @@ function adviceCard(a: Analysis) {
   return h('div', { class: 'card next' },
     h('div', { class: 'card-k' }, t('Next move')),
     d ? h('div', { class: 'move', title: `${t('Costs {c} · best case: {b}', { c: ex(d.cost, d.costEstimate), b: tr(d.best) })}${d.pWorse > 0 ? t(' · worst case: {w}', { w: tr(d.worst) }) : ''}` },
-      icons(d.items, 38),
+      icons(d.items, 40),
       h('div', { class: 'move-main' },
         h('div', { class: 'big' }, tr(d.label)),
-        h('div', { class: 'pills' },
-          h('span', { class: `pill ${d.gain > 0 ? 'good' : 'bad'}`, title: t(' on average · ').replace(/[\s·]+$/, '') }, `${sign(d.gain)} ${unit}`),
-          h('span', { class: 'pill good', title: t('{p} better', { p: pct(d.pBetter) }) }, '▲ ', pct(d.pBetter)),
-          h('span', { class: `pill ${d.pWorse > 0 ? 'bad' : 'dim'}`, title: t('{p} worse', { p: pct(d.pWorse) }) }, '▼ ', pct(d.pWorse)),
-          h('span', { class: 'pill dim' }, ex(d.cost, d.costEstimate)))))
+        h('div', { class: 'stats' },
+          stat(d.gain > 0 ? 'good' : 'bad', null, `${sign(d.gain)} ${unit}`, t(' on average · ').replace(/[\s·]+$/, '')),
+          stat('good', 'up', pct(d.pBetter), t('{p} better', { p: pct(d.pBetter) })),
+          stat(d.pWorse > 0 ? 'bad' : 'dim', 'down', pct(d.pWorse), t('{p} worse', { p: pct(d.pWorse) })),
+          stat('dim', null, ex(d.cost, d.costEstimate), t('Costs {c} per use', { c: ex(d.cost, d.costEstimate) })))))
       : h('div', { class: 'big' }, tr(adv.verdict)),
     w ? h('div', { class: 'wait move sm', title: t('Then {l}: {g} {u} on average ({p} better) for {c}.', { l: tr(w.label), g: sign(w.gain), u: unit, p: pct(w.pBetter), c: ex(w.cost, w.costEstimate) }) },
       h('span', { class: 'wait-k' }, t('Worth waiting for')), icons(w.missing, 22), h('span', { class: 'wait-l' }, w.missing.join(' + ')),
-      h('span', { class: 'pill good' }, `${sign(w.gain)} ${unit}`)) : null,
+      stat('good', null, `${sign(w.gain)} ${unit}`, '')) : null,
     qualityLine(a));
 }
 
@@ -332,38 +398,66 @@ function qualityLine(a: Analysis) {
   if (!q) return null;
   return h('div', { class: 'wait move sm', title: `${t('Quality to {q}%: ', { q: q.to })}${sign(q.gain)} ${a.goal?.unit ?? ''}${t(', guaranteed and cheap.')}` },
     h('span', { class: 'wait-k' }, t('Quality to {q}%: ', { q: q.to }).replace(/[\s:]+$/, '')), icons([q.currency], 22), h('span', { class: 'wait-l' }, `${q.uses} × ${q.currency}`),
-    h('span', { class: 'pill good' }, `${sign(q.gain)} ${a.goal?.unit ?? ''}`));
+    stat('good', null, `${sign(q.gain)} ${a.goal?.unit ?? ''}`, ''));
+}
+
+/** The requirements of a target or route: a tick when on the item, a cross when it cannot roll, the tier range aside. */
+function reqList(status: PlanView['status'], need?: number) {
+  const n = status.length;
+  return h('div', { class: 'reqs' },
+    status.map((s) => {
+      const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
+      const m = /^(.*?)\s*\((T\d+(?:-T\d+)?)\)$/.exec(s.label);
+      return h('div', { class: `req ${ok ? 'ok' : blocked ? 'blocked' : ''}`, title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' },
+        glyph(ok ? 'check' : blocked ? 'x' : 'dot', 14), h('span', { class: 'req-l' }, hashy(m ? m[1] : s.label)), m ? h('span', { class: 'req-t' }, m[2]) : null);
+    }),
+    need !== undefined && need < n ? h('div', { class: 'req-need' }, t('Any {k} of these {n}.', { k: need, n })) : null);
+}
+
+/** The move to make now, its odds and cost, then the likeliest next clicks as icons. */
+function nextMove(p: PlanView, finish = false) {
+  const best = p.ranked[0];
+  if (!best) return h('div', { class: 'line' }, t('No action helps from here.'));
+  return h('div', { class: 'nm' },
+    h('div', { class: 'card-k' }, t('Next move')),
+    h('div', { class: 'move' },
+      p.restart ? h('span', { class: 'move-ic' }, glyph('refresh', 26)) : best.items.length ? icons(best.items, 40) : null,
+      h('div', { class: 'move-main' },
+        h('div', { class: 'big' }, p.restart ? t('Start over on a fresh {b}', { b: S.a?.item?.base ?? t('base') }) : tr(best.label)),
+        p.restart ? null : h('div', { class: 'stats' },
+          finish ? stat('good', 'check', oneIn(best.pDone), t('Finishes the target with this one use')) : null,
+          stat(best.pGain > 0 ? 'good' : 'dim', 'up', pct(best.pGain), t('Gets closer to the target')),
+          stat(best.pLoss > 0 ? 'bad' : 'dim', 'down', pct(best.pLoss), t('Loses progress')),
+          stat('dim', null, ex(best.cost, best.costEstimate), t('Costs {c} per use', { c: ex(best.cost, best.costEstimate) }))))),
+    chain(p.path));
+}
+
+/** "If it works, then": the next clicks of the likeliest path, as their currency icons. */
+function chain(path: PlanView['path']) {
+  const rest = path.slice(1, 7);
+  if (!rest.length) return null;
+  const step = (s: PlanView['path'][number]) => /^Stop/.test(s.action) ? h('span', { class: 'chain-end', title: tr(s.action) }, glyph('flag', 15))
+    : /^Start over/.test(s.action) ? h('span', { class: 'chain-end', title: tr(s.action) }, glyph('refresh', 15))
+    : s.items?.length ? h('span', { class: 'chain-step', title: tr(s.action) }, icons(s.items, 24))
+    : h('span', { class: 'chain-txt', title: tr(s.action) }, tr(s.action));
+  return h('div', { class: 'chain', title: t('If it works, then: {s}', { s: path.slice(1).map((s) => tr(s.action)).join(' → ') }) },
+    h('span', { class: 'chain-k' }, t('then')),
+    rest.map((s, i) => [i ? glyph('chev', 12, 'chain-sep') : null, step(s)]),
+    path.length > 7 ? h('span', { class: 'chain-txt' }, '…') : null);
 }
 
 function planCard(p: PlanView | undefined, pending?: boolean, embedded = false) {
   const wrap = (...k: Kids[]) => h('div', { class: embedded ? 'tplan' : 'card next' }, ...k);
-  if (!p) return wrap(embedded ? null : h('div', { class: 'card-k' }, t('Target plan')), h('div', { class: 'line' }, pending ? h('span', {}, h('span', { class: 'spin' }), t(' Planning the cheapest route…')) : t('No plan yet.')));
-  const updating = pending ? h('div', { class: 'sub' }, h('span', { class: 'spin' }), t(' Updating…')) : null;
-  if (p.errors.length && !isFinite(p.expected)) return wrap(h('div', { class: 'notice' }, p.errors.map(tr).join(' ')), altBlock(p), updating);
-  if (p.done) return wrap(h('div', { class: 'big good' }, t('Done: this item meets "{n}".', { n: tr(p.name) })));
-  const best = p.ranked[0];
-  const n = p.status.length, need = p.need ?? n;
+  const head = (title: string) => embedded ? null : h('div', { class: 'card-head' }, h('span', { class: 'card-k' }, title), h('span', { class: 'grow' }), pending ? h('span', { class: 'spin', title: t('Updating…') }) : null);
+  if (!p) return wrap(head(t('Target plan')), h('div', { class: 'pending' }, pending ? [h('span', { class: 'spin' }), t('Planning the cheapest route…')] : t('No plan yet.')));
+  if (p.errors.length && !isFinite(p.expected)) return wrap(head(t('Target plan')), h('div', { class: 'notice' }, p.errors.map(tr).join(' ')), altBlock(p));
+  if (p.done) return wrap(h('div', { class: 'verdict-box good' }, glyph('check', 22), h('div', { class: 'big' }, t('Done: this item meets "{n}".', { n: tr(p.name) }))));
   return wrap(
-    embedded ? null : h('div', { class: 'card-k' }, p.auto ? t('Best in slot') : t('Target: {n}', { n: tr(p.name) })),
-    embedded ? null : h('div', { class: 'mods', style: 'margin:2px 0 6px' }, p.status.map((s) => {
-      const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
-      return h('div', { class: 'mod', title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' }, h('span', { class: ok ? 'good' : blocked ? 'bad' : 'faint' }, ok ? '✓' : blocked ? '✕' : '·'),
-        h('span', { class: 'txt', style: ok ? '' : 'color:var(--muted)' }, s.label), h('span'));
-    }), need < n ? h('div', { class: 'sub' }, t('Any {k} of these {n}.', { k: need, n })) : null),
+    head(p.auto ? t('Best in slot') : t('Target: {n}', { n: tr(p.name) })),
+    embedded ? null : reqList(p.status, p.need),
     costBlock(p),
-    best ? [
-      h('div', { class: 'card-k', style: 'margin-top:10px' }, t('Next move')),
-      h('div', { class: 'move' }, best.items.length ? icons(best.items, 36) : null,
-        h('div', { class: 'move-main' },
-          h('div', { class: 'big' }, p.restart ? t('Start over on a fresh {b}', { b: S.a?.item?.base ?? t('base') }) : tr(best.label)),
-          p.restart ? null : h('div', { class: 'pills' },
-            h('span', { class: 'pill good', title: t('Finishes the target with this one use') }, '✓ ', oneIn(best.pDone)),
-            h('span', { class: 'pill good', title: t('Gets closer to the target') }, '▲ ', pct(best.pGain)),
-            h('span', { class: `pill ${best.pLoss > 0 ? 'bad' : 'dim'}`, title: t('Loses progress') }, '▼ ', pct(best.pLoss)),
-            h('span', { class: 'pill dim', title: t('Costs {c} per use', { c: ex(best.cost, best.costEstimate) }) }, ex(best.cost, best.costEstimate))))),
-      p.path.length > 1 ? h('div', { class: 'sub' }, t('If it works, then: {s}', { s: `${p.path.slice(1, 4).map((s) => tr(s.action)).join(' → ')}${p.path.length > 4 ? ' …' : ''}` })) : null,
-    ] : h('div', { class: 'line' }, t('No action helps from here.')),
-    keepLine(p), buyLine(p), p.auto ? autoLine(p) : altBlock(p), updating);
+    nextMove(p, true),
+    keepLine(p), buyLine(p), p.auto ? autoLine(p) : altBlock(p));
 }
 
 /** The best-in-slot core is picked from the goal: keep it as the player's own target to change tiers or mods. */
@@ -376,72 +470,84 @@ function autoLine(p: PlanView) {
 type Route = NonNullable<PlanView['route']>;
 /** A worth: exalts on the market, else goal points. */
 const worth = (r: Route, v: number) => (r.market ? ex(v) : `${num(v)} ${tr(r.unit)}`);
-const tradeLink = (url: string | undefined, label: string) => (url ? h('button', { class: 'linkish', onclick: () => api.openExternal(url) }, `${label} ↗`) : null);
+
+/**
+ * What items holding 0..n of the route's modifiers sell for on trade: one bar each (log scale), this item's count
+ * framed, the counts nobody lists hatched (a guess). A bar opens its trade search.
+ */
+function valueLadder(r: Route, n: number) {
+  if (!r.market || !r.values?.length) return null;
+  // The item's own price is the floor of what keeps its modifiers: the planner values it so.
+  const v = r.values.map((x, k) => (k >= r.met ? Math.max(x, r.now) : x));
+  const pos = v.filter((x) => x > 0), top = Math.max(...pos, 1), lo = Math.min(...pos, top);
+  const height = (x: number) => 10 + 90 * (top > lo * 1.0001 ? Math.log(Math.max(x, lo) / lo) / Math.log(top / lo) : 1);
+  return h('div', { class: 'ladder', style: `grid-template-columns:repeat(${v.length},minmax(0,1fr))` },
+    v.map((x, k) => {
+      const url = r.urls?.[k] || undefined, guess = !!r.estimated?.[k], listed = r.totals?.[k];
+      const tip = [`${k}/${n} · ${ex(x)}`, guess ? t('Guess: none listed') : listed != null ? t('{n} listed', { n: listed.toLocaleString(loc()) }) : '', url ? t('Open on trade site') : ''].filter(Boolean).join('\n');
+      return h(url ? 'button' : 'div', { class: `rung ${k === r.met ? 'here' : k > r.met ? 'ahead' : 'behind'} ${guess ? 'guess' : ''}`, title: tip, onclick: url ? () => api.openExternal(url) : undefined },
+        h('span', { class: 'rung-v' }, `${guess ? '~' : ''}${ex(x)}`),
+        h('span', { class: 'rung-well' }, h('span', { class: 'rung-bar', style: `height:${height(x).toFixed(0)}%` })),
+        h('span', { class: 'rung-k' }, k === r.met ? t('now') : `${k}/${n}`));
+    }));
+}
 
 /**
  * Best route of an endgame base (no target of the player's own). Every move is weighed against what it adds to the
  * item's worth: the price of comparable items on trade, else goal points valued so that a craft from white spends the
- * budget. The plan stops when nothing is worth its price ("sell or use it"), and says when the base is not worth
+ * budget. The plan stops when nothing is worth its price ("sell or use it"), and says when a white base is not worth
  * crafting at all (buy a finished one).
  */
 function routeCard(a: Analysis & { planPending?: boolean }) {
   const p = a.plan, r = p?.route;
-  const wrap = (...k: Kids[]) => h('div', { class: 'card next' }, h('div', { class: 'card-k' }, t('Best route')), ...k);
+  const choices = r?.choices && r.choices.length > 1
+    ? [t('{g}: the most valuable route on trade ({n} compared). ', { g: tr(r.goal), n: r.choices.length }), ...r.choices.map((c) => `${tr(c.goal)}: ${c.net >= 0 ? '+' : '−'}${ex(Math.abs(c.net))}`)].join('\n') : '';
+  const n = p?.status.length ?? 0;
+  const buy = r?.market ? r.urls?.[n] || undefined : undefined;
+  const head = h('div', { class: 'card-head' },
+    h('span', { class: 'card-k' }, t('Best route')),
+    r ? h('span', { class: 'goal-chip', title: choices || tr(r.goal) }, tr(r.goal)) : null,
+    h('span', { class: 'grow' }),
+    a.planPending && r ? h('span', { class: 'spin', title: t('Updating…') }) : null,
+    buy ? iconBtn('cart', t('Buy one finished on trade'), () => api.openExternal(buy)) : null,
+    p?.autoSpec ? iconBtn('crosshair', t('Make it my target'), () => useTarget(p.autoSpec!)) : null);
   if (!p || !r) {
     const m = a.marketPending;
-    return wrap(h('div', { class: 'line' }, h('span', { class: 'spin' }),
-      m ? t(' Pricing comparable items on trade ({d}/{n})…', { d: Math.min(m.done + 1, m.of), n: m.of }) : t(' Planning the best route…')));
+    return h('div', { class: 'card next' }, head, h('div', { class: 'pending' }, h('span', { class: 'spin' }),
+      m ? [t('Pricing on trade'), h('span', { class: 'segs' }, Array.from({ length: m.of }, (_, i) => h('i', { class: i < m.done ? 'on' : i === m.done ? 'cur' : '' })))]
+        : t('Planning the best route…')));
   }
-  const n = p.status.length, best = p.ranked[0];
-  const tile = (v: string, label: string, title: string, cls = '') => h('div', { class: 'tstat', title }, h('b', { class: cls }, v), h('span', {}, label));
-  const gain = r.final - r.now;
-  const verdict = r.stop
-    ? [
-      h('div', { class: 'big', style: 'margin-top:10px' }, t('Stop here')),
-      h('div', { class: 'sub' }, r.market
-        ? t('No craft adds more to what it sells for than it costs. Sell it (~{v}) or use it as it is.', { v: ex(r.now) })
-        : t('No move is worth its price at your budget ({b} per craft from white).', { b: ex(r.budget) })),
-    ]
-    : best ? [
-      h('div', { class: 'card-k', style: 'margin-top:10px' }, t('Next move')),
-      h('div', { class: 'move' }, best.items.length ? icons(best.items, 36) : null,
-        h('div', { class: 'move-main' },
-          h('div', { class: 'big' }, p.restart ? t('Start over on a fresh {b}', { b: S.a?.item?.base ?? t('base') }) : tr(best.label)),
-          p.restart ? null : h('div', { class: 'pills' },
-            h('span', { class: 'pill good', title: t('Gets closer to the target') }, '▲ ', pct(best.pGain)),
-            h('span', { class: `pill ${best.pLoss > 0 ? 'bad' : 'dim'}`, title: t('Loses progress') }, '▼ ', pct(best.pLoss)),
-            h('span', { class: 'pill dim', title: t('Costs {c} per use', { c: ex(best.cost, best.costEstimate) }) }, ex(best.cost, best.costEstimate))))),
-      p.path.length > 1 ? h('div', { class: 'sub' }, t('If it works, then: {s}', { s: `${p.path.slice(1, 5).map((s) => tr(s.action)).join(' → ')}${p.path.length > 5 ? ' …' : ''}` })) : null,
-    ] : null;
-  // From white: what a finished item sells for against what the craft costs.
-  const full = r.values?.[n];
-  const fresh = r.market && r.fresh.net < 0 && a.item?.rarity !== 'normal'
-    ? h('div', { class: 'sub warn' }, t('Crafting this base from white loses ~{l} on average: finished items sell for less than the craft.', { l: ex(-r.fresh.net) }))
-    : r.market && r.fresh.net < 0
-      ? h('div', { class: 'sub warn' }, t('Do not craft this base: finished items sell for less than the craft (~{l} lost on average). Buy one instead.', { l: ex(-r.fresh.net) }))
-      : null;
-  const market = r.market && r.values
-    ? h('div', { class: 'sub' },
-      t('On trade: this item ~{a} ({m}/{n} mods), all {n} ~{b}{e}. ', { a: ex(r.values[r.met] ?? r.now), m: r.met, n, b: full !== undefined ? ex(full) : '?', e: r.estimated?.[n] ? t(' (guess: none listed)') : '' }),
-      tradeLink(r.urls?.[n] || undefined, t('Buy one')))
-    : h('div', { class: 'sub' }, t('Valued on your budget ({b} per craft from white): no trade prices for this item.', { b: ex(r.budget) }));
-  return wrap(
-    h('div', { class: 'mods', style: 'margin:2px 0 6px' }, p.status.map((s) => {
-      const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
-      return h('div', { class: 'mod', title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' }, h('span', { class: ok ? 'good' : blocked ? 'bad' : 'faint' }, ok ? '✓' : blocked ? '✕' : '·'),
-        h('span', { class: 'txt', style: ok ? '' : 'color:var(--muted)' }, s.label), h('span'));
-    })),
-    h('div', { class: 'tstats' },
-      tile(worth(r, r.now), t('worth now'), r.market ? t('Price of the cheapest comparable items on trade.') : t('Goal points of this item.')),
-      r.stop ? null : tile(worth(r, r.final), t('when done'), t('Expected worth when the route stops (good and bad rolls averaged).')),
-      r.stop ? null : tile(ex(r.spend), t('to spend'), t('Expected currency spent until the route stops.')),
-      r.stop || !r.market ? null : tile(`${gain - r.spend >= 0 ? '+' : '−'}${ex(Math.abs(gain - r.spend))}`, t('net'), t('Worth gained minus currency spent.'), gain - r.spend >= 0 ? 'good' : 'bad')),
-    verdict, fresh, market,
-    p.errors.length ? h('div', { class: 'hint' }, p.errors.map(tr).join(' ')) : null,
-    h('div', { class: 'sub', title: r.choices ? r.choices.map((c) => `${tr(c.goal)}: ${c.net >= 0 ? '+' : '−'}${ex(Math.abs(c.net))}`).join('\n') : '' },
-      r.choices && r.choices.length > 1 ? t('{g}: the most valuable route on trade ({n} compared). ', { g: tr(r.goal), n: r.choices.length }) : `${tr(r.goal)}. `,
-      p.autoSpec ? h('button', { class: 'linkish', onclick: () => useTarget(p.autoSpec!) }, t('Make it my target')) : null),
-    a.planPending ? h('div', { class: 'sub' }, h('span', { class: 'spin' }), t(' Updating…')) : null);
+  const net = r.final - r.now - r.spend;
+  const over = r.spend > r.budget * 1.0001;
+  const tile = (v: string, label: string, title: string, cls = '') => h('div', { class: `tstat ${cls}`, title }, h('b', {}, v), h('span', {}, label));
+  const op = (s: string) => h('span', { class: 'op' }, s);
+  const white = a.item?.rarity === 'normal';
+  const fresh = white && r.market && (r.fresh.stop || r.fresh.net < 0)
+    ? h('div', { class: 'warnline', title: r.fresh.stop ? t('No craft from white pays for itself on this base.') : t('Crafting this base from white loses ~{l} on average.', { l: ex(-r.fresh.net) }) },
+      glyph('alert', 14), h('span', {}, t('Not worth crafting: buy one finished')), buy ? iconBtn('cart', t('Buy one finished on trade'), () => api.openExternal(buy), 'sm') : null)
+    : null;
+  return h('div', { class: 'card next' },
+    head,
+    reqList(p.status),
+    valueLadder(r, n),
+    r.stop
+      ? h('div', { class: 'verdict-box stop', title: t(r.market ? 'No craft adds more to what it sells for than it costs.' : 'No move is worth its price at your budget.') },
+        glyph('flag', 22),
+        h('div', {}, h('div', { class: 'big' }, r.market ? t('Stop · sell ~{v}', { v: ex(r.now) }) : t('Stop · use it')),
+          h('div', { class: 'sub' }, t(r.market ? 'No craft pays for itself.' : 'No move is worth its price.'))))
+      : [
+        h('div', { class: 'eq' },
+          tile(worth(r, r.now), t('now'), r.market ? t('What it sells for now: comparable items on trade, or its own price check.') : t('Goal points of this item.')),
+          op('→'),
+          tile(worth(r, r.final), t('when done'), t('Expected worth when the route stops (good and bad rolls averaged).')),
+          op('−'),
+          tile(ex(r.spend), t('spend'), over ? t('Above your budget ({b}): most runs end before it pays.', { b: ex(r.budget) }) : t('Expected currency spent until the route stops.'), over ? 'warn' : ''),
+          r.market ? [op('='), tile(`${net >= 0 ? '+' : '−'}${ex(Math.abs(net))}`, t('net'), t('Worth gained minus currency spent.'), net >= 0 ? 'good' : 'bad')] : null),
+        nextMove(p),
+      ],
+    fresh,
+    p.errors.length ? h('div', { class: 'warnline' }, glyph('alert', 14), h('span', {}, p.errors.map(tr).join(' '))) : null,
+    !r.market ? h('div', { class: 'sub' }, t('Valued on your budget ({b} per craft from white): no trade prices for this item.', { b: ex(r.budget) })) : null);
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -522,19 +628,20 @@ function modsCard(a: Analysis) {
   const openText = (n: number, side: string) => t(side === 'P' ? (n > 1 ? '{n} open prefixes' : '{n} open prefix') : (n > 1 ? '{n} open suffixes' : '{n} open suffix'), { n });
   const open = (n: number, side: string) => (n > 0 && it.rarity !== 'normal' ? [h('div', { class: 'mod' }, h('span', { class: 'side' }, side), h('span', { class: 'empty-slot' }, openText(n, side)), h('span'))] : []);
   const other = it.other ?? [];
+  if (!other.length && !it.mods.length && it.rarity === 'normal') return null;
   const sep = () => h('div', { class: 'sep' });
   return h('div', { class: 'mods' },
     other.length ? [...other.map((o) => h('div', { class: 'mod implicit' }, h('span', { class: 'side', title: tr(o.kind) }, o.kind === 'rune' ? 'R' : o.kind === 'enchant' ? 'E' : 'I'), h('span', { class: 'txt' }, o.label), h('span', { class: 'tags' }, h('span', { class: 'flag' }, tr(o.kind))))), pre.length || suf.length ? sep() : null] : null,
     pre.map(row), open(it.open.prefix, 'P'), pre.length || suf.length ? sep() : null, suf.map(row), open(it.open.suffix, 'S'));
 }
 
-const TABS: [Tab, string][] = [['options', 'Moves'], ['target', 'Target'], ['ai', 'AI coach'], ['settings', 'Settings']];
+const TABS: [Tab, string, string][] = [['options', 'Moves', 'route'], ['target', 'Target', 'target'], ['ai', 'AI coach', 'chat'], ['settings', 'Settings', 'sliders']];
 function renderTabs() {
   $('craft').className = `col col-craft view-${S.tab}`;
-  fill($('tabs'), TABS.map(([id, label]) => h('button', {
-    class: `${S.tab === id ? 'on' : ''} ${id === 'settings' ? 'gear' : ''}`, title: id === 'settings' ? t(label) : null,
+  fill($('tabs'), TABS.map(([id, label, icon]) => h('button', {
+    class: `${S.tab === id ? 'on' : ''} ${id === 'settings' ? 'gear' : ''}`, title: id === 'settings' ? t(label) : null, 'aria-label': t(label),
     onclick: () => openTab(id),
-  }, id === 'settings' ? '⚙' : t(label))));
+  }, glyph(icon, 15), id === 'settings' ? null : h('span', {}, t(label)))));
 }
 /** Every way into the Target tab loads this item's modifiers: the picker and the draft need them. */
 function openTab(id: Tab) {
@@ -553,38 +660,47 @@ function renderTab() {
   }
 }
 
+/** How big the plan was and what it assumed: one faint line, the details in its tooltip. */
+function planFoot(p: PlanView) {
+  return h('div', { class: 'tfoot', title: p.approx.map(tr).join('\n') }, glyph('info', 13),
+    `${t('{n} states', { n: p.states.toLocaleString(loc()) })} · ${(p.ms / 1000).toFixed(1)} s${p.truncated ? t(' · search truncated') : ''}`);
+}
+
 function optionsTab() {
   if (S.a?.currency || S.a?.trade) return null;
   const route = S.a?.plan?.route;
   if (!S.cfg.target && route && S.a?.plan?.ranked.length) {
     const p = S.a.plan, stop = route.rate * route.now;
-    return [h('table', {},
-      h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num' }, t('When done')), h('th', { class: 'num' }, t('Spend')), h('th', { class: 'num' }, t('Net'))),
-      p.ranked.map((r) => {
+    const netTip = route.market
+      ? t('Net: what the move adds to the trade worth, minus all it spends until the route stops, against stopping now.')
+      : t('Net: points gained at {r} each, minus all it spends until the route stops, against stopping now.', { r: ex(route.rate) });
+    return [h('table', { class: 'moves' },
+      h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num', title: t('Expected worth when the route stops (good and bad rolls averaged).') }, t('When done')),
+        h('th', { class: 'num', title: t('Expected currency spent until the route stops.') }, t('Spend')), h('th', { class: 'num', title: netTip }, t('Net'))),
+      p.ranked.map((r, i) => {
         const net = (r.net ?? 0) - stop;
-        return h('tr', { title: `${tr(r.label)}\n${t('Costs {c} per use · {p} chance to lose progress', { c: ex(r.cost, r.costEstimate), p: pct(r.pLoss) })}` },
-          h('td', {}, h('div', { class: 'move sm' }, r.items.length ? icons(r.items, 20, missingOf(r.items)) : null, h('span', {}, tr(r.label)))),
+        const lead = r.kind === 'stop' ? glyph('flag', 16) : r.kind === 'restart' ? glyph('refresh', 16) : r.items.length ? icons(r.items, 22, missingOf(r.items)) : null;
+        return h('tr', { class: i === 0 ? 'top' : '', title: `${tr(r.label)}\n${t('Costs {c} per use · {p} chance to lose progress', { c: ex(r.cost, r.costEstimate), p: pct(r.pLoss) })}` },
+          h('td', {}, h('div', { class: 'move sm' }, lead, h('span', {}, tr(r.label)))),
           h('td', { class: 'num' }, r.final !== undefined ? worth(route, r.final) : ''), h('td', { class: 'num' }, ex(r.spend ?? r.expected)),
           h('td', { class: `num ${net > 1e-6 ? 'good' : net < -1e-6 ? 'bad' : ''}` }, `${net >= 0 ? '+' : '−'}${ex(Math.abs(net))}`));
       })),
-    h('div', { class: 'hint' }, route.market
-      ? t('Net: what the move adds to the trade worth, minus all it spends until the route stops, against stopping now.')
-      : t('Net: points gained at {r} each, minus all it spends until the route stops, against stopping now.', { r: ex(route.rate) })),
-    p.approx.length ? h('div', { class: 'hint' }, p.approx.map(tr).join(' ')) : null,
-    h('div', { class: 'hint' }, `${t('{n} states', { n: p.states.toLocaleString(loc()) })} · ${(p.ms / 1000).toFixed(1)} s${p.truncated ? t(' · search truncated') : ''}`)];
+    planFoot(p)];
   }
   if (S.cfg.target && S.a?.plan?.ranked.length) {
     const p = S.a.plan;
-    return [h('table', {},
-      h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num' }, t('Done now')), h('th', { class: 'num' }, t('Closer')), h('th', { class: 'num' }, t('Exp. cost'))),
-      p.ranked.map((r) => h('tr', { title: `${tr(r.label)}\n${t('Costs {c} per use · {p} chance to lose progress', { c: ex(r.cost, r.costEstimate), p: pct(r.pLoss) })}` }, h('td', {}, h('div', { class: 'move sm' }, r.items.length ? icons(r.items, 20, missingOf(r.items)) : null, h('span', {}, tr(r.label)))), h('td', { class: 'num' }, oneIn(r.pDone)), h('td', { class: 'num' }, pct(r.pGain)), h('td', { class: 'num' }, ex(r.expected))))),
-    p.approx.length ? h('div', { class: 'hint' }, p.approx.map(tr).join(' ')) : null,
-    h('div', { class: 'hint' }, `${t('{n} states', { n: p.states.toLocaleString(loc()) })} · ${(p.ms / 1000).toFixed(1)} s${p.truncated ? t(' · search truncated') : ''}`)];
+    return [h('table', { class: 'moves' },
+      h('tr', {}, h('th', {}, t('Move')), h('th', { class: 'num', title: t('Finishes the target with this one use') }, t('Done now')), h('th', { class: 'num', title: t('Gets closer to the target') }, t('Closer')),
+        h('th', { class: 'num', title: t('Expected cost to finish from this item, playing the plan.') }, t('Exp. cost'))),
+      p.ranked.map((r, i) => h('tr', { class: i === 0 ? 'top' : '', title: `${tr(r.label)}\n${t('Costs {c} per use · {p} chance to lose progress', { c: ex(r.cost, r.costEstimate), p: pct(r.pLoss) })}` },
+        h('td', {}, h('div', { class: 'move sm' }, r.items.length ? icons(r.items, 22, missingOf(r.items)) : r.kind === 'restart' ? glyph('refresh', 16) : null, h('span', {}, tr(r.label)))),
+        h('td', { class: 'num' }, oneIn(r.pDone)), h('td', { class: 'num' }, pct(r.pGain)), h('td', { class: 'num' }, ex(r.expected))))),
+    planFoot(p)];
   }
   // An endgame base waits for its best route: the one-click list could disagree with it.
-  if (!S.cfg.target && S.a?.autoPlan && S.a.planPending) return h('div', { class: 'hint' }, h('span', { class: 'spin' }), t(' Planning the best route…'));
+  if (!S.cfg.target && S.a?.autoPlan && S.a.planPending) return null;
   const all = S.a?.advice?.options ?? [];
-  if (!all.length) return h('div', { class: 'hint' }, t(S.a ? 'No currency move changes this item.' : 'Copy an item first.'));
+  if (!all.length) return S.a ? h('div', { class: 'hint' }, t('No currency move changes this item.')) : null;
   const unit = S.a?.goal?.unit ?? '';
   // Usable moves first; the rest only on demand, so the list stays short.
   const usable = all.filter((o) => o.have), other = all.filter((o) => !o.have);
@@ -679,7 +795,7 @@ function setDraftPrice(k: 'base' | 'buy', v: number | undefined) {
 /** Modifier text with its value placeholders (#) dimmed. */
 const hashy = (label: string) => label.split('#').flatMap((x, i) => (i ? [h('span', { class: 'hash' }, '#'), x] : [x]));
 /** Prefix / suffix badge; a tick when the item already has the modifier. */
-const sideBadge = (side: string, ok = false) => h('span', { class: `sbadge ${ok ? 'ok' : ''}`, title: ok ? t('On the item') : t(side === 'prefix' ? 'Prefixes' : 'Suffixes') }, ok ? '✓' : side === 'prefix' ? 'P' : 'S');
+const sideBadge = (side: string, ok = false) => h('span', { class: `sbadge ${ok ? 'ok' : ''}`, title: ok ? t('On the item') : t(side === 'prefix' ? 'Prefixes' : 'Suffixes') }, ok ? glyph('check', 12) : side === 'prefix' ? 'P' : 'S');
 
 function draftRow(d: DraftMod, i: number, ilvl: number, status?: string) {
   const L = d.tierList.length;
@@ -694,7 +810,7 @@ function draftRow(d: DraftMod, i: number, ilvl: number, status?: string) {
       ? h('select', { title: t('Worst tier you accept, and its lowest roll'), onchange: (e: Event) => { d.maxTier = Number((e.target as HTMLSelectElement).value); renderTab(); } },
         Array.from({ length: L }, (_, k) => h('option', { value: k + 1, selected: k + 1 === d.maxTier }, opt(k + 1))))
       : h('span', { class: 'faint tier-one' }, L ? 'T1' : t('any tier')),
-    h('button', { class: 'icon-btn ghost', title: t('Remove'), onclick: () => { S.draft.splice(i, 1); renderTab(); } }, '✕'));
+    iconBtn('x', t('Remove'), () => { S.draft.splice(i, 1); renderTab(); }, 'ghost'));
 }
 
 /** Adds the modifiers already on the item, each at its current tier or better. */
@@ -752,7 +868,7 @@ function targetTab() {
             Array.from({ length: n }, (_, k) => n - k).map((k) => h('option', { value: k, selected: k === need }, k === n ? t('All {n}', { n }) : t('Any {k} of {n}', { k, n }))))) : null,
         dirty || !tgt
           ? h('button', { class: 'btn primary', disabled: !n || over, onclick: () => void setConfig({ target: draftSpec() }) }, t(tgt ? 'Update plan' : 'Plan it'))
-          : h('span', { class: 'pill good' }, '✓ ', t('Planned')),
+          : stat('good', 'check', t('Planned'), ''),
         h('span', { class: 'tcur' }, S.cfg.allowed == null ? t('Any currency. ') : t('Your {n} currencies. ', { n: S.cfg.allowed.length }),
           h('button', { class: 'linkish', onclick: () => void openPicker() }, t(S.cfg.allowed == null ? 'Choose mine' : 'Change')))) : null,
       tgt && !dirty ? planCard(a.plan, a.planPending, true) : null,
@@ -786,7 +902,7 @@ function targetTab() {
         l.bloodforged?.length ? h('span', { class: 'flag fractured', title: l.bloodforged.join(', ') }, ` ${t('Bloodforged')}`) : null),
       o ? h('span', { class: 'pick-odds', title: `${t('Chance the next random modifier (Exalted Orb, no omen) is this one')}${top ? `\n${t('Best tier here')}: T${top.tier} · ${oneIn(top.p)}` : ''}${o.known ? '' : `\n${t('Weight unknown, estimated')}`}` }, oneIn(o.p), o.known ? '' : '?') : h('span'),
       h('span', { class: 'pick-t' }, l.tierList?.length > 1 ? t('{n} tiers', { n: l.tierList.length }) : ''),
-      h('span', { class: 'pick-add' }, '+'));
+      h('span', { class: 'pick-add' }, glyph('plus', 13)));
     })),
     !f && (S.pick.all || avail.length > 3) ? h('button', { class: 'more', onclick: () => { S.pick.all = !S.pick.all; renderTab(); } },
       S.pick.all ? t('Show fewer') : t('Show {n} more', { n: avail.length - 3 })) : null,
@@ -847,7 +963,7 @@ function exchangeCard(c: CurrencyView) {
       h('span', { class: 'col-title' }, t('Currency exchange')),
       h('button', { class: `chip sm ${autoPrice() ? 'on' : ''}`, title: t('Price check as soon as an item is copied'), onclick: () => void setConfig({ autoPrice: !autoPrice() }) }, t('Auto')),
       h('span', { style: 'flex:1' }),
-      r?.url ? h('button', { class: 'icon-btn', title: t('Open on trade site'), onclick: () => api.openExternal(r.url) }, '↗') : null,
+      r?.url ? iconBtn('ext', t('Open on trade site'), () => api.openExternal(r.url)) : null,
       h('button', { class: `btn ${r ? '' : 'primary'}`, disabled: x.busy, onclick: () => void runExchange(true), title: t('Official trade site, read only: one exchange search per check, rate limits respected.') },
         x.busy ? h('span', { class: 'spin' }) : null, t(x.busy ? 'Searching…' : r ? 'Search again' : 'Check'))),
     x.error ? h('div', { class: 'notice' }, tr(x.error)) : null,
@@ -861,9 +977,9 @@ function exchangeCard(c: CurrencyView) {
           ratio ? h('td', { class: 'faint' }, money(o.pay, o.currency, 15), ` : ${o.get.toLocaleString(loc())}`) : null,
           h('td', { class: 'num' }, o.stock.toLocaleString(loc())),
           h('td', { class: 'num faint' }, o.indexed ? age(o.indexed) : '')))),
-      h('div', { class: 'hint' }, t('{n} offers online, cheapest first.', { n: r.total.toLocaleString(loc()) })),
+      h('div', { class: 'tfoot' }, t('{n} offers online, cheapest first.', { n: r.total.toLocaleString(loc()) })),
     ] : null,
-    !r && !x.busy && !x.error ? h('div', { class: 'hint' }, t('Press Check for the live offers on the official currency exchange.')) : null);
+    null);
 }
 
 // ---------- price check ----------
@@ -948,7 +1064,7 @@ function priceColumn() {
       h('span', { class: 'col-title' }, t('Price')),
       h('button', { class: `chip sm ${autoPrice() ? 'on' : ''}`, title: t('Price check as soon as an item is copied'), onclick: () => void setConfig({ autoPrice: !autoPrice() }) }, t('Auto')),
       h('span', { style: 'flex:1' }),
-      r?.url ? h('button', { class: 'icon-btn', title: t('Open on trade site'), onclick: () => api.openExternal(r.url) }, '↗') : null,
+      r?.url ? iconBtn('ext', t('Open on trade site'), () => api.openExternal(r.url)) : null,
       search),
     r ? h('div', { class: `price-hero p-${r.verdict.kind} ${r.verdict.loosen ? 'loosen' : ''}`, title: tr(r.verdict.text) },
       h('div', { class: 'ph-main' },
@@ -965,7 +1081,6 @@ function priceColumn() {
     r?.verdict.loosen ? h('div', { class: 'hint warn' }, t('Few results: untick a filter or lower a minimum, then search again.')) : null,
     r?.warning ? h('div', { class: 'hint' }, tr(r.warning)) : null,
     p.error ? h('div', { class: 'notice' }, tr(p.error)) : null,
-    !r && !p.busy && !p.error ? h('div', { class: 'hint' }, t('Press Search to price this item.')) : null,
     f ? [
       f.stats.length ? [h('h4', {}, t('Modifiers'), h('span', { class: 'h4-n' }, `${nOn}/${f.stats.length}`)), h('div', { class: 'pfs' }, f.stats.map(statRow))] : null,
       h('h4', { title: f.summary ? tr(f.summary) : '' }, t('Search for')),
@@ -1023,8 +1138,8 @@ function currencyBanner() {
   if (Array.isArray(S.cfg.allowed)) return null;
   // Until currencies are ticked, every move counts as available (even a 25 ex omen). Leveling: one click to the basic orbs.
   const leveling = !S.a?.item || S.a.item.ilvl < 65;
-  return h('div', { class: 'card banner' },
-    h('div', {}, h('b', {}, t('Which currency do you use?')), t(' Tick it once; advice then sticks to it.')),
+  return h('div', { class: 'card banner', title: t('Tick it once; advice then sticks to it.') },
+    glyph('sliders', 16), h('b', { class: 'grow' }, t('Which currency do you use?')),
     h('div', { class: 'row' },
       h('button', { class: `btn ${leveling ? 'primary' : ''}`, title: t('Transmutation, Augmentation, Regal, Alchemy, Exalted and Chaos orbs'), onclick: () => void useStarter() }, t('Leveling')),
       h('button', { class: `btn ${leveling ? '' : 'primary'}`, onclick: () => void openPicker() }, t('Choose'))));
@@ -1088,7 +1203,7 @@ function renderPicker() {
         h('div', { class: 'cur-grid' }, items.map((i) => h('button', {
           class: `cur-tile ${sel.has(i.name) ? 'on' : ''}`, title: `${i.name} · ${ex(i.ex, i.estimate)}`,
           onclick: () => { const n = new Set(sel); if (n.has(i.name)) n.delete(i.name); else n.add(i.name); setAllowed(n); },
-        }, icon(i.name, 40), h('span', { class: 'cur-check' }, '✓'), h('span', { class: 'cur-name' }, shortCur(i.name)), h('span', { class: 'cur-price' }, ex(i.ex, i.estimate))))));
+        }, icon(i.name, 40), h('span', { class: 'cur-check' }, glyph('check', 11)), h('span', { class: 'cur-name' }, shortCur(i.name)), h('span', { class: 'cur-price' }, ex(i.ex, i.estimate))))));
     }))));
 }
 function renderPickerKeepFocus() {
@@ -1106,6 +1221,7 @@ async function doSpend() {
   S.spending = false; renderTab();
 }
 
+const QUICK_ASKS = ['Keep crafting or sell?', 'What is it worth?', 'Explain the next move', 'Cheapest way to finish?'];
 /** The coach: a chat about the copied item (attached to the next message whenever it changes). */
 function aiTab() {
   if (!S.cfg.aiEnabled) return h('div', { class: 'hint' }, t('The AI coach is off (Settings).'));
@@ -1115,19 +1231,22 @@ function aiTab() {
     oninput: (e: Event) => { c.draft = (e.target as HTMLTextAreaElement).value; },
     onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void doChat(); } },
   });
+  const ask = (q: string) => { c.draft = t(q); void doChat(); };
   return h('div', { class: 'chat' },
     h('div', { class: 'chat-log', id: 'chat-log' },
-      !c.msgs.length && !c.busy ? h('div', { class: 'hint' }, t('Ask about this item, a craft, a price or a mechanic. The copied item is attached; the coach searches trade, poe2db and the wiki.')) : null,
+      !c.msgs.length && !c.busy ? h('div', { class: 'chat-empty' },
+        h('div', { class: 'chat-hi', title: t('The copied item is attached; the coach searches trade, poe2db and the wiki.') }, glyph('chat', 18), t('Ask about this item')),
+        item ? h('div', { class: 'qasks' }, QUICK_ASKS.map((q) => h('button', { class: 'qask', onclick: () => ask(q) }, t(q)))) : null) : null,
       c.msgs.map((m) => h('div', { class: `msg ${m.role}${m.error ? ' err' : ''}` },
-        m.item ? h('div', { class: 'msg-item' }, t('Item: {n}', { n: m.item })) : null,
+        m.item ? h('div', { class: 'msg-item' }, glyph('crosshair', 11), m.item) : null,
         h('div', { class: 'msg-text' }, m.role === 'assistant' && !m.error ? rich(m.text) : tr(m.text)))),
       c.busy ? h('div', { class: 'msg assistant' }, h('div', { class: 'msg-text', id: 'chat-live' }, rich(c.live)),
-        h('div', { class: 'hint', id: 'chat-status' }, h('span', { class: 'spin' }), ` ${tr(c.status || 'starting')}…`)) : null),
+        h('div', { class: 'msg-status', id: 'chat-status' }, h('span', { class: 'spin' }), ` ${tr(c.status || 'starting')}…`)) : null),
     h('div', { class: 'chat-row' }, input,
-      c.busy ? h('button', { class: 'btn', onclick: () => api.aiCancel() }, t('Stop')) : h('button', { class: 'btn primary', onclick: () => void doChat() }, t('Send'))),
+      c.busy ? iconBtn('stop', t('Stop'), () => api.aiCancel(), 'send') : iconBtn('send', t('Send'), () => void doChat(), 'send primary')),
     h('div', { class: 'chat-bar' },
-      h('span', {}, item ? t('Item: {n}', { n: item }) : t('No item: copy one in game.')),
-      c.msgs.length || c.busy ? h('button', { class: 'linkish', onclick: () => { api.aiChatNew(); c.live = ''; } }, t('New chat')) : null));
+      h('span', { class: `chat-att ${item ? '' : 'faint'}` }, glyph('crosshair', 12), item || t('No item: copy one in game.')),
+      c.msgs.length || c.busy ? iconBtn('plus', t('New chat'), () => { api.aiChatNew(); c.live = ''; }) : null));
 }
 
 /** The coach's answers: bullets, headings, **bold**, `code` and links (trade, wiki), built as elements (never HTML). */
@@ -1136,7 +1255,8 @@ function rich(text: string): HTMLElement[] {
     const bullet = /^\s*[-*•]\s+/.test(line), head = /^#{1,4}\s+/.test(line);
     const body = line.replace(/^\s*[-*•]\s+/, '').replace(/^#{1,4}\s+/, '');
     const parts: Kids[] = [];
-    for (const seg of body.split(/(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)>\]]+)/)) {
+    // A link ends before the punctuation that closes its sentence.
+    for (const seg of body.split(/(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)>\]]*[^\s)>\].,;:!?'"])/)) {
       if (!seg) continue;
       if (/^\*\*.+\*\*$/.test(seg)) parts.push(h('b', {}, seg.slice(2, -2)));
       else if (/^`.+`$/.test(seg)) parts.push(h('code', {}, seg.slice(1, -1)));
@@ -1165,7 +1285,8 @@ function settingsTab() {
   const c = S.cfg;
   const row = (label: string, control: Kids, tip = '') => h('div', { class: 'srow', title: tip }, h('label', {}, label), control);
   const text = (key: keyof Config, ph = '') => h('input', { type: 'text', value: String(c[key] ?? ''), placeholder: ph, onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLInputElement).value.trim() } as Partial<Config>) });
-  const check = (key: keyof Config, label: string, tip = '') => h('label', { class: 'scheck', title: tip }, h('input', { type: 'checkbox', checked: !!c[key], onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLInputElement).checked } as Partial<Config>) }), label);
+  const check = (key: keyof Config, label: string, tip = '') => h('label', { class: 'scheck', title: tip }, h('span', {}, label),
+    h('input', { type: 'checkbox', class: 'sw', checked: !!c[key], onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLInputElement).checked } as Partial<Config>) }));
   const select = <K extends keyof Config>(key: K, options: [string, string][], cur: string) => h('select', { onchange: (e: Event) => void setConfig({ [key]: (e.target as HTMLSelectElement).value } as Partial<Config>) },
     options.map(([v, l]) => h('option', { value: v, selected: cur === v }, l)));
   const sect = (title: string, ...kids: Kids[]) => h('section', { class: 'ssect' }, h('h4', {}, title), ...kids);
@@ -1265,6 +1386,18 @@ function renderFoot() {
     u?.status === 'ready'
       ? h('button', { class: 'foot-update', title: t('Restart now to install {v}', { v: u.next ?? '' }), onclick: () => api.installUpdate() }, t('Update {v} ready · restart', { v: u.next ?? '' }))
       : h('span', {}, p?.count ? t('{l} prices', { l: p.league }) : t('est. prices'), S.a?.ms ? ` · ${S.a.ms} ms` : ''));
+}
+
+/** Everything, but the coach's chat is redrawn only for another item (its "Item:" line), keeping what is typed, the
+ *  focus and the scroll: plan progress and price updates come every few seconds while the player writes. */
+function renderKeepChat(itemChanged: boolean) {
+  if (S.tab !== 'ai') { render(); return; }
+  document.body.classList.toggle('standalone', S.mode === 'standalone');
+  $('panel').classList.toggle('passive', S.mode === 'overlay' && !S.interactive);
+  $('panel').classList.toggle('has-item', priceable());
+  renderHead(); renderCards(); renderBody(); renderTabs(); renderPrice(); renderFoot();
+  if (itemChanged && !S.ai.busy) { renderTabKeepFocus(); scrollChat(); }
+  reportRect();
 }
 
 function renderTabKeepFocus() {
@@ -1410,7 +1543,7 @@ async function boot() {
       if (S.a?.item || S.a?.trade) S.itemA = S.a;
       S.a = a;
       if (!same) { S.exch = { result: undefined, busy: false, error: '' }; if (autoPrice()) queueMicrotask(() => void runExchange()); }
-      render();
+      renderKeepChat(false);
       return;
     }
     const fromCurrency = !!S.a?.currency;
@@ -1423,10 +1556,8 @@ async function boot() {
     S.a = a; if (newItem) { S.ladders = []; if (!S.cfg.target) resetDraft(); if (S.tab === 'target') void loadLadders(); }
     // Another item, even on the same base: its simulation and coach answer belong to the old one.
     if (!sameItem) S.spend = undefined;
-    // The coach shows which item the next message carries.
-    if (!sameItem && S.tab === 'ai' && !S.ai.busy) queueMicrotask(renderTabKeepFocus);
     if (!sameItem) { S.price = { filters: undefined, result: undefined, busy: false, error: '', dirty: false, listings: S.price.listings, more: S.price.more }; if (a.ok && (a.item || a.trade) && autoPrice()) queueMicrotask(() => void runPrice()); }
-    if (sameItem && S.tab === 'target' && !fromCurrency) { renderHead(); renderCards(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else render();
+    if (sameItem && S.tab === 'target' && !fromCurrency) { renderHead(); renderCards(); renderBody(); renderPrice(); refreshTargetPlan(); renderFoot(); reportRect(); } else renderKeepChat(!sameItem);
   });
   api.onConfig((c) => { const had = !!S.cfg.target; S.cfg = keepUnsaved(c); applyLang(); if (had && !c.target) resetDraft(); syncDraft(); render(); });
   api.onToast(toast);

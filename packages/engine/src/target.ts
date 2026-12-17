@@ -156,15 +156,27 @@ export function resolveTarget(game: Game, spec: TargetSpec): { target?: Target; 
 const hasFractured = (s: ItemState) => s.mods.some((m) => m.fractured);
 
 /** Per-requirement status of an item. A modifier satisfies at most one requirement. */
-export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStatus[]; met: number; done: boolean; junk: number[] } {
+/** `by[i]`: the index of the item modifier that meets requirement i (-1: none). */
+export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStatus[]; met: number; done: boolean; junk: number[]; by: number[] } {
   const used = new Set<number>();
   const status: ReqStatus[] = t.requirements.map(() => 'missing');
   const sets = t.requirements.map((r) => new Set(r.mods));
   const fams = t.requirements.map((r) => new Set(r.mods.flatMap((id) => (game.hasMod(id) ? game.mod(id).families : []))));
-  t.requirements.forEach((_, i) => {
-    const j = s.mods.findIndex((m, k) => !used.has(k) && sets[i].has(m.id));
-    if (j >= 0) { used.add(j); status[i] = s.mods[j].fractured ? 'locked' : 'ok'; }
-  });
+  // Each modifier meets one requirement, as many requirements met as can be (largest matching): first-come would give
+  // a T1 fire resistance to a "T1-T3 resistance" requirement and leave the "T1-T2" one 'wrong' with a T3 lightning
+  // that fits the first.
+  const owner: number[] = new Array(s.mods.length).fill(-1);
+  const take = (i: number, seen: boolean[]): boolean => {
+    for (let k = 0; k < s.mods.length; k++) {
+      if (seen[k] || !sets[i].has(s.mods[k].id)) continue;
+      seen[k] = true;
+      if (owner[k] < 0 || take(owner[k], seen)) { owner[k] = i; return true; }
+    }
+    return false;
+  };
+  t.requirements.forEach((_, i) => { take(i, new Array(s.mods.length).fill(false)); });
+  const by: number[] = t.requirements.map(() => -1);
+  owner.forEach((i, k) => { if (i >= 0) { used.add(k); by[i] = k; status[i] = s.mods[k].fractured ? 'locked' : 'ok'; } });
   t.requirements.forEach((_, i) => {
     if (status[i] !== 'missing') return;
     const j = s.mods.findIndex((m, k) => !used.has(k) && m.id !== VEILED && game.mod(m.id).families.some((f) => fams[i].has(f)));
@@ -177,5 +189,5 @@ export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStat
   });
   const met = status.filter((x) => x === 'ok' || x === 'locked').length;
   const junk = s.mods.map((_, k) => k).filter((k) => !used.has(k));
-  return { status, met, done: met >= (t.need ?? t.requirements.length), junk };
+  return { status, met, done: met >= (t.need ?? t.requirements.length), junk, by };
 }

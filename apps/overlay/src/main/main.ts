@@ -52,7 +52,6 @@ let tray: Tray | undefined;
 let updater: Updater | undefined;
 /** Game patch of the bundled game data (RePoE version), shown in Settings. */
 let dataPatch: string | undefined;
-let worker: Worker;
 let gameActive = false;
 let attached = false; // the panel asks for it on load: the attach event can come before the panel listens
 let interactive = false;
@@ -106,37 +105,68 @@ function saveConfig() {
   renameSync(tmp, CONFIG_FILE);
 }
 
-// ---------------- engine worker ----------------
+// ---------------- engine workers ----------------
+// Two engines on their own threads: 'quick' reads every copy at once (the panel opens on it), 'plan' makes the plans,
+// seconds each. A copy never waits behind the plan of the one before, and a plan nobody looks at any more (a newer
+// copy came) is dropped with its engine, which comes back fresh at once.
+type Lane = 'quick' | 'plan';
+interface Engine { w: Worker; pending: Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; seq?: number }> }
+const engines: Partial<Record<Lane, Engine>> = {};
 let rpcId = 0;
-const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-function rpc<T = any>(msg: Record<string, unknown>): Promise<T> {
-  const id = ++rpcId;
-  return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ ...msg, id }); });
+const laneOf = (msg: Record<string, unknown>): Lane => ((msg.type === 'analyze' && msg.withPlan) || msg.type === 'alternative' || msg.type === 'spend' ? 'plan' : 'quick');
+/** One engine call. `seq`: the copy a panel plan is for (it may be dropped for a newer one). */
+function rpc<T = any>(msg: Record<string, unknown>, seq?: number): Promise<T> {
+  const id = ++rpcId, e = engines[laneOf(msg)]!;
+  return new Promise((resolve, reject) => { e.pending.set(id, { resolve, reject, seq }); e.w.postMessage({ ...msg, id }); });
 }
+/** Data and prices go to both engines. */
+const rpcAll = <T = any>(msg: Record<string, unknown>) => Promise.all((['quick', 'plan'] as const).map((l) => {
+  const id = ++rpcId, e = engines[l]!;
+  return new Promise<T>((resolve, reject) => { e.pending.set(id, { resolve, reject }); e.w.postMessage({ ...msg, id }); });
+})).then((r) => r[0]);
 const GAME_DATA = join(DIST, 'game-data.json');
 let workerRestarts = 0;
-function startWorker() {
+function startEngine(lane: Lane, withData = false) {
   const w = new Worker(join(DIST, 'worker.js'));
-  worker = w;
+  const e: Engine = { w, pending: new Map() };
+  engines[lane] = e;
   w.on('message', (m: { id: number; result?: unknown; error?: string }) => {
-    const p = pending.get(m.id);
+    const p = e.pending.get(m.id);
     if (!p) return;
-    pending.delete(m.id);
+    e.pending.delete(m.id);
     // The worker sends the stack: the log keeps it, the panel shows its first line.
     if (m.error) { log('worker', m.error); p.reject(new Error(m.error.split('\n')[0].replace(/^\w*Error: /, ''))); } else p.resolve(m.result);
   });
-  w.on('error', (e) => log('worker error', e.stack ?? e));
+  w.on('error', (err) => log('worker error', err.stack ?? err));
   // A crashed engine (out of memory on a huge plan...) fails what was waiting on it, then comes back, a few times.
   w.on('exit', (code) => {
-    if (quitting || worker !== w) return;
-    log('worker exit', code);
-    for (const p of pending.values()) p.reject(new Error('The engine stopped.'));
-    pending.clear();
+    if (quitting || engines[lane] !== e) return;
+    log('worker exit', lane, code);
+    for (const p of e.pending.values()) p.reject(new Error('The engine stopped.'));
+    e.pending.clear();
     if (++workerRestarts > 3) { send('toast', t('The engine stopped. Restart Omenry.')); return; }
     send('toast', t('The engine stopped and was restarted. Copy the item again.'));
-    startWorker();
-    rpc({ type: 'init', dataPath: GAME_DATA }).then(() => rpc({ type: 'prices', table: prices })).catch((e) => log('worker restart', String(e)));
+    startEngine(lane, true);
   });
+  // Posted before anything else: the engine reads them first.
+  if (withData) {
+    for (const msg of [{ type: 'init', dataPath: GAME_DATA }, { type: 'prices', table: prices }]) {
+      const id = ++rpcId;
+      e.pending.set(id, { resolve: () => undefined, reject: (err) => log('worker start', String(err)) });
+      w.postMessage({ ...msg, id });
+    }
+  }
+}
+/** A newer copy came: the plan engine drops the plans of older ones it is still making (not the coach's), and starts
+ *  over at once on the new one instead of making it wait seconds. */
+function dropStalePlans(seq: number) {
+  const e = engines.plan;
+  if (!e?.pending.size || [...e.pending.values()].some((p) => p.seq === undefined || p.seq >= seq)) return;
+  log('engine', `dropping ${e.pending.size} plan(s) of an older copy`);
+  for (const p of e.pending.values()) p.reject(new Error('superseded'));
+  e.pending.clear();
+  startEngine('plan', true);
+  void e.w.terminate();
 }
 
 // ---------------- prices ----------------
@@ -149,7 +179,7 @@ async function refreshPrices(force = false) {
       const cached = JSON.parse(readFileSync(PRICES_FILE, 'utf8')) as PriceTable;
       if (cached.updated !== prices.updated || cached.league !== prices.league) {
         prices = cached;
-        await rpc({ type: 'prices', table: prices });
+        await rpcAll({ type: 'prices', table: prices });
         // The panel may have asked for the state, or an item been copied, before the cache was read.
         send('prices', priceInfo());
         reanalyze();
@@ -160,7 +190,7 @@ async function refreshPrices(force = false) {
     if (Object.keys(t.ex).length > 5) {
       prices = t;
       writeFileSync(PRICES_FILE, JSON.stringify(t));
-      await rpc({ type: 'prices', table: prices });
+      await rpcAll({ type: 'prices', table: prices });
       send('prices', priceInfo());
       reanalyze();
     }
@@ -183,57 +213,92 @@ async function priceFilters(): Promise<PriceCheckFilters | null> {
 }
 /** White bases priced this session (exalts), by baseKey: what a fresh base costs when a best-in-slot plan starts over. */
 const basePrices: Record<string, number> = {};
-async function priceCheck(filters: PriceCheckFilters, fresh = false) {
-  if (!currentText) throw new Error('Copy an item first.');
-  const text = currentText, parsed = parseItemText(text);
-  const r = await trade().priceCheck(parsed, filters, { prices, league: config.league || undefined, fresh });
+async function priceCheck(filters: PriceCheckFilters, fresh = false, beforeSearch?: () => Promise<void>, text = currentText) {
+  if (!text) throw new Error('Copy an item first.');
+  let release = () => {};
+  if (text === currentText) settle(new Promise<void>((r) => { release = r; }));
+  try { return await priceOf(text, filters, fresh, beforeSearch); } finally { release(); }
+}
+async function priceOf(text: string, filters: PriceCheckFilters, fresh: boolean, beforeSearch?: () => Promise<void>) {
+  const parsed = parseItemText(text);
+  // Queued behind a market search rather than failing on it (a search goes out every few seconds at most).
+  const r = await trade().priceCheck(parsed, filters, { prices, league: config.league || undefined, fresh, beforeSearch, maxWaitMs: 15_000 });
   const ex = r.verdict?.listAt?.ex ?? r.estimate?.median;
   if (parsed.rarity === 'Normal' && ex && ex > 0) {
     const k = baseKey(parsed), old = basePrices[k];
     basePrices[k] = ex;
     // The plan of this base was priced without it: plan again with what a fresh one costs.
-    if (!old || Math.abs(old - ex) > 0.2 * ex) { if (text === currentText) reanalyze(); }
+    if (!old || Math.abs(old - ex) > 0.2 * ex) { if (text === currentText) settle(reanalyze()); }
+  } else if (ex && ex > 0) {
+    itemPrices.delete(text);
+    itemPrices.set(text, ex);
+    if (itemPrices.size > 50) itemPrices.delete(itemPrices.keys().next().value!);
+    // The best route valued this item below what it sells for (its curve counts modifiers, not which): once its plan
+    // is made, plan it again with the price as its floor.
+    settle((planning ?? Promise.resolve()).then(() => {
+      const route = lastAnalysis?.plan?.route;
+      if (text === currentText && route?.market && route.now < 0.9 * ex) return reanalyze();
+    }));
   }
   return r;
 }
+/** Items priced this session (exalts, by item text): the floor of their worth in the best route. */
+const itemPrices = new Map<string, number>();
 
 // ---------------- market: what the outcomes of a craft sell for ----------------
 /** Trade searches the market check may start in an hour: the player's own trade tabs share the site's quota, and the
  *  site bans an address well below its advertised limits. Past it, plans are valued on the budget until searches free up. */
 const MARKET_SEARCHES_PER_HOUR = 30;
+/** Market and coach searches go out this far apart: bursts got the IP banned well under the advertised limits (the
+ *  player's own trade tabs share the quota). Each search fetches its cheapest listings right after. */
+const MARKET_GAP_MS = 6000;
 const marketSearches: number[] = [];
 /** No market searches before this time (the site said to slow down). */
 let marketPausedUntil = 0;
+/** The next market or coach search may go out at this time. */
+let nextSearchAt = 0;
 const MARKET_FILE = () => join(USER, 'market-cache.json');
 
-/** One trade search for the market check or the coach, if the hour's count and a pause the site asked for allow it. */
-function takeSearch() {
+/** A search given up: the item it was for is not the copied one any more. */
+class Superseded extends Error {}
+
+/** One trade search for the market check or the coach, if the hour's count and a pause the site asked for allow it,
+ *  once its turn comes (searches spaced by MARKET_GAP_MS). Searches the result cache answers never come here. */
+async function takeSearch() {
+  const paused = (t: number) => { if (t < marketPausedUntil) throw new RateLimitError(Math.ceil((marketPausedUntil - t) / 1000)); };
   const at = Date.now();
   while (marketSearches.length && at - marketSearches[0] > 3600_000) marketSearches.shift();
-  if (at < marketPausedUntil) throw new RateLimitError(Math.ceil((marketPausedUntil - at) / 1000));
+  paused(at);
   if (marketSearches.length >= MARKET_SEARCHES_PER_HOUR) throw new RateLimitError(Math.ceil((marketSearches[0] + 3600_000 - at) / 1000));
   marketSearches.push(at);
+  const slot = Math.max(at, nextSearchAt);
+  nextSearchAt = slot + MARKET_GAP_MS;
+  if (slot > at) await new Promise((r) => setTimeout(r, slot - at));
+  paused(Date.now());
 }
 
 /** The market curves of an item's best routes (one per goal weighed): from the cache, else priced on trade now,
  *  progress shown on the panel. A route left without one (check off, paused, failed, nothing listed) is valued on the
  *  budget, or left out of the comparison when another route has trade prices; the note says why. */
-async function marketFor(probes: MarketProbe[], onProgress: (done: number, of: number) => void): Promise<{ curves: MarketCurve[]; note?: string }> {
+async function marketFor(probes: MarketProbe[], onProgress: (done: number, of: number) => void, stale: () => boolean = () => false): Promise<{ curves: MarketCurve[]; note?: string }> {
   const curves: MarketCurve[] = [];
   if (config.marketCheck === false) return { curves };
   // Progress over all routes: each one searches its counts of modifiers from the most down (at most one per requirement).
   const of = probes.reduce((a, p) => a + p.probes.length, 0);
   let before = 0, note: string | undefined;
   for (const probe of probes) {
+    // A newer copy came: this item's searches stop (the ones made stay cached for its next copy).
+    if (stale()) break;
     try {
       // Paused or the hour's searches used: cached curves only.
       const curve = await marketCurve(trade(), probe, {
-        prices, league: config.league || undefined, cacheFile: MARKET_FILE(), log,
+        prices, league: config.league || undefined, cacheFile: MARKET_FILE(), log, maxWaitMs: 30_000,
         onProgress: (done) => onProgress(before + done, of),
-        beforeSearch: takeSearch,
+        beforeSearch: async () => { if (stale()) throw new Superseded(); await takeSearch(); if (stale()) throw new Superseded(); },
       });
       if (curve) curves.push(curve); else note ??= t('No comparable item listed on trade: valued on your budget.');
     } catch (e) {
+      if (e instanceof Superseded) break;
       if (e instanceof RateLimitError) {
         marketPausedUntil = Math.max(marketPausedUntil, Date.now() + Math.max(60, e.retryInSec) * 1000);
         log('market', 'paused', e.message);
@@ -252,6 +317,14 @@ async function marketFor(probes: MarketProbe[], onProgress: (done: number, of: n
 function send(channel: string, payload: unknown) { win?.webContents.send(channel, payload); }
 /** The plan of the copied item while it is being made (market searches included): the coach waits for it. */
 let planning: Promise<void> | undefined;
+/** A price check of the copied item and the plan made again on its price: the coach waits for them too, or it would
+ *  answer on the plan the panel is about to replace. */
+let settling: Promise<void> | undefined;
+function settle(p: Promise<unknown>) {
+  const mine: Promise<void> = Promise.all([settling, p]).then(() => undefined, () => undefined)
+    .finally(() => { if (settling === mine) settling = undefined; });
+  settling = mine;
+}
 
 async function analyze(text: string, show = false) {
   // A currency stack (currency, essences, bones, omens...): its market value, like Exiled Exchange 2.
@@ -267,6 +340,7 @@ async function analyze(text: string, show = false) {
     return;
   }
   const seq = ++analyzeSeq;
+  dropStalePlans(seq);
   const quick = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices }, withPlan: false });
   if (seq !== analyzeSeq) return;
   if (!quick.ok && quick.error === 'currency') return;
@@ -291,17 +365,17 @@ async function analyze(text: string, show = false) {
     if (quick.marketProbes?.length) {
       market = await marketFor(quick.marketProbes, (done, of) => {
         if (seq === analyzeSeq) send('analysis', { ...quick, planPending: true, marketPending: { done, of } });
-      });
+      }, () => seq !== analyzeSeq);
       if (seq !== analyzeSeq) return undefined;
       send('analysis', { ...quick, planPending: true });
     }
     try {
-      full = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices, markets: market.curves }, withPlan: true });
+      full = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices, markets: market.curves, itemPrice: itemPrices.get(text) }, withPlan: true }, seq);
       // A note only when the route followed has no trade prices.
       const r = full.plan?.route;
       if (market.note && r && !r.market) full = { ...full, plan: { ...full.plan!, errors: [...full.plan!.errors, market.note] } };
     } catch (err) {
-      // The quick analysis stays, without the "planning" spinner.
+      // The quick analysis stays, without the "planning" spinner (a plan dropped for a newer copy says nothing).
       if (seq === analyzeSeq) { send('analysis', quick); send('toast', t('Planning failed: {e}', { e: (err as Error).message })); }
       return undefined;
     }
@@ -328,8 +402,8 @@ async function exchangeCheck(fresh = false) {
   return trade().exchangeCheck(stack.name, { prices, league: config.league || undefined, fresh });
 }
 /** The copied item again, after a setting or prices changed. */
-function reanalyze() {
-  if (currentText) void analyze(currentText).catch((err) => send('toast', String(err.message ?? err)));
+function reanalyze(): Promise<void> {
+  return currentText ? analyze(currentText).catch((err) => send('toast', String(err.message ?? err))) : Promise.resolve();
 }
 
 /** Easier versions of the target, planned one per worker call so a new copy only waits for the one in progress, and
@@ -344,7 +418,7 @@ async function alternatives(text: string, full: Analysis, seq: number, asked = f
   for (let i = 0; ; i++) {
     let r: { total: number; alt?: AltView };
     // One easier version that fails to plan ends the list, it never leaves the spinner on or breaks the analysis.
-    try { r = await rpc({ type: 'alternative', text, config, index: i }); }
+    try { r = await rpc({ type: 'alternative', text, config, index: i }, seq); }
     catch (err) { log('alternative', String(err)); if (seq === analyzeSeq) push(false); return; }
     if (seq !== analyzeSeq) return;
     if (r.alt) alts.push(r.alt);
@@ -455,7 +529,7 @@ const reader = () => (screenReader ??= new ScreenReader(log));
 const scanners: Scanner<any>[] = [
   remnantScanner(() => ({ on: config.remnantWatch, minEx: config.remnantMinEx, byRunes: config.remnantPick !== 'price', showRunes: config.remnantRunes, prices, overrides: config.priceOverrides })),
   // Judged on the last copied item when it is the one in the Well (engine well.ts).
-  wellScanner({ on: () => config.wellWatch, rate: (panel) => rpc({ type: 'well', panel, text: currentText, config }) }),
+  wellScanner({ on: () => config.wellWatch, rate: (panel) => rpc({ type: 'well', panel, text: currentText, config, goalId: lastAnalysis?.ok && lastAnalysis.item ? lastAnalysis.goal?.id : undefined }) }),
 ];
 const screenWatch = new ScreenWatcher({
   game: gameRect,
@@ -701,10 +775,10 @@ function ipc() {
   ipcMain.on('panel-rect', (_e, r) => { panelRect = r; });
   ipcMain.on('panel-hold', (_e, v: boolean) => { setHold(v === true); });
   // Only known PoE sites: the panel can never make the app open an arbitrary URL.
-  ipcMain.on('open-external', (_e, url: string) => { if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/omenry)/.test(url)) void shell.openExternal(url); });
+  ipcMain.on('open-external', (_e, url: string) => { if (externalAllowed(url)) void shell.openExternal(url); });
   ipcMain.handle('ai-chat', async (_e, message: string) => chatSend(message));
   ipcMain.on('ai-chat-new', () => chatNew());
-  ipcMain.on('ai-cancel', () => cancelAll());
+  ipcMain.on('ai-cancel', () => { stopWait?.(); cancelAll(); });
   // Standalone test: every scanner reads a saved screenshot of the game, its marks drawn over it (1 image pixel = 1 DIP).
   ipcMain.handle('scan-image', async (_e, file: string) => {
     if (!STANDALONE) return;
@@ -722,24 +796,32 @@ function loadIcons() {
   return icons;
 }
 
+/** Links the panel opens in the browser: the sites it links to, and the ones the coach reads and cites. */
+function externalAllowed(url: string): boolean {
+  if (/^https:\/\/(www\.)?(pathofexile\.com\/trade2\/|craftofexile\.com\/|poe2db\.tw\/|poe\.ninja\/|github\.com\/adrien2431\/omenry)/.test(url)) return true;
+  try { const u = new URL(url); return u.protocol === 'https:' && COACH_SITES.includes(u.hostname); } catch { return false; }
+}
+
 /** The AI answers in the panel language. */
 const aiLangNote = (fr: string) => (getLang() === 'fr' ? `\n\n${fr}` : '');
 const aiOpts = () => ({ claudePath: config.claudePath || undefined, model: config.aiModel, workDir: join(USER, 'ai') });
 
 let recipes = '';
 /** The planner's answer for the coach: the move the panel shows, what the item is worth and spends, the alternatives. */
-function aiDecision(p: PlanView): AiContext['decision'] {
+function aiDecision(p: PlanView, white: boolean): AiContext['decision'] {
   const r = p.route, top = p.ranked[0], n = p.status.length;
   const stopNet = r ? r.rate * r.now : 0;
   return {
-    next: r?.stop ? 'Stop: keep the item as it is (sell or use it)' : p.restart ? 'Start over on a fresh base' : top?.label ?? 'No move helps',
-    nextCost: r?.stop ? 0 : top?.cost,
+    next: p.done && !r ? 'Done: the item meets the target' : r?.stop ? 'Stop: keep the item as it is (sell or use it)' : p.restart ? 'Start over on a fresh base' : top?.label ?? 'No move helps',
+    nextCost: r?.stop || (p.done && !r) ? 0 : top?.cost,
     ifItWorks: p.path.map((s) => s.action),
     requirements: p.status,
     stop: r?.stop ?? p.done,
     worth: r && {
       market: r.market, unit: r.market ? 'ex (trade price of comparable items)' : `${r.unit} (goal points, ${r.rate.toFixed(3)} ex each)`,
-      now: r.now, whenDone: r.final, spendUntilDone: r.spend, freshBaseNet: r.fresh.net,
+      now: r.now, whenDone: r.final, spendUntilDone: r.spend, aboveBudget: r.spend > r.budget * 1.0001 || undefined,
+      // From white only: on a crafted item the route keeps its lower tiers, which a fresh base would not aim at.
+      ...(white ? { freshBaseNet: r.fresh.net, freshBaseNotWorthCrafting: r.fresh.stop } : {}),
       buyFinished: r.values?.[n], buyFinishedIsGuess: r.estimated?.[n],
     },
     alternatives: p.ranked.slice(r?.stop ? 0 : 1, 7).map((x) => ({
@@ -756,35 +838,43 @@ function coachContext(a: Analysis): AiContext {
   return {
     item: a.item, grade: a.grade && { tier: a.grade.tier, verdict: a.grade.verdict, reasons: a.grade.reasons }, dps: a.dps,
     ...(a.plan && isFinite(a.plan.expected)
-      ? { decision: aiDecision(a.plan) }
+      ? { decision: aiDecision(a.plan, a.item?.rarity === 'normal') }
       : { advice: a.advice && { ...a.advice, options: a.advice.options.slice(0, 8) }, plan: a.plan }),
     currencies: config.allowed, budgetEx: config.budgetUnit === 'div' ? config.budget * (prices.divineInEx || 500) : config.budget,
+    divineInEx: prices.divineInEx || undefined,
   };
 }
 
 // ---------------- AI coach: a chat session about the copied item ----------------
 /** The coach's conversation: one claude session, resumed at each message. The copied item is attached to the next
  *  message whenever it changed. */
-const chat = { id: undefined as string | undefined, msgs: [] as ChatMsg[], itemText: '', busy: false };
+const chat = {
+  id: undefined as string | undefined, msgs: [] as ChatMsg[], itemText: '', ctx: '', busy: false, gen: 0,
+  /** The item the conversation is about (the one sent with the messages): its tools work on it, not on a copy made
+   *  in game while the coach answers. */
+  subject: undefined as { text: string; a: Analysis } | undefined,
+};
 let bridge: Bridge | undefined;
+/** Stops a turn still waiting for the plan (Stop, New chat). */
+let stopWait: (() => void) | undefined;
 
-/** Pool of the attached item (targets are made for it). */
 function coachItem() {
-  const a = lastAnalysis;
-  if (!currentText || !a?.ok || !a.item) throw new Error('No item attached: the player has to copy one in game (Ctrl+Alt+C).');
-  return { text: currentText, a, item: a.item };
+  const s = chat.subject;
+  if (!s?.a.ok || !s.a.item) throw new Error('No item attached: the player has to copy one in game (Ctrl+Alt+C).');
+  return { text: s.text, a: s.a, item: s.a.item };
 }
 function coachTarget(args: Record<string, unknown>): TargetSpec {
   const t0 = args as unknown as TargetArgs;
   if (!Array.isArray(t0.mods) || !t0.mods.length) throw new Error('Give at least one modifier (words from a mod_tiers label).');
   return {
     name: String(t0.name ?? 'Coach target').slice(0, 60), pool: coachItem().item.pool, need: t0.need ? Number(t0.need) : undefined,
-    mods: t0.mods.map((m) => ({ match: String(m.match), maxTier: Number(m.maxTier) || undefined })),
+    // T1-T2 unless said (the tool's description promises it).
+    mods: t0.mods.map((m) => ({ match: String(m.match), maxTier: Number(m.maxTier) || 2 })),
   };
 }
 async function resolved(spec: TargetSpec) {
-  const r = await rpc<{ target?: unknown; errors: string[] }>({ type: 'resolveTarget', spec });
-  if (!r.target) throw new Error(r.errors.join(' ') || 'The target matches no modifier of this item.');
+  const r = await rpc<{ target?: { requirements: unknown[] }; errors: string[] }>({ type: 'resolveTarget', spec });
+  if (!r.target?.requirements.length) throw new Error(r.errors.join(' ') || 'The target matches no modifier of this item.');
   return r.errors;
 }
 
@@ -792,29 +882,29 @@ async function resolved(spec: TargetSpec) {
 async function coachTool(name: string, args: Record<string, unknown>): Promise<string> {
   switch (name) {
     case 'price_item': {
-      coachItem();
-      const f = await priceFilters();
-      if (!f) throw new Error('No item attached.');
-      takeSearch();
-      return priceText(await priceCheck(f));
+      const { text } = coachItem();
+      const f = await trade().defaultFilters(parseItemText(text));
+      return priceText(await priceCheck(f, false, takeSearch, text));
     }
     case 'trade_search': {
       const a = args as { itemClass?: string; base?: string; stats?: { text: string; max?: number }[]; count?: number; rarity?: SearchSpec['rarity']; corrupted?: boolean; itemLevel?: number };
-      const itemClass = a.itemClass || lastAnalysis?.item?.itemClass || '';
+      // Another base named without its class: the base alone (the attached item's class would find nothing).
+      const itemClass = a.itemClass || (a.base ? '' : chat.subject?.a.item?.itemClass ?? '');
       const client = trade();
       const index = statIndexOf(await client.loadData());
       const stats: SearchSpec['stats'] = [], unmatched: string[] = [];
       for (const st of a.stats ?? []) {
         const m = matchStat(index, String(st.text), 'explicit', itemClass) ?? matchStat(index, String(st.text), 'implicit', itemClass);
         if (!m?.ids.length) { unmatched.push(String(st.text)); continue; }
-        const min = Math.floor(Math.abs(m.value) * 100) / 100;
+        // "reduced" wording matches the "increased" stat with a negative value: at most that much.
+        if (m.value < 0) { stats.push({ id: m.ids[0], max: m.value }); continue; }
+        const min = Math.floor(m.value * 100) / 100;
         stats.push({ id: m.ids[0], min: min || undefined, max: typeof st.max === 'number' ? st.max : undefined });
       }
       if (!stats.length && unmatched.length) throw new Error(`No trade stat matches: ${unmatched.join('; ')}. Write the lines as the game does, e.g. "+100 to maximum Life".`);
       const category = itemClass ? tradeCategory(itemClass)?.id : undefined;
-      takeSearch();
       const r = await client.searchPrice(searchQuery({ category, base: a.base || undefined, stats, count: a.count, rarity: a.rarity, corrupted: a.corrupted, ilvl: a.itemLevel }),
-        { prices, league: config.league || undefined, status: 'securable' });
+        { prices, league: config.league || undefined, status: 'securable', beforeSearch: takeSearch, maxWaitMs: 30_000 });
       return `${unmatched.length ? `Not matched, left out: ${unmatched.join('; ')}\n` : ''}${priceText(r)}`;
     }
     case 'mod_tiers': {
@@ -825,7 +915,7 @@ async function coachTool(name: string, args: Record<string, unknown>): Promise<s
       const { text } = coachItem();
       const spec = coachTarget(args);
       const errors = await resolved(spec);
-      const a = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices, target: spec }, withPlan: true });
+      const a = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices, target: spec }, withPlan: true, whatIf: true });
       const p = a.plan;
       if (!p) throw new Error('No plan.');
       if (p.done) return `This item already meets "${spec.name}".`;
@@ -854,15 +944,30 @@ async function coachTool(name: string, args: Record<string, unknown>): Promise<s
 async function chatSend(message: string): Promise<ChatMsg[]> {
   if (chat.busy) throw new Error('The coach is still answering.');
   chat.busy = true;
+  // A New chat meanwhile: this answer belongs to the old one and is dropped.
+  const gen = chat.gen;
   try {
     if (!recipes) { try { recipes = readFileSync(join(DIST, 'recipes.md'), 'utf8'); } catch { recipes = '(none)'; } }
-    // The coach answers with the plan the panel shows: wait for it when it is still being made.
-    if (planning) await Promise.race([planning, new Promise((r) => setTimeout(r, 30_000))]);
+    // The coach answers with the plan the panel shows: wait for it while it is made (market searches included), the
+    // latest copy's if another one comes meanwhile. Stop and New chat end the wait.
+    let stopped = false;
+    const stop = new Promise<void>((r) => { stopWait = () => { stopped = true; r(); }; });
+    for (let p: Promise<void> | undefined; (p = planning ?? settling) && !stopped;) {
+      send('ai-status', 'waiting for the plan');
+      await Promise.race([p, stop]);
+    }
+    stopWait = undefined;
+    if (stopped || gen !== chat.gen) return chat.msgs;
     const a = lastAnalysis;
     const item = currentText && a?.ok && a.item ? currentText : undefined;
+    if (item) chat.subject = { text: item, a: a! };
+    // The item goes with the message when it changed; the planner's answer alone when only it changed (a setting).
+    const ctx = item ? JSON.stringify(coachContext(a!), null, 1) : '';
     const attach = !!item && item !== chat.itemText;
+    const update = !attach && !!item && ctx !== chat.ctx;
     const q = message.trim() || 'What should I do next with this item, and why?';
-    const prompt = attach ? `${q}\n\nATTACHED ITEM (as copied in game):\n${item}\n\nENGINE:\n${JSON.stringify(coachContext(a!), null, 1)}` : q;
+    const prompt = attach ? `${q}\n\nATTACHED ITEM (as copied in game):\n${item}\n\nENGINE:\n${ctx}`
+      : update ? `${q}\n\nENGINE (updated for the same item: a setting changed or the plan was made again; this replaces the previous one):\n${ctx}` : q;
     chat.msgs.push({ role: 'user', text: q, item: attach ? a!.item!.name || a!.item!.base : undefined });
     send('ai-chat', chat.msgs);
     bridge ??= await startBridge(coachTool);
@@ -876,10 +981,12 @@ async function chatSend(message: string): Promise<ChatMsg[]> {
           allowed: ['WebSearch', ...COACH_SITES.map((d) => `WebFetch(domain:${d})`), 'mcp__omenry'],
           mcpConfig: mcpConfigFile(workDir, bridge, mcpScript(DIST)),
         });
+      if (gen !== chat.gen) return chat.msgs;
       chat.id = id;
-      if (attach) chat.itemText = item!;
+      if (attach || update) { chat.itemText = item!; chat.ctx = ctx; }
       chat.msgs.push({ role: 'assistant', text });
     } catch (e) {
+      if (gen !== chat.gen) return chat.msgs;
       // The item was not seen: it is attached again with the next message.
       chat.msgs.push({ role: 'assistant', text: (e as Error).message, error: true });
     }
@@ -889,8 +996,9 @@ async function chatSend(message: string): Promise<ChatMsg[]> {
 }
 
 function chatNew() {
-  if (chat.busy) cancelAll();
-  chat.id = undefined; chat.msgs = []; chat.itemText = '';
+  if (chat.busy) { stopWait?.(); cancelAll(); }
+  chat.gen++;
+  chat.id = undefined; chat.msgs = []; chat.itemText = ''; chat.ctx = ''; chat.subject = undefined;
   send('ai-chat', chat.msgs);
 }
 
@@ -898,8 +1006,9 @@ function chatNew() {
 app.whenReady().then(async () => {
   loadConfig();
   cleanAiDir(join(USER, 'ai'));
-  startWorker();
-  dataPatch = ((await rpc({ type: 'init', dataPath: GAME_DATA })) as { patch?: string } | undefined)?.patch;
+  startEngine('quick');
+  startEngine('plan');
+  dataPatch = ((await rpcAll({ type: 'init', dataPath: GAME_DATA })) as { patch?: string } | undefined)?.patch;
   ipc();
   createWindow();
   if (!STANDALONE) createTray();

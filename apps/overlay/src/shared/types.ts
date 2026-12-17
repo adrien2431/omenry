@@ -48,6 +48,8 @@ export interface Config {
   marketCheck?: boolean;
   /** Not saved: the market curves of the copied item's routes, sent with the full analysis. */
   markets?: MarketCurve[];
+  /** Not saved: what a price check of the copied item says it sells for (exalts), sent with the full analysis. */
+  itemPrice?: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -150,7 +152,7 @@ export interface PlanView {
   done: boolean;
   status: { label: string; status: string }[];
   ranked: { label: string; kind?: string; items: string[]; expected: number; cost: number; costEstimate: boolean; pDone: number; pGain: number; pLoss: number; outcomes: { label: string; p: number; kind: string }[]; final?: number; spend?: number; net?: number }[];
-  path: { action: string; expected: number }[];
+  path: { action: string; items?: string[]; expected: number }[];
   states: number;
   truncated: boolean;
   approx: string[];
@@ -178,8 +180,8 @@ export interface PlanView {
     /** The goal of the route followed, and the routes compared: worth when done minus spend, in exalts. */
     goal: string; choices?: { goal: string; net: number }[];
     unit: string; market: boolean; rate: number; now: number; final: number; spend: number; full: number; stop: boolean;
-    /** From a white base of this kind: worth at the end, spend, and net (worth - spend - base). */
-    fresh: { final: number; spend: number; net: number };
+    /** From a white base: worth when done, spend, net of the base price; `stop`: no craft from it pays for itself. */
+    fresh: { final: number; spend: number; net: number; stop: boolean };
     /** Market: listings and search links per count of requirements, the count now. */
     totals?: number[]; urls?: string[]; estimated?: boolean[]; values?: number[]; met: number;
     budget: number;
@@ -250,13 +252,15 @@ export interface SpendView { runs: number; mean: number; p10: number; p50: numbe
 export type WorkerRequest =
   | { id: number; type: 'init'; dataPath: string }
   | { id: number; type: 'prices'; table: unknown }
-  | { id: number; type: 'analyze'; text: string; config: Config; withPlan: boolean }
+  /** `whatIf`: a plan for the coach (another target), not the panel's: it changes nothing the panel follows. */
+  | { id: number; type: 'analyze'; text: string; config: Config; withPlan: boolean; whatIf?: boolean }
   | { id: number; type: 'spend'; text: string; config: Config }
   | { id: number; type: 'ladders'; text: string }
   | { id: number; type: 'alternative'; text: string; config: Config; index: number }
   | { id: number; type: 'resolveTarget'; spec: TargetSpec }
   | { id: number; type: 'catalog' }
-  | { id: number; type: 'well'; panel: WellPanel; text: string; config: Config };
+  /** `goalId`: the goal the panel follows for the copied item (the plan engine picks it; the Well rates on it too). */
+  | { id: number; type: 'well'; panel: WellPanel; text: string; config: Config; goalId?: string };
 
 export interface CatalogView { groups: { id: string; label: string; items: { name: string; ex: number; estimate: boolean }[] }[]; starter: string[] }
 
@@ -268,12 +272,14 @@ export interface AiContext {
   grade?: { tier: string; verdict: string; reasons: string[] };
   dps?: Analysis['dps'];
   budgetEx?: number;
+  /** Exalts per divine: the coach writes big amounts in divines, as the panel does. */
+  divineInEx?: number;
   advice?: Analysis['advice'];
   plan?: PlanView;
   /** The planner's answer, given instead of the advice and the plan when there is a plan: what the panel shows. */
   decision?: {
     next: string; nextCost?: number; ifItWorks: string[]; requirements: { label: string; status: string }[]; stop: boolean;
-    worth?: { market: boolean; unit: string; now: number; whenDone: number; spendUntilDone: number; freshBaseNet: number; buyFinished?: number; buyFinishedIsGuess?: boolean };
+    worth?: { market: boolean; unit: string; now: number; whenDone: number; spendUntilDone: number; aboveBudget?: boolean; freshBaseNet?: number; freshBaseNotWorthCrafting?: boolean; buyFinished?: number; buyFinishedIsGuess?: boolean };
     alternatives: { move: string; cost: number; worthWhenDone?: number; spendUntilDone?: number; netVsStopping?: number; expectedCost?: number; pBetter: number; pWorse: number }[];
     notes: string[];
   };

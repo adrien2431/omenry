@@ -4,8 +4,9 @@
 // craft costs is not started. The same figure is the price of buying such an item instead.
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { PriceTable } from '@omenry/engine';
-import { matchStat, statIndexOf, tradeCategory, RateLimitError, type TradeClient } from './trade.ts';
+import { estimatePrice, matchStat, statIndexOf, tradeCategory, RateLimitError, type StatIndex, type TradeClient } from './trade.ts';
 import type { MarketCurve, MarketProbe } from '../shared/types.ts';
+import type { Listing } from '../shared/trade-types.ts';
 
 /** A curve stays good this long: listings move slowly, and every refresh costs trade searches. */
 const TTL_MS = 3 * 3600_000;
@@ -47,8 +48,8 @@ export function searchQuery(q: SearchSpec): Record<string, unknown> {
       ...(q.base ? { type: q.base } : {}),
       stats: [q.count !== undefined ? { type: 'count', value: { min: q.count }, filters } : { type: 'and', filters }],
       filters: {
-        type_filters: { filters: { ...(q.category ? { category: { option: q.category } } : {}), rarity: { option: q.rarity ?? 'nonunique' } } },
-        misc_filters: { filters: { corrupted: { option: q.corrupted ? 'true' : 'false' }, ...(q.ilvl ? { ilvl: { min: q.ilvl } } : {}) } },
+        type_filters: { filters: { ...(q.category ? { category: { option: q.category } } : {}), rarity: { option: q.rarity ?? 'nonunique' }, ...(q.ilvl ? { ilvl: { min: q.ilvl } } : {}) } },
+        misc_filters: { filters: { corrupted: { option: q.corrupted ? 'true' : 'false' } } },
         trade_filters: { filters: { collapse: { option: 'true' } } },
       },
     },
@@ -70,9 +71,47 @@ export interface MarketOptions {
   now?: () => number;
   /** Progress: searches done, searches planned at most. */
   onProgress?: (done: number, of: number) => void;
-  /** Called before each trade search (none when the curve is cached): throws to stop, e.g. a RateLimitError when the
-   *  searches the caller allows are used up. */
-  beforeSearch?: () => void;
+  /** Called before each trade search that goes out (none when the curve or the search result is cached): may wait to
+   *  space searches, or throw to stop, e.g. a RateLimitError when the searches the caller allows are used up. */
+  beforeSearch?: () => void | Promise<void>;
+  /** Longest wait for the trade site's own rate limits before giving up (default: the client's). */
+  maxWaitMs?: number;
+}
+
+/** Each requirement's trade stats, with the lowest accepted value. */
+type ReqStats = Map<string, number>[];
+
+/**
+ * Requirements a listing really meets: each explicit line serves one requirement at most. A count search counts trade
+ * stats, not requirements: a requirement any resistance meets is three stats, so an item with fire and cold resistance
+ * and no life passes "2 of life + a resistance". Matching lines to requirements (largest matching) gives the true count.
+ */
+export function requirementsMet(index: StatIndex, lines: string[], reqs: ReqStats, itemClass: string): number {
+  const got = lines.flatMap((l) => {
+    const m = matchStat(index, l, 'explicit', itemClass);
+    return m?.ids.length ? [{ ids: m.ids, v: Math.abs(m.value) }] : [];
+  });
+  const can = reqs.map((rs) => got.map((g) => g.ids.some((id) => rs.has(id) && g.v >= rs.get(id)! - 1e-9)));
+  const owner: number[] = new Array(got.length).fill(-1);
+  const take = (r: number, seen: boolean[]): boolean => {
+    for (let j = 0; j < got.length; j++) {
+      if (!can[r][j] || seen[j]) continue;
+      seen[j] = true;
+      if (owner[j] < 0 || take(owner[j], seen)) { owner[j] = r; return true; }
+    }
+    return false;
+  };
+  let n = 0;
+  for (let r = 0; r < reqs.length; r++) if (take(r, new Array(got.length).fill(false))) n++;
+  return n;
+}
+
+/** The price of the listings that really hold k requirements (the others dropped), else the search's own estimate when
+ *  it fetched no listing to check. */
+function priceOfMet(index: StatIndex, listings: Listing[], k: number, reqs: ReqStats, itemClass: string, fallback: number | undefined, total: number, now: number) {
+  if (!listings.length) return { value: fallback, kept: 0, dropped: 0 };
+  const kept = listings.filter((l) => requirementsMet(index, l.explicit ?? l.mods ?? [], reqs, itemClass) >= k).map((l) => ({ ...l, ignored: undefined }));
+  return { value: estimatePrice(kept, total, { now })?.median, kept: kept.length, dropped: listings.length - kept.length };
 }
 
 /**
@@ -93,18 +132,18 @@ export async function marketCurve(client: TradeClient, probe: MarketProbe, o: Ma
   if (!category) return undefined;
   const index = statIndexOf(await client.loadData());
   const stats = new Map<string, number>();
-  let mapped = 0;
-  for (const lines of probe.probes) {
-    let any = false;
+  const reqs: ReqStats = probe.probes.map((lines) => {
+    const own = new Map<string, number>();
     for (const line of lines) {
       const m = matchStat(index, line, 'explicit', probe.itemClass);
       if (!m?.ids.length) continue;
-      any = true;
       const id = m.ids[0], min = Math.floor(Math.abs(m.value) * 100) / 100;
+      own.set(id, Math.min(own.get(id) ?? Infinity, min));
       stats.set(id, Math.min(stats.get(id) ?? Infinity, min));
     }
-    if (any) mapped++;
-  }
+    return own;
+  });
+  const mapped = reqs.filter((r) => r.size).length;
   if (!mapped) return undefined;
   const list = [...stats.entries()].map(([id, min]) => ({ id, min }));
   const n = probe.probes.length;
@@ -112,16 +151,19 @@ export async function marketCurve(client: TradeClient, probe: MarketProbe, o: Ma
   const totals: number[] = new Array(n + 1).fill(0);
   const urls: string[] = new Array(n + 1).fill('');
   let done = 0;
-  // Counts above what the stats can hold (a requirement no trade stat matches) are never met on trade.
-  for (let k = Math.min(n, mapped); k >= 1; k--) {
-    o.onProgress?.(done, Math.min(n, mapped));
-    o.beforeSearch?.();
-    const r = await client.searchPrice(countQuery(category, list, k, probe.base), { prices: o.prices, league, status: 'securable' });
+  // Counts above what the stats can hold (a requirement no trade stat matches, two requirements on one trade stat) are
+  // never met on trade.
+  const top = Math.min(n, mapped, list.length);
+  for (let k = top; k >= 1; k--) {
+    o.onProgress?.(done, top);
+    const r = await client.searchPrice(countQuery(category, list, k, probe.base), { prices: o.prices, league, status: 'securable', beforeSearch: o.beforeSearch, maxWaitMs: o.maxWaitMs });
     done++;
     totals[k] = r.total;
     urls[k] = r.url;
-    values[k] = r.estimate?.median;
-    o.log?.('market', probe.itemClass, `k=${k}`, r.total, 'listed', values[k] !== undefined ? `${values[k]!.toFixed(1)} ex` : '-');
+    const p = priceOfMet(index, r.listings ?? [], k, reqs, probe.itemClass, r.estimate?.median, r.total, now());
+    values[k] = p.value;
+    o.log?.('market', probe.itemClass, `k=${k}`, r.total, 'listed', p.dropped ? `(${p.dropped} of ${p.kept + p.dropped} fetched hold fewer requirements)` : '',
+      values[k] !== undefined ? `${values[k]!.toFixed(1)} ex` : '-');
     if (values[k] !== undefined && values[k]! <= FLOOR_EX) {
       for (let j = k - 1; j >= 1; j--) { values[j] = values[k]; totals[j] = r.total; urls[j] = r.url; }
       break;
@@ -140,6 +182,8 @@ export async function marketCurve(client: TradeClient, probe: MarketProbe, o: Ma
     estimated[k] = true;
   }
   for (let k = n - 1; k >= 1; k--) if (values[k] === undefined) { values[k] = values[k + 1]; estimated[k] = true; }
+  // A guess between two prices never tops the count above it.
+  for (let k = n - 1; k >= 1; k--) if (values[k]! > values[k + 1]!) values[k] = values[k + 1];
   values[0] = Math.min(values[1] ?? FLOOR_EX, FLOOR_EX);
   const curve: MarketCurve = { key: probe.key, league, at: now(), values: values as number[], totals, urls, estimated };
   c[key] = curve;

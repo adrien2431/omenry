@@ -90,7 +90,8 @@ function idealRequirements(game: Game, s: ItemState, goal: Goal, slack: number):
     const md = game.mod(m.id);
     // Interchangeable ladders (fire / cold / lightning resistance) share one accepted set: with two of them in the ideal,
     // two requirements accept any of the three, so any two resistances meet them.
-    const key = peers(game, s, goal, all, md, 0.9).map((p) => p.l.key).sort().join('&');
+    // A modifier no ladder top matches (essence or desecrated only) is a requirement of its own.
+    const key = peers(game, s, goal, all, md, 0.9).map((p) => p.l.key).sort().join('&') || `own:${md.id}`;
     let g = groups.get(key);
     if (!g) groups.set(key, g = requirementFor(game, s, goal, all, md, slack));
     reqs.push({ req: g.req, rep: g.rep, low: g.low, side: md.side as Side, v });
@@ -164,7 +165,7 @@ export function probeLines(game: Game, pool: string, req: Requirement): string[]
  * most valuable ones, up to `max` and the affix caps. `points` values any mix of them with the goal's own score (weapon
  * DPS multiplies flat damage, % damage and speed), each met requirement counted at the item's own roll, or at the
  * typical tier of its band when the plan adds it. The planner's best-route mode (PlanOptions.value) weighs it against
- * the spend. Undefined when the item is not an endgame crafting base or nothing is worth adding.
+ * the spend. Undefined when the item is not an endgame crafting base or holds nothing worth keeping or adding.
  */
 export function bestRoute(game: Game, s: ItemState, goal: Goal, o: BestRouteOptions = {}): BestRoute | undefined {
   if (!endgameBase(s)) return undefined;
@@ -208,24 +209,21 @@ export function bestRoute(game: Game, s: ItemState, goal: Goal, o: BestRouteOpti
     return n <= union.size;
   };
   cands.forEach((r, i) => {
-    if (st[i] === 'ok' || st[i] === 'locked' || st[i] === 'blocked' || chosen.length >= Math.max(max, met.length)) return;
+    // Room for one more past `max` when the item already holds that many good modifiers (a sixth slot still open).
+    if (st[i] === 'ok' || st[i] === 'locked' || st[i] === 'blocked' || chosen.length >= Math.max(max, met.length + 1)) return;
     if (sides[r.side] >= cap[r.side] || !fits(r)) return;
     sides[r.side]++;
     chosen.push(r);
   });
-  if (chosen.length === met.length) return undefined;
+  // Nothing to add (every slot holds a modifier worth keeping): still a route, which the plan stops on ("sell or use it").
+  if (!chosen.length) return undefined;
 
   // Met requirements count at the item's own roll; the others at the typical tier of their band.
   const target: AutoTarget = { pool: s.pool, base: s.base, ilvl: s.ilvl, requirements: chosen.map((r) => r.req), name: 'Best route', kept: met.length };
-  const status0 = evaluate(game, s, target).status;
-  const reps = chosen.map((r, i) => {
-    if (status0[i] === 'ok' || status0[i] === 'locked') {
-      const ids = new Set(r.req.mods);
-      const im = s.mods.find((m) => ids.has(m.id));
-      if (im) return im;
-    }
-    return r.rep;
-  });
+  // Each modifier of the item stands for the met requirement it was matched to: two resistance requirements met by
+  // fire and lightning count fire once and lightning once, not fire twice.
+  const ev0 = evaluate(game, s, target);
+  const reps = chosen.map((r, i) => (ev0.by[i] >= 0 ? s.mods[ev0.by[i]] : r.rep));
   const shell: ItemState = { base: s.base, pool: s.pool, ilvl: s.ilvl, rarity: 'rare', mods: [], fixed: s.fixed, quality: s.quality, catalyst: s.catalyst };
   // A family held by a lower roll ('wrong') counts at the typical lower tier, once per set of identical requirements:
   // two "flat elemental damage" requirements are both 'wrong' when one low roll sits in their families.

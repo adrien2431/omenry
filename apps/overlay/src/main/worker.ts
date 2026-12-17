@@ -30,6 +30,8 @@ const CHOICE_LIMITS = { maxStates: 1500, timeLimitMs: 1000 };
 /** Most goals of an item weighed on trade: each one costs trade searches and a quick plan. */
 const MAX_ROUTES = 3;
 let mainPlan: { key: string; plan: Plan; costs?: number[] } | undefined;
+/** The goal the panel follows for an item text (the route worth the most): the Well of Souls rates its offers on it. */
+let followed: { text: string; goal: Goal } | undefined;
 /** Worth of the routes compared (expected worth when done minus spend, exalts), by plan key. */
 const choiceCache = new Map<string, number>();
 const altCache = new Map<string, { expected: number; costs: number[]; truncated: boolean }>();
@@ -118,7 +120,7 @@ function tradeView(p: ReturnType<typeof parseItemText>): TradeItemView {
   };
 }
 
-function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
+function analyze(text: string, cfg: Config, withPlan: boolean, whatIf = false): Analysis {
   const t0 = Date.now();
   if (!game) return { ok: false, error: 'Game data not loaded.', warnings: [], ms: 0 };
   if (parseCurrencyStack(text)) return { ok: false, error: 'currency', warnings: [], ms: 0 };
@@ -152,18 +154,13 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
   const route = chosen?.pick.route;
   const auto = route?.target;
   if (chosen) goal = chosen.pick.goal;
+  if (!whatIf && (withPlan || !followed || followed.text !== text)) followed = { text, goal };
   // Starting over buys the same white base: its price from a price check this session, else 1 exalt.
   if (auto) target = { ...auto, basePrice };
   const ev = target ? evaluate(game, state, target) : undefined;
   const reqOf = new Map<number, number>();
-  if (ev && target) {
-    const sets = target.requirements.map((r) => new Set(r.mods));
-    const used = new Set<number>();
-    target.requirements.forEach((_, i) => {
-      const j = state.mods.findIndex((m, k) => !used.has(k) && sets[i].has(m.id));
-      if (j >= 0) { used.add(j); reqOf.set(j, i); }
-    });
-  }
+  // Which requirement each modifier meets: the planner's own matching.
+  ev?.by.forEach((k, i) => { if (k >= 0) reqOf.set(k, i); });
 
   const mods = state.mods.map((m, k) => {
     if (m.unrevealed) return { side: m.side, label: `Unrevealed desecrated ${m.side}`, unrevealed: true, desecrated: true };
@@ -210,7 +207,7 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
         label: r.label, items: r.items, expected: r.expected, cost: r.cost, costEstimate: r.costEstimate, pDone: r.pDone, pGain: r.pGain, pLoss: r.pLoss,
         outcomes: r.outcomes.slice(0, 6),
       })),
-      path: pl.path.map((p) => ({ action: p.action, expected: p.expected })), states: pl.states, truncated: pl.truncated,
+      path: pl.path.map((p) => ({ action: p.action, items: p.items, expected: p.expected })), states: pl.states, truncated: pl.truncated,
       approx: pl.approx, priceEstimates: pl.priceEstimates,
       sim: sim && { budget, pWithinBudget: sim.pWithinBudget, p50: sim.p50, p90: sim.p90, mean: sim.mean },
       need: target.need ?? target.requirements.length, basePrice: tg.basePrice,
@@ -248,25 +245,33 @@ function analyze(text: string, cfg: Config, withPlan: boolean): Analysis {
  */
 /** How a route is valued: its market curve (exalts, one for one against the spend), else its goal points at the rate
  *  that makes a craft from white spend the budget. Also the plan key part. */
-function valueOf(cfg: Config, route: BestRoute, curve: MarketCurve | undefined) {
+function valueOf(cfg: Config, state: ItemState, route: BestRoute, curve: MarketCurve | undefined, basePrice?: number) {
   const n = route.probes.length, budget = budgetEx(cfg);
-  return curve
-    ? { spec: { points: (st: ReqStatus[]) => curve.values[Math.min(n, metCount(st))] ?? 0, rate: 1 }, key: ['market', curve.key, curve.values] }
-    : { spec: { points: route.points, budget }, key: ['budget', budget] };
+  if (!curve) return { spec: { points: route.points, budget }, key: ['budget', budget] as unknown[] };
+  // The curve counts requirements, not which: "2 of 5" is mostly cheap pairs, while this item's two may be the dear
+  // ones. A price check of the item itself is what stopping sells it for, and the floor of the items the craft makes
+  // from it while they keep all its modifiers (the planner's startPoints).
+  const anchor = state.rarity !== 'normal' && cfg.itemPrice && cfg.itemPrice > 0 ? cfg.itemPrice : 0;
+  const points = (st: ReqStatus[]) => curve.values[Math.min(n, metCount(st))] ?? 0;
+  // A white base sells for its own price (a price check of it), whatever a junk item of no requirement fetches.
+  return {
+    spec: { points, rate: 1, whitePoints: basePrice, startPoints: anchor || undefined },
+    key: ['market', curve.key, curve.values, basePrice ?? null, anchor] as unknown[],
+  };
 }
 
 type Cand = { goal: Goal; route: BestRoute; probe: MarketProbe; curve?: MarketCurve };
 /**
  * The route worth the most: with trade prices, each priced route is planned quickly and the one whose expected worth
- * when done, minus what it spends, is highest wins (the item's own modifiers count where they serve). Without them,
- * the route of the goal the item leans to.
+ * when done, minus what it spends, is highest wins (the item's own modifiers count where they serve). Without prices
+ * for the route the item leans to most, that route: another one is never picked only because it has prices.
  */
 function bestOf(text: string, cfg: Config, state: ItemState, cands: Cand[], basePrice?: number): { pick: Cand; choices?: { goal: string; net: number }[] } {
   const priced = cands.filter((c) => c.curve);
-  if (priced.length < 2) return { pick: priced[0] ?? cands[0] };
+  if (!cands[0].curve || priced.length < 2) return { pick: cands[0] };
   const choices = priced.map((c) => {
     const tg = withBase({ ...c.route.target, basePrice });
-    const v = valueOf(cfg, c.route, c.curve);
+    const v = valueOf(cfg, state, c.route, c.curve, basePrice);
     const key = planKey(text, tg, cfg, CHOICE_LIMITS, v.key);
     let net = choiceCache.get(key);
     if (net === undefined) {
@@ -284,7 +289,7 @@ function bestOf(text: string, cfg: Config, state: ItemState, cands: Cand[], base
 function routeView(text: string, cfg: Config, state: ItemState, route: BestRoute, tg: Target, curve: MarketCurve | undefined, goal: Goal, choices?: { goal: string; net: number }[]): PlanView {
   const t1 = Date.now();
   const budget = budgetEx(cfg);
-  const v0 = valueOf(cfg, route, curve), value = v0.spec;
+  const v0 = valueOf(cfg, state, route, curve, tg.basePrice), value = v0.spec;
   const key = planKey(text, tg, cfg, AUTO_LIMITS, v0.key);
   if (mainPlan?.key !== key) {
     mainPlan = undefined; // free the old one before building
@@ -304,14 +309,14 @@ function routeView(text: string, cfg: Config, state: ItemState, route: BestRoute
       label: r.label, kind: r.action.kind, items: r.items, expected: r.expected, cost: r.cost, costEstimate: r.costEstimate, pDone: r.pDone, pGain: r.pGain, pLoss: r.pLoss,
       outcomes: r.outcomes.slice(0, 6), final: r.final, spend: r.spend, net: r.net,
     })),
-    path: pl.path.map((p) => ({ action: p.action, expected: p.expected })), states: pl.states, truncated: pl.truncated,
+    path: pl.path.map((p) => ({ action: p.action, items: p.items, expected: p.expected })), states: pl.states, truncated: pl.truncated,
     approx: pl.approx, priceEstimates: pl.priceEstimates,
     sim: sim && { budget, pWithinBudget: sim.pWithinBudget, p50: sim.p50, p90: sim.p90, mean: sim.mean },
     need: tg.requirements.length, basePrice,
     restart: pl.ranked[0]?.action.kind === 'restart',
     route: {
       goal: goal.label, choices, unit: curve ? 'ex' : goal.unit, market: !!curve, rate: v.rate, now: v.now, final: v.final, spend: v.spend, full: v.full, stop: v.stop,
-      fresh: { final: v.fresh.final, spend: v.fresh.spend, net: v.rate * v.fresh.final - v.fresh.spend - basePrice },
+      fresh: { final: v.fresh.final, spend: v.fresh.spend, net: v.rate * v.fresh.final - v.fresh.spend - basePrice, stop: v.fresh.stop },
       totals: curve?.totals, urls: curve?.urls, estimated: curve?.estimated, values: curve?.values, met, budget,
     },
     errors: [], ms: Date.now() - t1,
@@ -393,9 +398,14 @@ function laddersFor(text: string) {
 
 /** The Well of Souls options read on screen, judged on the last copied item when it is the one in the Well. The
  *  copied item gets the goal the panel shows for it; a bare base gets the goal chip when it fits, else its class's. */
-function well(panel: WellPanel, text: string, cfg: Config): WellReading {
+function well(panel: WellPanel, text: string, cfg: Config, goalId?: string): WellReading {
   const item = text && isItemText(text) ? safe(() => load(text).state) : undefined;
-  return rateWellOptions(game!, panel, item, (s, copied) => (copied ? goalOf(cfg, s) : profileGoal(defaultGoal(game!, s), { attack: cfg.attackKind }, s.pool)));
+  // The best route is picked by the other engine: this one knows its goal by id only.
+  const panelGoal = (s: ItemState) => (followed?.text === text && (!goalId || followed.goal.id === goalId) ? followed.goal
+    : goalId ? safe(() => candidateRoutes(cfg, s).find((c) => c.goal.id === goalId)?.goal) : undefined);
+  const goalFor = (s: ItemState, copied: boolean) => (!copied ? profileGoal(defaultGoal(game!, s), { attack: cfg.attackKind }, s.pool)
+    : panelGoal(s) ?? (followed?.text === text ? followed.goal : goalOf(cfg, s)));
+  return rateWellOptions(game!, panel, item, goalFor);
 }
 
 parentPort!.on('message', (m: WorkerRequest) => {
@@ -404,13 +414,13 @@ parentPort!.on('message', (m: WorkerRequest) => {
     switch (m.type) {
       case 'init': game = new Game(JSON.parse(readFileSync(m.dataPath, 'utf8'))); result = { pools: Object.keys(game.data.pools).length, patch: game.data.meta.patch }; break;
       case 'prices': prices = m.table as PriceTable; pricesVersion++; mainPlan = undefined; altCache.clear(); result = true; break;
-      case 'analyze': result = analyze(m.text, m.config, m.withPlan); break;
+      case 'analyze': result = analyze(m.text, m.config, m.withPlan, m.whatIf); break;
       case 'spend': result = spend(m.text, m.config); break;
       case 'ladders': result = laddersFor(m.text); break;
       case 'alternative': result = alternative(m.text, m.config, m.index); break;
       case 'resolveTarget': result = resolveTarget(game!, m.spec); break;
       case 'catalog': result = catalog(); break;
-      case 'well': result = well(m.panel, m.text, m.config); break;
+      case 'well': result = well(m.panel, m.text, m.config, m.goalId); break;
     }
     parentPort!.postMessage({ id: m.id, result });
   } catch (e) {

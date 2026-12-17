@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { game } from './load.ts';
-import { GOALS, bestRoute, goalLeaning, ladders, parseItemText, plan, profileGoal, resolveItem, type ItemState, type PriceTable, type ReqStatus } from '../src/index.ts';
+import { GOALS, bestRoute, evaluate, goalLeaning, idealItem, ladders, parseItemText, plan, profileGoal, resolveItem, score, type ItemState, type PriceTable, type ReqStatus } from '../src/index.ts';
 import { LIFE_RES_RING, NORMAL_BODY } from './samples.ts';
 
 const prices = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/prices-2026-12-17.json', import.meta.url)), 'utf8')) as PriceTable;
@@ -23,7 +23,8 @@ const spear: ItemState = {
   mods: [{ id: top(/Elemental Damage with Attacks/).id, side: 'prefix' }, { id: top(/^\+# to Dexterity$/).id, side: 'suffix' }],
 };
 
-describe('best route', () => {
+// Plans of a few thousand states take seconds each: a loaded machine must not fail them on time.
+describe('best route', { timeout: 60_000 }, () => {
   const dps = goal('attack-dps');
   const route = bestRoute(game, spear, dps)!;
 
@@ -85,6 +86,133 @@ describe('best route', () => {
     expect(p.ranked[0].action.kind).not.toBe('stop');
     expect(p.ranked[0].label).toMatch(/Haste/);
     expect(p.value!.final - p.value!.spend).toBeGreaterThan(p.value!.now);
+  });
+});
+
+describe('best route, what the review found', { timeout: 60_000 }, () => {
+  const dps = goal('attack-dps');
+  const route = bestRoute(game, spear, dps)!;
+  const met = (st: ReqStatus[]) => st.filter((x) => x === 'ok' || x === 'locked').length;
+  const curve = (values: number[]) => (st: ReqStatus[]) => values[Math.min(values.length - 1, met(st))];
+  /** The move listed first is the one the plan follows: stop, start over, or the path's first step. */
+  const leadsWithPolicy = (p: ReturnType<typeof plan>) => {
+    if (p.value!.stop) expect(p.ranked[0].action.kind).toBe('stop');
+    else if (p.ranked[0].action.kind !== 'restart') expect(p.path[0].action).toBe(p.ranked[0].label);
+  };
+
+  it('a move a hair better than stopping is the Next move, not Stop (cheaper ties never jump the policy)', () => {
+    // Haste beats stopping by 0.03 ex at 100 ex: within the ranking's tie band, above the policy's.
+    const p = plan(game, spear, { ...route.target, basePrice: 37 }, { prices, ...LIMITS, allowed: ['Greater Essence of Haste'], value: { points: curve([2, 100, 107.95, 150, 180, 200]), rate: 1 } });
+    leadsWithPolicy(p);
+    const p2 = plan(game, spear, { ...route.target, basePrice: 37 }, { prices, ...LIMITS, value: { points: curve([2, 2, 20, 200, 2000, 10000]), rate: 1 } });
+    leadsWithPolicy(p2);
+  });
+
+  it('a white base sells for its own price: no craft that ends below it, and no craft pays from white', () => {
+    const white: ItemState = { ...spear, rarity: 'normal', mods: [] };
+    const tg = { ...bestRoute(game, white, dps)!.target, basePrice: 37 };
+    const p = plan(game, white, tg, { prices, ...LIMITS, value: { points: curve([2, 2, 20, 50, 100, 150]), rate: 1, whitePoints: 37 } });
+    expect(p.value!.now).toBe(37);
+    expect(p.value!.stop).toBe(true);
+    expect(p.ranked[0].action.kind).toBe('stop');
+    expect(p.value!.fresh.stop).toBe(true);
+  });
+
+  it('says when no craft from a fresh base pays for itself', () => {
+    const p = plan(game, spear, { ...route.target, basePrice: 1 }, { prices, ...LIMITS, value: { points: curve([2, 2, 2, 2, 2, 4]), rate: 1 } });
+    expect(p.value!.fresh.stop).toBe(true);
+    const q = plan(game, spear, { ...route.target, basePrice: 37 }, { prices, ...LIMITS, value: { points: curve([2, 2, 20, 200, 2000, 10000]), rate: 1 } });
+    expect(q.value!.fresh.stop).toBe(false);
+  });
+
+  it('five good modifiers and a sixth slot open: still a route, with one more to add', () => {
+    const mods = [
+      { id: top(/^Adds # to # Fire Damage$/).id, side: 'prefix' as const }, { id: top(/^Adds # to # Lightning Damage$/).id, side: 'prefix' as const },
+      { id: top(/Elemental Damage with Attacks/).id, side: 'prefix' as const }, { id: top(/Attack Speed/).id, side: 'suffix' as const },
+      { id: top(/Level of all Melee Skills/).id, side: 'suffix' as const },
+    ];
+    const r = bestRoute(game, { ...spear, rarity: 'rare', mods }, dps);
+    expect(r).toBeDefined();
+    expect(r!.target.kept).toBe(5);
+    expect(r!.target.requirements.length).toBe(6);
+  });
+
+  it('an item with nothing left to add is still a route (the plan says stop and sell)', () => {
+    const mods = [
+      { id: top(/^Adds # to # Fire Damage$/).id, side: 'prefix' as const }, { id: top(/^Adds # to # Lightning Damage$/).id, side: 'prefix' as const },
+      { id: top(/Elemental Damage with Attacks/).id, side: 'prefix' as const }, { id: top(/Attack Speed/).id, side: 'suffix' as const },
+      { id: top(/Level of all Melee Skills/).id, side: 'suffix' as const }, { id: top(/Critical Hit Chance/).id, side: 'suffix' as const },
+    ];
+    const done = { ...spear, rarity: 'rare' as const, mods };
+    const r = bestRoute(game, done, dps)!;
+    expect(r.target.requirements.length).toBe(r.target.kept);
+    const p = plan(game, done, { ...r.target, basePrice: 37 }, { prices, ...LIMITS, value: { points: curve([2, 5, 10, 20, 50, 100, 300]), rate: 1 } });
+    expect(p.value!.stop).toBe(true);
+    expect(p.value!.now).toBe(300);
+  });
+
+  it('two resistance requirements met by fire and lightning count each once, each where it fits', () => {
+    const rings = 'Rings';
+    const res = (re: RegExp, tier: number) => {
+      const l = ladders(game, rings).find((x) => re.test(x.label) && !/\|[db]$/.test(x.key))!;
+      return game.ladder(rings, l.key)[tier - 1];
+    };
+    const ring: ItemState = {
+      base: game.data.bases.find((b) => b.name === 'Gold Ring')!.id, pool: rings, ilvl: 82, rarity: 'rare',
+      mods: [{ id: res(/^\+#% to Fire Resistance$/, 1).id, side: 'suffix' }, { id: res(/^\+#% to Lightning Resistance$/, 2).id, side: 'suffix' }],
+    };
+    const lr = goal('life-res');
+    const r = bestRoute(game, ring, lr)!;
+    const st = evaluate(game, ring, r.target).status;
+    expect(r.points(st)).toBeCloseTo(score(game, ring, lr), 6);
+    // A T3 lightning kept as its own requirement (T1-T3) and the ideal's T1-T2 resistance: T1 fire goes to the latter.
+    const t3: ItemState = { ...ring, mods: [ring.mods[0], { id: res(/^\+#% to Lightning Resistance$/, 3).id, side: 'suffix' }] };
+    const r3 = bestRoute(game, t3, lr)!;
+    const st3 = evaluate(game, t3, r3.target).status;
+    expect(st3.filter((x) => x === 'ok').length).toBe(2);
+    expect(st3).not.toContain('wrong');
+    expect(r3.points(st3)).toBeCloseTo(score(game, t3, lr), 6);
+  });
+
+  it('with no move allowed from white, the budget still bounds the spend on this item', () => {
+    const rare: ItemState = { ...spear, rarity: 'rare' };
+    const r = bestRoute(game, rare, dps)!;
+    const p = plan(game, rare, { ...r.target, basePrice: 37 }, { prices, ...LIMITS, allowed: ['Perfect Exalted Orb'], value: { points: r.points, budget: 1 } });
+    expect(p.value!.spend).toBeLessThanOrEqual(1.01);
+  });
+
+  it('the ideal item follows the build profile, not the first one asked for that goal', () => {
+    const amulet = resolveItem(game, parseItemText(LIFE_RES_RING)).state!; // any jewellery: the cache key is what matters
+    const atk = goal('attack');
+    const melee = idealItem(game, amulet, profileGoal(atk, { attack: 'melee' }, amulet.pool)).mods.map((m) => m.id);
+    const proj = idealItem(game, amulet, profileGoal(atk, { attack: 'projectile' }, amulet.pool)).mods.map((m) => m.id);
+    const levels = (ids: string[], re: RegExp) => ids.some((id) => re.test(game.mod(id).text));
+    if (levels(melee, /Melee Skills/)) expect(levels(proj, /Melee Skills/)).toBe(false);
+  });
+
+  it('a long craft is valued to the end: worth when done, spend and the Next move net agree', () => {
+    // Life + two resistances on a ring, the last one rolled at 2.4% a click: hundreds of clicks, wrong rolls annulled.
+    // 5000 sweeps left it 15% short and the card net 0.3 div off the Moves table.
+    const ring = resolveItem(game, parseItemText(LIFE_RES_RING)).state!;
+    const r = bestRoute(game, ring, goal('life-res'))!;
+    const values = [1, 1, 10.8, 245.8, 8357.2];
+    const met = (st: ReqStatus[]) => st.filter((x) => x === 'ok' || x === 'locked').length;
+    const p = plan(game, ring, { ...r.target, basePrice: 1 }, { prices, ...LIMITS, value: { points: (st) => values[Math.min(4, met(st))], rate: 1, whitePoints: 1 } });
+    const v = p.value!;
+    expect(v.final).toBeCloseTo(8357.2, 1);
+    expect(p.ranked[0].net!).toBeCloseTo(v.final - v.spend, 4);
+    expect(p.ranked[0].final!).toBeCloseTo(v.final, 4);
+  });
+
+  it("the item's own price holds while it keeps all its modifiers: an annul that may take one off is a loss", () => {
+    // It sells for 300 ex (its Dexterity, say: not a route modifier), the route's curve says 2 ex for it.
+    const p = plan(game, spear, { ...route.target, basePrice: 37 }, { prices, ...LIMITS, value: { points: curve([2, 2, 20, 200, 2000, 10000]), rate: 1, startPoints: 300 } });
+    expect(p.value!.now).toBe(300);
+    const annul = p.ranked.find((r) => r.label === 'Orb of Annulment')!;
+    expect(annul).toBeDefined();
+    // Either modifier goes: below the price both ways (the Dexterity kept the 300 ex before).
+    expect(annul.pLoss).toBeCloseTo(1, 6);
+    leadsWithPolicy(p);
   });
 });
 

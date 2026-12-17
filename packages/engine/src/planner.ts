@@ -50,6 +50,14 @@ export interface ValueSpec {
   rate?: number;
   /** Exalts the player puts into one such item from a white base (default 500). */
   budget?: number;
+  /** Worth of a white item of the base (no modifier), when known: what the base itself sells for. Stopping on a white
+   *  base keeps it, and no other count of requirements says that. */
+  whitePoints?: number;
+  /** Worth of the item as it is, when known (a price check of it): stopping now sells it for at least that, whatever
+   *  its count of requirements says, and so does every item the craft makes from it while it keeps all its modifiers
+   *  (a roll added beside them takes nothing off). Once one is gone (annulled, chaosed, marked), the price no longer
+   *  holds: it may have come from that one. */
+  startPoints?: number;
 }
 
 export interface ValueSummary {
@@ -64,8 +72,8 @@ export interface ValueSummary {
   full: number;
   /** The plan stops here: no move is worth its price. */
   stop: boolean;
-  /** Same from a white base of the target: what the rate was set on. */
-  fresh: { final: number; spend: number };
+  /** Same from a white base of the target: what the rate was set on. `stop`: no craft from it is worth its price. */
+  fresh: { final: number; spend: number; stop: boolean };
 }
 
 export interface OutcomeSummary { label: string; p: number; kind: 'done' | 'gain' | 'same' | 'loss' | 'neutral' }
@@ -92,7 +100,8 @@ export interface RankedAction {
   net?: number;
 }
 
-export interface PlanStep { action: string; expected: number; state: string }
+/** One step of the likeliest path: what it does, the items it uses (for their icons), expected spend from there. */
+export interface PlanStep { action: string; items?: string[]; expected: number; state: string }
 
 export interface Plan {
   /** Expected exalts to finish from the current item. */
@@ -142,6 +151,59 @@ const STOP = -1, RESTART_MOVE = -2;
 
 const RESTART = -1;
 
+/**
+ * Solves x = A x + b (A sparse, rows of a policy: substochastic, the craft ends) by BiCGSTAB on (I - A) x = b, from
+ * the x given (updated in place). False when it breaks down or stalls: the caller falls back to sweeps.
+ */
+function solveLinear(A: { rowStart: Int32Array; cols: Int32Array; vals: Float64Array; n: number }, b: Float64Array, x: Float64Array, rtol: number, maxIt = 3000): boolean {
+  const n = A.n;
+  const mul = (v: Float64Array, out: Float64Array) => {
+    for (let i = 0; i < n; i++) {
+      let s = v[i];
+      for (let k = A.rowStart[i]; k < A.rowStart[i + 1]; k++) s -= A.vals[k] * v[A.cols[k]];
+      out[i] = s;
+    }
+  };
+  const dot = (u: Float64Array, v: Float64Array) => { let s = 0; for (let i = 0; i < n; i++) s += u[i] * v[i]; return s; };
+  const r = new Float64Array(n), rh = new Float64Array(n), p = new Float64Array(n), v = new Float64Array(n), s = new Float64Array(n), t = new Float64Array(n);
+  mul(x, r);
+  for (let i = 0; i < n; i++) r[i] = b[i] - r[i];
+  const bn = Math.sqrt(dot(b, b)), goal = rtol * Math.max(bn, 1e-300);
+  if (Math.sqrt(dot(r, r)) <= goal) return true;
+  rh.set(r);
+  let rho = 1, alpha = 1, omega = 1;
+  for (let it = 0; it < maxIt; it++) {
+    const rho1 = dot(rh, r);
+    if (!Number.isFinite(rho1) || rho1 === 0) return false;
+    const beta = (rho1 / rho) * (alpha / omega);
+    for (let i = 0; i < n; i++) p[i] = r[i] + beta * (p[i] - omega * v[i]);
+    mul(p, v);
+    const d = dot(rh, v);
+    if (d === 0) return false;
+    alpha = rho1 / d;
+    for (let i = 0; i < n; i++) s[i] = r[i] - alpha * v[i];
+    if (Math.sqrt(dot(s, s)) <= goal) { for (let i = 0; i < n; i++) x[i] += alpha * p[i]; return true; }
+    mul(s, t);
+    const tt = dot(t, t);
+    if (tt === 0) return false;
+    omega = dot(t, s) / tt;
+    for (let i = 0; i < n; i++) { x[i] += alpha * p[i] + omega * s[i]; r[i] = s[i] - omega * t[i]; }
+    if (Math.sqrt(dot(r, r)) <= goal) {
+      // The recurrence residual drifts: confirm on the true one.
+      mul(x, t);
+      let e = 0;
+      for (let i = 0; i < n; i++) { const d2 = b[i] - t[i]; e += d2 * d2; }
+      if (Math.sqrt(e) <= 10 * goal) return true;
+      for (let i = 0; i < n; i++) r[i] = b[i] - t[i];
+      rh.set(r); rho = 1; alpha = 1; omega = 1; p.fill(0); v.fill(0);
+      continue;
+    }
+    if (omega === 0 || !Number.isFinite(omega)) return false;
+    rho = rho1;
+  }
+  return false;
+}
+
 function mulberry32(a: number) {
   return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
@@ -184,8 +246,20 @@ export class Planner {
     return `j${m.side}${m.domain === 'desecrated' ? 'd' : ''}`;
   };
 
-  abstractKey(s: ItemState): { key: string; done: boolean; dead: boolean; status: ReqStatus[] } {
+  /** The start item's modifiers, by side and id, when its own price anchors the worth (see ValueSpec.startPoints). */
+  private keep?: Map<string, number>;
+  /** Holds every modifier the start item had: the start's own price still holds for it. */
+  private pristine(s: ItemState): boolean {
+    if (!this.keep) return false;
+    const have = new Map<string, number>();
+    for (const m of s.mods) { const k = `${m.side}|${m.id}`; have.set(k, (have.get(k) ?? 0) + 1); }
+    for (const [k, n] of this.keep) if ((have.get(k) ?? 0) < n) return false;
+    return true;
+  }
+
+  abstractKey(s: ItemState): { key: string; done: boolean; dead: boolean; status: ReqStatus[]; pristine: boolean } {
     const ev = evaluate(this.game, s, this.target);
+    const pristine = this.pristine(s);
     const j = { p: 0, s: 0, fp: 0, fs: 0, dp: 0, ds: 0 };
     let veil = '';
     for (const k of ev.junk) {
@@ -204,13 +278,16 @@ export class Planner {
       s.extraCaps ? `e${s.extraCaps.prefix}${s.extraCaps.suffix}` : '',
       s.marks?.length ? `m${s.marks.map((m) => `${m.side[0]}${m.tier[0]}${m.vial ?? ''}`).sort().join('')}` : '',
       s.mods.some((m) => m.upgrade) ? 'U' : '',
+      // An anchored start: what still holds all its modifiers is worth its price, what lost one is not.
+      pristine ? 'P' : '',
     ].join('');
     const need = this.target.need ?? this.target.requirements.length;
     const possible = ev.status.filter((x) => x !== 'blocked').length;
-    const dead = !!s.corrupted || !!s.sanctified || !!s.unique || possible < need;
+    // Best-route mode has no must: a requirement out of reach still leaves the others worth adding.
+    const dead = !!s.corrupted || !!s.sanctified || !!s.unique || (!this.o.value && possible < need);
     // Base and item level too: the fresh base is the target's, which may differ from the item's.
     const key = `${s.base}@${s.ilvl}|${s.rarity}|${ev.status.map((x) => x[0]).join('')}|${j.p}${j.s}${j.fp}${j.fs}${j.dp}${j.ds}|${veil}|${flags}`;
-    return { key, done: ev.done, dead, status: ev.status };
+    return { key, done: ev.done, dead, status: ev.status, pristine };
   }
 
   private ptsCache = new Map<string, number>();
@@ -227,8 +304,11 @@ export class Planner {
     const i = this.index.get(a.key);
     if (i !== undefined) return i;
     // Best route: no state is a finish line, every one can stop with what it holds.
-    const vm = !!this.o.value;
-    this.nodes.push({ key: a.key, rep: s, done: vm ? false : a.done, dead: a.dead, trans: [], expanded: false, pts: vm ? this.pointsOf(a.status) : 0 });
+    const vm = !!this.o.value, white = this.o.value?.whitePoints;
+    let pts = !vm ? 0 : white !== undefined && s.rarity === 'normal' && !s.mods.length ? Math.max(white, this.pointsOf(a.status)) : this.pointsOf(a.status);
+    const own = this.o.value?.startPoints;
+    if (own !== undefined && a.pristine && own > pts) pts = own;
+    this.nodes.push({ key: a.key, rep: s, done: vm ? false : a.done, dead: a.dead, trans: [], expanded: false, pts });
     this.index.set(a.key, this.nodes.length - 1);
     return this.nodes.length - 1;
   }
@@ -416,6 +496,10 @@ export class Planner {
   build(start: ItemState): void {
     const t0 = Date.now();
     const rng = mulberry32(this.o.seed ?? 12345);
+    if (this.o.value?.startPoints !== undefined && start.mods.length) {
+      this.keep = new Map();
+      for (const m of start.mods) { const k = `${m.side}|${m.id}`; this.keep.set(k, (this.keep.get(k) ?? 0) + 1); }
+    }
     this.startIdx = this.node(clone(start));
     const fresh: ItemState = {
       // A bought base: no quality, no catalyst.
@@ -652,10 +736,78 @@ export class Planner {
     const choice = new Int32Array(N);
     const fresh = this.freshIdx, base = this.target.basePrice ?? 0, restart = this.o.restart;
 
+    // The policy's own points and spend solve a sparse linear system x = A x + b (one row per state: what its choice
+    // leads to). Long crafts loop for hundreds of clicks (a wrong roll, annulled, rolled again): sweeps then crawl
+    // (5000 of them left the worth 15% short), a Krylov solve gets there in a few hundred products.
+    const rowStart = new Int32Array(N + 1), bF = new Float64Array(N), bS = new Float64Array(N);
+    let cols = new Int32Array(1024), vals = new Float64Array(1024), nnz = 0;
+    const push = (j: number, p: number) => {
+      if (nnz === cols.length) {
+        const c2 = new Int32Array(nnz * 2), v2 = new Float64Array(nnz * 2);
+        c2.set(cols); v2.set(vals); cols = c2; vals = v2;
+      }
+      cols[nnz] = j; vals[nnz++] = p;
+    };
+    const system = () => {
+      nnz = 0;
+      for (let i = 0; i < N; i++) {
+        rowStart[i] = nnz;
+        const c = choice[i];
+        bF[i] = 0; bS[i] = 0;
+        if (c === STOP) { bF[i] = U[i]; continue; }
+        if (c === RESTART_MOVE) { push(fresh, 1); bS[i] = base; continue; }
+        const a = f.oStart[c], b = f.oStart[c + 1];
+        if (f.tKind[c] === 0) {
+          let self = 0;
+          for (let x = a; x < b; x++) if (f.OJ[x] === i) self += f.OP[x];
+          const inv = 1 / (1 - self);
+          for (let x = a; x < b; x++) if (f.OJ[x] !== i) push(f.OJ[x], f.OP[x] * inv);
+          bS[i] = f.tCost[c] * inv;
+          continue;
+        }
+        // Reveal offers: the option kept from each offer; with Abyssal Echoes, offers worth less than a fresh one
+        // (minus the omen) rerolled once (see follow).
+        let ve = 0;
+        for (let x = a; x < b; x++) ve += f.OP[x] * V[this.bestOpt(f, V, f.OJ[x])];
+        let reroll = 0;
+        for (let x = a; x < b; x++) {
+          const j = this.bestOpt(f, V, f.OJ[x]);
+          if (f.tKind[c] === 2 && V[j] < ve - f.tEcho[c]) reroll += f.OP[x]; else push(j, f.OP[x]);
+        }
+        if (reroll > 0) for (let x = a; x < b; x++) push(this.bestOpt(f, V, f.OJ[x]), reroll * f.OP[x]);
+        bS[i] = f.tCost[c] + reroll * (f.tKind[c] === 2 ? f.tEcho[c] : 0);
+      }
+      rowStart[N] = nnz;
+    };
+    /** Gauss-Seidel sweeps of the policy's system: the fallback when the Krylov solve breaks down. */
+    const sweepPolicy = (rate: number) => {
+      const tolS = 1e-7 * Math.max(1, base);
+      for (let it = 0; it < 5000; it++) {
+        let delta = 0;
+        for (let i = N - 1; i >= 0; i--) {
+          let fi = bF[i], si = bS[i];
+          for (let x = rowStart[i]; x < rowStart[i + 1]; x++) { fi += vals[x] * F[cols[x]]; si += vals[x] * S[cols[x]]; }
+          const d = Math.abs(si - S[i]) + Math.abs(fi - F[i]) * (rate || 1);
+          if (!(d <= delta)) delta = d === d ? d : Infinity; // a NaN never reads as converged
+          F[i] = fi; S[i] = si;
+        }
+        if (delta < tolS) break;
+      }
+    };
+    const evaluate = (rate: number) => {
+      system();
+      const A = { rowStart, cols, vals, n: N };
+      // A breakdown leaves its partial steps in x: the sweeps start again from the last good values.
+      const F0 = F.slice(), S0 = S.slice();
+      if (!solveLinear(A, bF, F, 1e-12) || !solveLinear(A, bS, S, 1e-12)) { F.set(F0); S.set(S0); sweepPolicy(rate); }
+      for (let i = 0; i < N; i++) V[i] = rate * F[i] - S[i];
+    };
+
     const values = (rate: number) => {
       for (let i = 0; i < N; i++) V[i] = rate * U[i];
       const tol = 1e-9 * Math.max(1, rate * Math.abs(maxU));
-      for (let it = 0; it < 5000; it++) {
+      // Value-iteration sweeps from the stop values (a lower bound, so they only go up) give the first policy.
+      for (let it = 0; it < 300; it++) {
         let delta = 0;
         for (let i = N - 1; i >= 0; i--) {
           let best = rate * U[i];
@@ -667,30 +819,32 @@ export class Planner {
         }
         if (delta < tol) break;
       }
-      // The policy. Ties go to stopping (no spend for nothing), then to moves before starting over.
+      // Policy iteration: the policy's worth solved exactly, then each state switches to a move clearly better under
+      // it, until none does. Ties go to stopping (no spend for nothing), then to moves before starting over.
       const eps = 1e-9 * Math.max(1, rate * Math.abs(maxU));
-      for (let i = 0; i < N; i++) {
-        let c = STOP, best = rate * U[i] + eps;
-        for (let k = f.tStart[i]; k < f.tStart[i + 1]; k++) { const q = this.qValue(f, V, i, k); if (q > best) { best = q; c = k; } }
-        if (restart && i !== fresh && V[fresh] - base > best + eps) c = RESTART_MOVE;
-        choice[i] = c;
-      }
-      // Points and spend under the policy.
-      for (let i = 0; i < N; i++) { F[i] = U[i]; S[i] = 0; }
-      const tolS = 1e-7 * Math.max(1, base);
-      for (let it = 0; it < 5000; it++) {
-        let delta = 0;
-        for (let i = N - 1; i >= 0; i--) {
-          const c = choice[i];
-          let fi = U[i], si = 0;
-          if (c === RESTART_MOVE) { fi = F[fresh]; si = base + S[fresh]; } else if (c >= 0) [fi, si] = this.follow(f, V, F, S, i, c);
-          const d = Math.abs(si - S[i]) + Math.abs(fi - F[i]) * (rate || 1);
-          if (d > delta) delta = d;
-          F[i] = fi; S[i] = si;
+      let stable = false;
+      for (let round = 0; round < 50; round++) {
+        let changed = 0;
+        for (let i = 0; i < N; i++) {
+          let c = STOP, best = rate * U[i] + eps;
+          for (let k = f.tStart[i]; k < f.tStart[i + 1]; k++) { const q = this.qValue(f, V, i, k); if (q > best) { best = q; c = k; } }
+          if (restart && i !== fresh && V[fresh] - base > best + eps) { c = RESTART_MOVE; best = V[fresh] - base; }
+          if (round > 0 && c !== choice[i]) {
+            // Only a clear gain over the current choice switches it (no flip-flop between equal moves).
+            const cur = choice[i], q = cur === STOP ? rate * U[i] : cur === RESTART_MOVE ? V[fresh] - base : this.qValue(f, V, i, cur);
+            if (best <= q + eps) continue;
+          }
+          if (c !== choice[i]) changed++;
+          choice[i] = c;
         }
-        if (delta < tolS) break;
+        // Option picks of reveal offers follow the worth too: done when no choice switched and the worth held.
+        if (round > 0 && !changed && stable) break;
+        const before = Float64Array.from(V);
+        evaluate(rate);
+        let moved = 0;
+        for (let i = 0; i < N; i++) moved = Math.max(moved, Math.abs(before[i] - V[i]));
+        stable = moved <= 1e3 * tol;
       }
-      return S[fresh];
     };
 
     const vs = this.o.value!;
@@ -698,22 +852,26 @@ export class Planner {
     if (rate === undefined) {
       const budget = vs.budget ?? 500;
       const gain = maxU - U[fresh];
-      if (!(gain > 1e-9) || !(budget > 0)) rate = 0;
-      else {
-        // Spend from a white base grows with the rate: bracket the budget, then bisect on a log scale.
-        let hi = budget / gain, sHi = values(hi), k = 0;
-        while (sHi < budget && k++ < 10) { hi *= 4; sHi = values(hi); }
-        if (sHi <= budget) rate = hi;
-        else {
-          let lo = hi / 4, sLo = values(lo);
-          for (let j = 0; sLo > budget && j < 12; j++) { hi = lo; lo /= 4; sLo = values(lo); }
-          for (let j = 0; j < 14 && hi / lo > 1.02; j++) {
-            const mid = Math.sqrt(lo * hi);
-            if (values(mid) <= budget) lo = mid; else hi = mid;
-          }
-          rate = lo;
+      // The rate at which the spend from state `at` is the budget on average: it grows with the rate, so bracket the
+      // budget, then bisect on a log scale. Undefined when it never gets there (no move allowed from there, or the
+      // whole route costs less): any rate would do, and a huge one would buy any click at any price.
+      const calibrate = (at: number): number | undefined => {
+        const spend = (r: number) => { values(r); return S[at]; };
+        let hi = budget / gain, sHi = spend(hi), k = 0;
+        while (sHi < budget && k++ < 10) { hi *= 4; sHi = spend(hi); }
+        if (sHi < budget) return undefined;
+        if (sHi === budget) return hi;
+        let lo = hi / 4, sLo = spend(lo);
+        for (let j = 0; sLo > budget && j < 12; j++) { hi = lo; lo /= 4; sLo = spend(lo); }
+        for (let j = 0; j < 14 && hi / lo > 1.02; j++) {
+          const mid = Math.sqrt(lo * hi);
+          if (spend(mid) <= budget) lo = mid; else hi = mid;
         }
-      }
+        return lo;
+      };
+      // From white, else from the item itself, else the whole route worth the budget (then no plan spends more).
+      rate = !(gain > 1e-9) || !(budget > 0) ? 0
+        : calibrate(fresh) ?? (this.startIdx !== fresh ? calibrate(this.startIdx) : undefined) ?? budget / gain;
     }
     values(rate);
     this.rate = rate;
@@ -730,7 +888,7 @@ export class Planner {
     return {
       rate: this.rate, now: this.nodes[i].pts, final: this.fin[i], spend: this.spd[i], stop: this.valueChoice(i) === STOP,
       full: this.o.value!.points(this.target.requirements.map(() => 'ok')),
-      fresh: { final: this.fin[j], spend: this.spd[j] },
+      fresh: { final: this.fin[j], spend: this.spd[j], stop: this.valueChoice(j) === STOP },
     };
   }
 
@@ -741,6 +899,9 @@ export class Planner {
     const st0 = this.abstractKey(n.rep).status;
     const res: RankedAction[] = [];
     const describe = (j: number) => this.describeChange(n.rep, this.nodes[j].rep, st0, this.abstractKey(this.nodes[j].rep).status);
+    // The policy's own choice leads the list: the Next move shown is the move the forecast and the path follow.
+    const choice = this.valueChoice(i);
+    let chosen: RankedAction | undefined;
     n.trans.forEach((t, idx) => {
       const k = f.tStart[i] + idx;
       if (n.dead || k >= f.tStart[i + 1]) return;
@@ -764,26 +925,33 @@ export class Planner {
         if (e) e.p += p; else merged.set(label, { label, p, kind });
       }
       if (t.offers) net = this.qValue(f, V, i, k);
-      res.push({
+      const entry: RankedAction = {
         action: t.action, label: describeAction(t.action, n.rep), items, cost: pr.ex, costEstimate: pr.estimate,
         expected: spend, final, spend, net, pDone, pGain, pLoss, outcomes: [...merged.values()].sort((a, b) => b.p - a.p),
         sampled: t.meta.sampled, approx: t.meta.approx,
-      });
+      };
+      if (k === choice) chosen = entry;
+      res.push(entry);
     });
-    res.push({
+    const stop: RankedAction = {
       action: { kind: 'stop', omens: [] }, label: 'Stop: keep the item as it is', items: [], cost: 0, costEstimate: false,
       expected: 0, final: n.pts, spend: 0, net: this.rate * n.pts, pDone: 0, pGain: 0, pLoss: 0, outcomes: [],
-    });
+    };
+    res.push(stop);
+    if (choice === STOP) chosen = stop;
     if (this.o.restart && i !== this.freshIdx) {
       const j = this.freshIdx, base = this.target.basePrice ?? 0;
       res.push({
         action: { kind: 'restart', omens: [] }, label: 'Start over on a fresh base', items: [], cost: base, costEstimate: false,
         expected: base + S[j], final: F[j], spend: base + S[j], net: V[j] - base, pDone: 0, pGain: 0, pLoss: 0, outcomes: [],
       });
+      if (choice === RESTART_MOVE) chosen = res[res.length - 1];
     }
-    // Near-equal worth (within a thousandth of the rate x points scale): the cheaper move first.
+    // Near-equal worth (within a thousandth of the rate x points scale): the cheaper move first, after the policy's.
     const tol = 1e-3 * Math.max(1, this.rate * Math.abs(n.pts));
-    return res.sort((a, b) => (Math.abs(b.net! - a.net!) > tol ? b.net! - a.net! : a.cost - b.cost));
+    res.sort((a, b) => (Math.abs(b.net! - a.net!) > tol ? b.net! - a.net! : a.cost - b.cost));
+    if (chosen) { res.splice(res.indexOf(chosen), 1); res.unshift(chosen); }
+    return res;
   }
 
   /** Most likely sequence under the best-route policy, until it stops. */
@@ -800,7 +968,7 @@ export class Planner {
         seen.add(i); i = this.freshIdx; continue;
       }
       const t = f.T[c];
-      steps.push({ action: describeAction(t.action, n.rep), expected: this.spd[i], state: n.key });
+      steps.push({ action: describeAction(t.action, n.rep), items: actionItems(t.action, n.rep), expected: this.spd[i], state: n.key });
       seen.add(i);
       // "If it works": the likeliest landing worth more than here (the move paid off), else the likeliest one.
       const lands: [number, number][] = t.offers ? t.offers.map((o) => [o.opts.reduce((a, b) => (V[b] > V[a] ? b : a)), o.p]) : t.outs;
@@ -928,7 +1096,7 @@ export class Planner {
       if (n.done) break;
       const t = this.bestTrans(i);
       if (!t) { steps.push({ action: 'Start over on a fresh base', expected: this.restartValue(), state: '' }); i = this.freshIdx; if (seen.has(i)) break; seen.add(i); continue; }
-      steps.push({ action: describeAction(t.action, n.rep), expected: this.V[i], state: n.key });
+      steps.push({ action: describeAction(t.action, n.rep), items: actionItems(t.action, n.rep), expected: this.V[i], state: n.key });
       seen.add(i);
       // Follow the most likely non-self progress outcome.
       let next = -1, bp = -1;

@@ -4,11 +4,11 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptyPrices } from '@omenry/engine';
-import { countQuery, marketCurve, searchQuery } from '../src/main/market.ts';
+import { countQuery, marketCurve, requirementsMet, searchQuery } from '../src/main/market.ts';
 import { laddersText, priceText } from '../src/main/coach.ts';
-import { RateLimitError, type TradeClient, type TradeData } from '../src/main/trade.ts';
+import { matchStat, RateLimitError, statIndexOf, type TradeClient, type TradeData } from '../src/main/trade.ts';
 import type { MarketProbe } from '../src/shared/types.ts';
-import type { PriceCheckResult } from '../src/shared/trade-types.ts';
+import type { Listing, PriceCheckResult } from '../src/shared/trade-types.ts';
 
 const FX = join(__dirname, 'fixtures');
 const fx = (name: string) => JSON.parse(readFileSync(join(FX, name), 'utf8'));
@@ -19,23 +19,25 @@ const probe: MarketProbe = {
   probes: [['+120 to maximum Life'], ['+36% to Fire Resistance'], ['+36% to Cold Resistance'], ['+30% to Lightning Resistance']],
 };
 
-/** Fake client: the median price for a count of modifiers (undefined: nothing listed). */
-function fake(byCount: Record<number, number | undefined>, searches: Record<string, unknown>[] = []) {
+/** Fake client: the median price for a count of modifiers (undefined: nothing listed), or the listings fetched for it. */
+function fake(byCount: Record<number, number | undefined>, searches: Record<string, unknown>[] = [], listingsBy: Record<number, Listing[]> = {}) {
   return {
     league: async () => 'Test League',
     loadData: async () => data,
-    searchPrice: async (body: Record<string, unknown>): Promise<PriceCheckResult> => {
+    searchPrice: async (body: Record<string, unknown>, o?: { beforeSearch?: () => void | Promise<void> }): Promise<PriceCheckResult> => {
+      await o?.beforeSearch?.();
       searches.push(body);
       const k = ((body as any).query.stats[0].value.min) as number;
       const median = byCount[k];
       return {
         source: 'trade', league: 'Test League', queryId: `q${k}`, url: `https://www.pathofexile.com/trade2/search/poe2/Test/q${k}`,
-        total: median === undefined ? 0 : 10, listings: [], estimate: median === undefined ? undefined : { low: median, median, high: median, confidence: 'high' },
+        total: median === undefined ? 0 : 10, listings: listingsBy[k] ?? [], estimate: median === undefined ? undefined : { low: median, median, high: median, confidence: 'high' },
         verdict: { kind: 'sell', text: '' } as never, divineInEx: 250, checkedAt: '',
       };
     },
   } as unknown as TradeClient;
 }
+const listing = (ex: number, explicit: string[], account: string): Listing => ({ amount: ex, currency: 'exalted', ex, indexed: '', account, explicit, mods: explicit });
 const opts = () => ({ prices: emptyPrices(), cacheFile: join(mkdtempSync(join(tmpdir(), 'omenry-market-')), 'm.json') });
 
 describe('market check', () => {
@@ -49,7 +51,7 @@ describe('market check', () => {
     const all = searchQuery({ stats: [{ id: 'explicit.a', min: 100, max: 150 }], rarity: 'rare', ilvl: 82 }) as any;
     expect(all.query.stats[0].type).toBe('and');
     expect(all.query.stats[0].filters[0].value).toEqual({ min: 100, max: 150 });
-    expect(all.query.filters.misc_filters.filters.ilvl).toEqual({ min: 82 });
+    expect(all.query.filters.type_filters.filters.ilvl).toEqual({ min: 82 });
   });
 
   it('prices each count from the most down, stops at the junk floor, never more for fewer mods', async () => {
@@ -86,7 +88,33 @@ describe('market check', () => {
   it('nothing listed at all: no curve (the plan falls back to the budget)', async () => {
     expect(await marketCurve(fake({}), probe, opts())).toBeUndefined();
   });
+
+  it('counts requirements, not trade stats: a resistance requirement met twice is met once', async () => {
+    const index = statIndexOf(data);
+    const life = new Map([[matchId(index, '+120 to maximum Life'), 120]]);
+    const res = new Map([[matchId(index, '+36% to Fire Resistance'), 36], [matchId(index, '+36% to Cold Resistance'), 36], [matchId(index, '+30% to Lightning Resistance'), 30]]);
+    expect(requirementsMet(index, ['+40% to Fire Resistance', '+40% to Cold Resistance'], [life, res], 'Rings')).toBe(1);
+    expect(requirementsMet(index, ['+130 to maximum Life', '+40% to Cold Resistance'], [life, res], 'Rings')).toBe(2);
+    // Under the requirement's lowest accepted roll: not met.
+    expect(requirementsMet(index, ['+90 to maximum Life', '+20% to Cold Resistance'], [life, res], 'Rings')).toBe(0);
+
+    // "2 of life, fire, cold, lightning" also finds cheap fire + cold rings with no life: they are not the finished item.
+    const merged: MarketProbe = { ...probe, key: 'k3', probes: [['+120 to maximum Life'], ['+36% to Fire Resistance', '+36% to Cold Resistance', '+30% to Lightning Resistance']] };
+    const two = [
+      listing(1, ['+40% to Fire Resistance', '+40% to Cold Resistance'], 'a'), listing(1, ['+38% to Fire Resistance', '+45% to Lightning Resistance'], 'b'),
+      listing(2, ['+41% to Cold Resistance', '+39% to Lightning Resistance'], 'c'),
+      listing(30, ['+130 to maximum Life', '+40% to Fire Resistance'], 'd'), listing(32, ['+125 to maximum Life', '+37% to Cold Resistance'], 'e'),
+      listing(35, ['+140 to maximum Life', '+33% to Lightning Resistance'], 'f'),
+    ];
+    const c = (await marketCurve(fake({ 2: 1, 1: 1 }, [], { 2: two, 1: [listing(1, ['+40% to Fire Resistance'], 'g')] }), merged, opts()))!;
+    expect(c.values[2]).toBe(32);
+    expect(c.values[1]).toBe(1);
+  });
 });
+
+function matchId(index: ReturnType<typeof statIndexOf>, line: string): string {
+  return matchStat(index, line, 'explicit', 'Rings')!.ids[0];
+}
 
 describe('coach texts', () => {
   it('a price check reads as totals, estimate, verdict, listings and the search link', () => {
