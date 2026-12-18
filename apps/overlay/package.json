@@ -21,13 +21,13 @@
   },
   "devDependencies": {
     "@omenry/engine": "workspace:*",
-    "@types/node": "^22.10.0",
-    "electron": "42.11.18",
+    "@types/node": "^22.20.8",
+    "electron": "45.7.0",
     "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.1",
-    "typescript": "^5.7.2",
-    "vite": "^7.3.8",
-    "vitest": "^4.1.12"
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
   },
   "author": "adrien2431",
   "homepage": "https://github.com/adrien2431/omenry"

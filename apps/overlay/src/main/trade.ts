@@ -132,6 +132,8 @@ export class RateLimiter {
   }
 
   describe(): string { return this.rules.map((r) => `${r.hits.length}/${r.max} per ${r.period}s`).join(', '); }
+  /** The rules in force, as the site states them ("max:period:penalty"). */
+  rulesText(): string { return this.rules.map((r) => `${r.max}:${r.period}:${r.penalty}`).join(','); }
 }
 
 function parseTriples(s: string | null): number[][] {
@@ -1282,7 +1284,9 @@ export class TradeClient {
     const sres = await this.opts.fetch(`${TRADE_SITE}/api/trade2/search/poe2/${encodeURIComponent(league)}`, {
       method: 'POST', headers: { ...this.headers(), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
+    const was = this.limiters.search.rulesText();
     this.limiters.search.update(sres.headers, sres.status);
+    if (this.limiters.search.rulesText() !== was) this.opts.log?.('trade', 'search rules', this.limiters.search.rulesText(), 'now', this.limiters.search.describe());
     const search = await this.readJson(sres, 'search');
     const ids: string[] = Array.isArray(search.result) ? search.result : [];
     const total = Number(search.total ?? ids.length);
@@ -1364,6 +1368,8 @@ export class TradeClient {
       const ra = Number(res.headers.get('retry-after')) || 60;
       throw new RateLimitError(ra);
     }
+    // The site itself down (maintenance, overload): said so, not as a broken answer.
+    if (res.status >= 500) throw new TradeApiError(`The trade site is not answering (HTTP ${res.status}). Try again in a moment.`, res.status);
     let body: any;
     try { body = await res.json(); } catch { throw new TradeApiError(`trade ${what}: HTTP ${res.status}, not JSON`, res.status); }
     if (body?.error) throw new TradeApiError(`trade ${what}: ${body.error.message ?? 'error'} (code ${body.error.code ?? res.status})`, res.status);

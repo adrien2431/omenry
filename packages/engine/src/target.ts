@@ -155,13 +155,30 @@ export function resolveTarget(game: Game, spec: TargetSpec): { target?: Target; 
 
 const hasFractured = (s: ItemState) => s.mods.some((m) => m.fractured);
 
+/** Per requirement, the family sets of the modifiers it accepts, one per distinct set: "+#% to Cold/Fire/Lightning
+ *  Resistance" takes the fire, the cold and the lightning families, each on its own. Cached per target (the planner
+ *  evaluates thousands of states on one). */
+const familyCache = new WeakMap<Target, string[][][]>();
+function familyGroups(game: Game, t: Target): string[][][] {
+  let g = familyCache.get(t);
+  if (!g) {
+    g = t.requirements.map((r) => {
+      const sets = new Map<string, string[]>();
+      for (const id of r.mods) if (game.hasMod(id)) { const f = game.mod(id).families; sets.set([...f].sort().join('|'), f); }
+      return [...sets.values()];
+    });
+    familyCache.set(t, g);
+  }
+  return g;
+}
+
 /** Per-requirement status of an item. A modifier satisfies at most one requirement. */
 /** `by[i]`: the index of the item modifier that meets requirement i (-1: none). */
 export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStatus[]; met: number; done: boolean; junk: number[]; by: number[] } {
   const used = new Set<number>();
   const status: ReqStatus[] = t.requirements.map(() => 'missing');
   const sets = t.requirements.map((r) => new Set(r.mods));
-  const fams = t.requirements.map((r) => new Set(r.mods.flatMap((id) => (game.hasMod(id) ? game.mod(id).families : []))));
+  const groups = familyGroups(game, t);
   // Each modifier meets one requirement, as many requirements met as can be (largest matching): first-come would give
   // a T1 fire resistance to a "T1-T3 resistance" requirement and leave the "T1-T2" one 'wrong' with a T3 lightning
   // that fits the first.
@@ -179,8 +196,21 @@ export function evaluate(game: Game, s: ItemState, t: Target): { status: ReqStat
   owner.forEach((i, k) => { if (i >= 0) { used.add(k); by[i] = k; status[i] = s.mods[k].fractured ? 'locked' : 'ok'; } });
   t.requirements.forEach((_, i) => {
     if (status[i] !== 'missing') return;
-    const j = s.mods.findIndex((m, k) => !used.has(k) && m.id !== VEILED && game.mod(m.id).families.some((f) => fams[i].has(f)));
-    if (j >= 0) status[i] = s.mods[j].fractured ? 'blocked' : 'wrong';
+    // A family the requirement takes is held by a modifier no requirement uses: a removable one is a low roll to
+    // replace ('wrong'); a fractured one closes that family only, so a merged requirement (any resistance) stays open
+    // through its other families, and is blocked when every one of them is held for good.
+    let low = false, open = false;
+    for (const fams of groups[i]) {
+      let held = false;
+      s.mods.forEach((m, k) => {
+        if (used.has(k) || m.id === VEILED || !game.mod(m.id).families.some((f) => fams.includes(f))) return;
+        held = true;
+        if (!m.fractured) low = true;
+      });
+      if (!held) open = true;
+    }
+    if (low) status[i] = 'wrong';
+    else if (!open) status[i] = 'blocked';
     // Item level gates random rolls, not essences: an essence modifier stays reachable on a low item level.
     else if (t.requirements[i].mods.every((id) => game.mod(id).level > s.ilvl && !game.isEssenceMod(s.pool, id))) status[i] = 'blocked';
     // Bloodforged modifiers only come from a reforge, and an item with a fractured modifier cannot be marked.

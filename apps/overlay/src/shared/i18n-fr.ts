@@ -147,6 +147,7 @@ export const FR: Record<string, string> = {
     'Net : points gagnés à {r} chacun, moins tout ce qu’elle dépense jusqu’à l’arrêt, comparé à s’arrêter maintenant.',
   'No comparable item listed on trade: valued on your budget.': 'Aucun objet comparable en vente : évalué sur votre budget.',
   'Trade searches paused (rate limit): valued on your budget for now.': 'Recherches trade en pause (limite du site) : évalué sur votre budget pour l’instant.',
+  'Trade searches paused for {m} min (rate limit): valued on your budget meanwhile.': 'Recherches trade en pause {m} min (limite du site) : évalué sur votre budget en attendant.',
   'Market check failed ({e}): valued on your budget.': 'Prix trade indisponibles ({e}) : évalué sur votre budget.',
   'My attack skills': 'Mes attaques',
   'Any (no trap levels)': 'Toutes (sans niveaux de pièges)',
@@ -726,6 +727,13 @@ export const FR: Record<string, string> = {
   'What is it worth?': 'Combien il vaut ?',
   'Explain the next move': 'Explique le prochain coup',
   'Cheapest way to finish?': 'Le moins cher pour finir ?',
+  // price consistency and header (v0.15.1)
+  'My crafting currency: none ticked, every move counts as available': 'Mes monnaies de craft : aucune cochée, tous les coups comptent comme disponibles',
+  'My crafting currency: {n} ticked': 'Mes monnaies de craft : {n} cochées',
+  'Trade prices × {f}: this item lists for less than items with as many of these modifiers.': 'Prix trade × {f} : cet objet se vend moins cher que les objets avec autant de ces modificateurs.',
+  'This item: its price check': 'Cet objet : son price check',
+  'Only {n} listed: capped at 3× one modifier less': 'Seulement {n} en vente : plafonné à 3× un modificateur de moins',
+  'The trade site is not answering: valued on your budget for now.': 'Le site trade ne répond pas : évalué sur votre budget pour l’instant.',
 };
 
 /** Sentences with numbers or names inside, applied in order. Game names in them stay in English. */
@@ -795,4 +803,5 @@ export const FR_PATTERNS: [RegExp, Replacement][] = [
   // errors
   [/^Cannot start claude \((.+?)\): /, 'Impossible de lancer claude ($1) : '],
   [/^claude exited \(code (.+)\)\.$/, 'claude s’est arrêté (code $1).'],
+  [/^The trade site is not answering \(HTTP (\d+)\)\. Try again in a moment\.$/, 'Le site trade ne répond pas (HTTP $1). Réessayez dans un instant.'],
 ];

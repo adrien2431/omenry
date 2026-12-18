@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { OverlayController, OVERLAY_WINDOW_OPTS } from 'electron-overlay-window';
 import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, type PriceTable, type TargetSpec } from '@omenry/engine';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
-import { RateLimitError, TradeClient } from './trade.ts';
+import { RateLimitError, TradeApiError, TradeClient } from './trade.ts';
 import { marketCurve } from './market.ts';
 import { startUpdater, type Updater } from './updater.ts';
 import { ScreenReader } from './screen.ts';
@@ -217,7 +217,25 @@ async function priceCheck(filters: PriceCheckFilters, fresh = false, beforeSearc
   if (!text) throw new Error('Copy an item first.');
   let release = () => {};
   if (text === currentText) settle(new Promise<void>((r) => { release = r; }));
-  try { return await priceOf(text, filters, fresh, beforeSearch); } finally { release(); }
+  const run = priceOf(text, filters, fresh, beforeSearch);
+  pricing.set(text, run);
+  try { return await run; } finally {
+    release();
+    if (pricing.get(text) === run) pricing.delete(text);
+  }
+}
+/** Price checks under way, by item text: the plan of the copied item waits a little for its own (see ownPrice). */
+const pricing = new Map<string, Promise<unknown>>();
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** The item's own price check is what it sells for now, and the best route values every move against it: the plan
+ *  waits a moment for the check the panel starts as it shows the item, rather than show a price the check then
+ *  contradicts. A check that comes later plans the item again (priceOf). */
+async function ownPrice(text: string, quick: Analysis, current: () => boolean) {
+  if (itemPrices.has(text) || !quick.autoPlan || quick.item?.rarity === 'normal' || config.autoPrice === false) return;
+  // The panel asks for it a moment after the quick analysis reaches it.
+  for (const t0 = Date.now(); !pricing.has(text) && Date.now() - t0 < 1000 && current();) await sleep(40);
+  const p = pricing.get(text);
+  if (p && current()) await Promise.race([p.catch(() => undefined), sleep(6000)]);
 }
 async function priceOf(text: string, filters: PriceCheckFilters, fresh: boolean, beforeSearch?: () => Promise<void>) {
   const parsed = parseItemText(text);
@@ -233,11 +251,10 @@ async function priceOf(text: string, filters: PriceCheckFilters, fresh: boolean,
     itemPrices.delete(text);
     itemPrices.set(text, ex);
     if (itemPrices.size > 50) itemPrices.delete(itemPrices.keys().next().value!);
-    // The best route valued this item below what it sells for (its curve counts modifiers, not which): once its plan
-    // is made, plan it again with the price as its floor.
+    // The best route was made without this price (or another one): once its plan is made, plan it again on it.
     settle((planning ?? Promise.resolve()).then(() => {
       const route = lastAnalysis?.plan?.route;
-      if (text === currentText && route?.market && route.now < 0.9 * ex) return reanalyze();
+      if (text === currentText && route?.market && (route.own === undefined || Math.abs(route.own - ex) > 0.01 * ex)) return reanalyze();
     }));
   }
   return r;
@@ -246,12 +263,14 @@ async function priceOf(text: string, filters: PriceCheckFilters, fresh: boolean,
 const itemPrices = new Map<string, number>();
 
 // ---------------- market: what the outcomes of a craft sell for ----------------
-/** Trade searches the market check may start in an hour: the player's own trade tabs share the site's quota, and the
- *  site bans an address well below its advertised limits. Past it, plans are valued on the budget until searches free up. */
-const MARKET_SEARCHES_PER_HOUR = 30;
+/** Trade searches the market check and the coach may start in a window: the site's search rules (2026-12-18) are 5 in
+ *  10 s, 15 in 60 s, 30 in 5 minutes (30 minutes of ban past it) and 600 in 6 hours (an hour of ban), shared with the
+ *  player's price checks and own trade tabs. Past a window, plans are valued on the budget until a search frees up,
+ *  then the copied item is priced again. */
+const MARKET_WINDOWS = [{ max: 20, ms: 10 * 60_000 }, { max: 300, ms: 6 * 3600_000 }];
 /** Market and coach searches go out this far apart: bursts got the IP banned well under the advertised limits (the
  *  player's own trade tabs share the quota). Each search fetches its cheapest listings right after. */
-const MARKET_GAP_MS = 6000;
+const MARKET_GAP_MS = 5000;
 const marketSearches: number[] = [];
 /** No market searches before this time (the site said to slow down). */
 let marketPausedUntil = 0;
@@ -267,9 +286,13 @@ class Superseded extends Error {}
 async function takeSearch() {
   const paused = (t: number) => { if (t < marketPausedUntil) throw new RateLimitError(Math.ceil((marketPausedUntil - t) / 1000)); };
   const at = Date.now();
-  while (marketSearches.length && at - marketSearches[0] > 3600_000) marketSearches.shift();
+  const longest = MARKET_WINDOWS[MARKET_WINDOWS.length - 1].ms;
+  while (marketSearches.length && at - marketSearches[0] > longest) marketSearches.shift();
   paused(at);
-  if (marketSearches.length >= MARKET_SEARCHES_PER_HOUR) throw new RateLimitError(Math.ceil((marketSearches[0] + 3600_000 - at) / 1000));
+  for (const w of MARKET_WINDOWS) {
+    const inside = marketSearches.filter((x) => at - x <= w.ms);
+    if (inside.length >= w.max) throw new RateLimitError(Math.ceil((inside[inside.length - w.max] + w.ms - at) / 1000));
+  }
   marketSearches.push(at);
   const slot = Math.max(at, nextSearchAt);
   nextSearchAt = slot + MARKET_GAP_MS;
@@ -277,40 +300,70 @@ async function takeSearch() {
   paused(Date.now());
 }
 
-/** The market curves of an item's best routes (one per goal weighed): from the cache, else priced on trade now,
- *  progress shown on the panel. A route left without one (check off, paused, failed, nothing listed) is valued on the
- *  budget, or left out of the comparison when another route has trade prices; the note says why. */
-async function marketFor(probes: MarketProbe[], onProgress: (done: number, of: number) => void, stale: () => boolean = () => false): Promise<{ curves: MarketCurve[]; note?: string }> {
-  const curves: MarketCurve[] = [];
-  if (config.marketCheck === false) return { curves };
-  // Progress over all routes: each one searches its counts of modifiers from the most down (at most one per requirement).
-  const of = probes.reduce((a, p) => a + p.probes.length, 0);
-  let before = 0, note: string | undefined;
+/** The other routes of an item are priced only while this many searches are left in the window: the routes the item
+ *  leans to most come first. */
+const SPARE_SEARCHES = 8;
+/** A search left out: only cached curves were asked for. */
+class CacheOnly extends Error {}
+/** Searches still free in the window (the coach's included). */
+function searchesLeft() {
+  const at = Date.now();
+  if (at < marketPausedUntil) return 0;
+  return Math.min(...MARKET_WINDOWS.map((w) => w.max - marketSearches.filter((x) => at - x <= w.ms).length));
+}
+let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+/** Once searches are allowed again, the copied item valued on the budget for want of them is priced on trade. */
+function resumeAfterPause() {
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => {
+    const r = lastAnalysis?.plan?.route;
+    if (currentText && lastAnalysis?.autoPlan && r && !r.market && config.marketCheck !== false) void reanalyze();
+  }, Math.max(0, marketPausedUntil - Date.now()) + 1500);
+}
+
+/** The market curves of an item's best routes (one per goal weighed): from the cache, else priced on trade now (each
+ *  route from its top count down to the item's own count less one), progress shown on the panel. `cacheOnly`: no
+ *  search, the routes cached so far. A route left without one (check off, paused, failed, nothing listed) is valued
+ *  on the budget, or left out of the comparison when another route has trade prices; the note says why. */
+async function marketFor(probes: MarketProbe[], onProgress: (done: number, of: number) => void, stale: () => boolean = () => false, cacheOnly = false): Promise<{ curves: MarketCurve[]; note?: string; missing: MarketProbe[] }> {
+  const curves: MarketCurve[] = [], missing: MarketProbe[] = [];
+  if (config.marketCheck === false) return { curves, missing };
+  let note: string | undefined;
   for (const probe of probes) {
     // A newer copy came: this item's searches stop (the ones made stay cached for its next copy).
     if (stale()) break;
     try {
-      // Paused or the hour's searches used: cached curves only.
       const curve = await marketCurve(trade(), probe, {
-        prices, league: config.league || undefined, cacheFile: MARKET_FILE(), log, maxWaitMs: 30_000,
-        onProgress: (done) => onProgress(before + done, of),
-        beforeSearch: async () => { if (stale()) throw new Superseded(); await takeSearch(); if (stale()) throw new Superseded(); },
+        prices, league: config.league || undefined, cacheFile: MARKET_FILE(), log, maxWaitMs: 30_000, from: (probe.met ?? 0) - 1, onProgress,
+        beforeSearch: async () => {
+          if (cacheOnly) throw new CacheOnly();
+          if (stale()) throw new Superseded();
+          await takeSearch();
+          if (stale()) throw new Superseded();
+        },
       });
       if (curve) curves.push(curve); else note ??= t('No comparable item listed on trade: valued on your budget.');
     } catch (e) {
       if (e instanceof Superseded) break;
+      if (e instanceof CacheOnly) { missing.push(probe); continue; }
       if (e instanceof RateLimitError) {
         marketPausedUntil = Math.max(marketPausedUntil, Date.now() + Math.max(60, e.retryInSec) * 1000);
         log('market', 'paused', e.message);
-        note = t('Trade searches paused (rate limit): valued on your budget for now.');
+        note = t('Trade searches paused for {m} min (rate limit): valued on your budget meanwhile.', { m: Math.max(1, Math.ceil((marketPausedUntil - Date.now()) / 60_000)) });
+        resumeAfterPause();
+      } else if (e instanceof TradeApiError && (e.status ?? 0) >= 500) {
+        // The site is down: tried again in a minute on the item then copied.
+        marketPausedUntil = Math.max(marketPausedUntil, Date.now() + 60_000);
+        log('market', 'site down', e.message);
+        note = t('The trade site is not answering: valued on your budget for now.');
+        resumeAfterPause();
       } else {
         log('market', 'failed', String((e as Error).stack ?? e));
         note = t('Market check failed ({e}): valued on your budget.', { e: (e as Error).message });
       }
     }
-    before += probe.probes.length;
   }
-  return { curves, note };
+  return { curves, note, missing };
 }
 
 // ---------------- analysis ----------------
@@ -359,24 +412,44 @@ async function analyze(text: string, show = false) {
     if (full && !full.plan?.auto) await alternatives(text, full, seq);
   }
   async function plan(): Promise<Analysis | undefined> {
-    let full: Analysis;
-    // A best route is valued on what its outcomes sell for: those trade searches first (cached by route).
-    let market: { curves: MarketCurve[]; note?: string } = { curves: [] };
-    if (quick.marketProbes?.length) {
-      market = await marketFor(quick.marketProbes, (done, of) => {
-        if (seq === analyzeSeq) send('analysis', { ...quick, planPending: true, marketPending: { done, of } });
-      }, () => seq !== analyzeSeq);
-      if (seq !== analyzeSeq) return undefined;
+    const current = () => seq === analyzeSeq;
+    // A best route is valued on what its outcomes sell for. The route the item leans to most is priced on trade first
+    // and planned; the other routes weighed come from the cache, and the ones missing are priced after the first plan
+    // shows, only while searches are left over and the item is still the copied one (a new copy stops them): scanning
+    // items one after the other spends searches on the routes that matter.
+    let market: Market = { curves: [], missing: [] };
+    const [lead, ...rest] = quick.marketProbes ?? [];
+    if (lead) {
+      market = await marketFor([lead], (done, of) => {
+        if (current()) send('analysis', { ...quick, planPending: true, marketPending: { done, of } });
+      }, () => !current());
+      if (!current()) return undefined;
+      const cached = await marketFor(rest, () => undefined, () => !current(), true);
+      market = { curves: [...market.curves, ...cached.curves], note: market.note, missing: cached.missing };
       send('analysis', { ...quick, planPending: true });
     }
+    await ownPrice(text, quick, current);
+    if (!current()) return undefined;
+    const full = await planWith(market);
+    if (!full || !market.missing.length || searchesLeft() < SPARE_SEARCHES) return full;
+    send('analysis', { ...full, planPending: true });
+    const more = await marketFor(market.missing, () => undefined, () => !current());
+    if (!current()) return undefined;
+    if (!more.curves.length) { send('analysis', full); return full; }
+    return (await planWith({ ...market, curves: [...market.curves, ...more.curves], missing: [] }, full)) ?? full;
+  }
+  /** `shown`: the plan on screen, kept when this one fails. */
+  async function planWith(market: Market, shown?: Analysis): Promise<Analysis | undefined> {
+    let full: Analysis;
     try {
       full = await rpc<Analysis>({ type: 'analyze', text, config: { ...config, basePrices, markets: market.curves, itemPrice: itemPrices.get(text) }, withPlan: true }, seq);
       // A note only when the route followed has no trade prices.
       const r = full.plan?.route;
       if (market.note && r && !r.market) full = { ...full, plan: { ...full.plan!, errors: [...full.plan!.errors, market.note] } };
     } catch (err) {
-      // The quick analysis stays, without the "planning" spinner (a plan dropped for a newer copy says nothing).
-      if (seq === analyzeSeq) { send('analysis', quick); send('toast', t('Planning failed: {e}', { e: (err as Error).message })); }
+      // The quick analysis (or the plan shown) stays, without the "planning" spinner (a plan dropped for a newer copy
+      // says nothing).
+      if (seq === analyzeSeq) { send('analysis', shown ?? quick); send('toast', t('Planning failed: {e}', { e: (err as Error).message })); }
       return undefined;
     }
     if (seq !== analyzeSeq) return undefined;
@@ -385,6 +458,7 @@ async function analyze(text: string, show = false) {
     return full;
   }
 }
+type Market = { curves: MarketCurve[]; note?: string; missing: MarketProbe[] };
 let currencyCopy = 0;
 function currencyAnalysis(stack: { name: string; count: number; itemClass: string }): Analysis {
   const known = stack.name in prices.ex;
@@ -437,15 +511,22 @@ async function alternatives(text: string, full: Analysis, seq: number, asked = f
 // Copying the same item twice still works, the game writes it again. Only an item text is ever cleared, never what
 // the user copied elsewhere, and it is put back when no copy comes. Each copy has a number: only the latest one may
 // show an item or put one back, a slower earlier one never overrides it.
+// The clipboard is asynchronous since Electron 44: the clearing is chained, and reading waits for it, so a poll never
+// sees the old item that was about to be cleared.
 const COPY_POLL_MS = 40, COPY_WAIT_MS = 600;
 let copyGen = 0;
 /** The item text taken off the clipboard by the latest copy, to put back if no copy comes. */
 let clearedItem: string | undefined;
 /** The last item text a copy showed. */
 let shownCopy = '';
+/** The clearing started by the latest copy key. */
+let clearing: Promise<void> = Promise.resolve();
+const readClipboard = () => clipboard.readText().catch(() => '');
 function beginCopy(): number {
-  const t = clipboard.readText();
-  if (isItemText(t)) { clipboard.writeText(''); clearedItem = t; }
+  clearing = clearing.then(async () => {
+    const t = await readClipboard();
+    if (isItemText(t)) { await clipboard.writeText(''); clearedItem = t; }
+  }).catch((err) => log('copy', 'clipboard', String(err)));
   return ++copyGen;
 }
 function showCopy(t: string, waited: number) {
@@ -454,24 +535,26 @@ function showCopy(t: string, waited: number) {
   shownCopy = t;
   void analyze(t, true).catch((err) => send('toast', String(err.message ?? err)));
 }
-function readItemFromClipboard(gen: number) {
+async function readItemFromClipboard(gen: number) {
   const t0 = Date.now();
-  const poll = () => {
+  await clearing;
+  const poll = async () => {
     if (gen !== copyGen) return; // a newer copy took over
-    const t = clipboard.readText();
+    const t = await readClipboard();
+    if (gen !== copyGen) return;
     const waited = Date.now() - t0;
     if (isItemText(t)) { clearedItem = undefined; showCopy(t, waited); return; }
-    if (waited < COPY_WAIT_MS) { setTimeout(poll, COPY_POLL_MS); return; }
+    if (waited < COPY_WAIT_MS) { setTimeout(() => void poll(), COPY_POLL_MS); return; }
     const back = clearedItem;
     clearedItem = undefined;
     if (!back || t !== '') { log('copy', `nothing copied after ${waited} ms`); return; }
-    clipboard.writeText(back);
+    await clipboard.writeText(back).catch(() => {});
     // Not the item shown last: the game wrote it before the key reached us (the main thread was busy a moment) and it
     // was cleared by mistake. It is this copy.
     if (back !== shownCopy) showCopy(back, waited);
     else log('copy', `nothing copied after ${waited} ms`);
   };
-  poll();
+  await poll();
 }
 let injecting = false; // our own Ctrl+Alt+C (custom copy key) is on its way: the listener ignores it
 function watchCopyKey() {
@@ -479,7 +562,7 @@ function watchCopyKey() {
   const CTRL = new Set<number>([UiohookKey.Ctrl, UiohookKey.CtrlRight]);
   let ctrl = false, cDown = false, cAt = 0, pending: number | undefined;
   // What is on the clipboard at launch is an old copy: never shown as one the game was faster to write.
-  shownCopy = clipboard.readText();
+  void readClipboard().then((t) => { if (!shownCopy) shownCopy = t; });
   // Ctrl is tracked even while our own Ctrl+Alt+C is on its way: the user may let go of Ctrl meanwhile.
   uIOhook.on('keydown', (e) => {
     if (CTRL.has(e.keycode)) { ctrl = true; return; }
@@ -499,7 +582,7 @@ function watchCopyKey() {
     const gen = pending;
     pending = undefined;
     // During our own Ctrl+Alt+C, copyFromGame reads the copy (its number is newer: this one would stop at once).
-    if (gen !== undefined && !injecting) readItemFromClipboard(gen);
+    if (gen !== undefined && !injecting) void readItemFromClipboard(gen);
   });
   uIOhook.start();
 }
@@ -509,16 +592,18 @@ function watchCopyKey() {
 const MODS: Record<string, number> = { Ctrl: UiohookKey.Ctrl, Alt: UiohookKey.Alt };
 function normKey(k: string) { return k.replace(/\s+/g, '').replace(/CommandOrControl|CmdOrCtrl|Control/gi, 'Ctrl'); }
 function isNativeCopyKey(k: string) { return /^ctrl\+(alt\+)?c$|^alt\+ctrl\+c$/i.test(normKey(k)); }
-function copyFromGame(held: string[]) {
+async function copyFromGame(held: string[]) {
   if (!gameActive || interactive || injecting) return;
   injecting = true;
   const gen = beginCopy();
+  // The old item is off the clipboard before the game is asked for the new one.
+  await clearing;
   // Press only the modifiers the user is not already holding for their own key.
   const press = ['Ctrl', 'Alt'].filter((m) => !held.includes(m)).map((m) => MODS[m]);
   for (const k of press) uIOhook.keyToggle(k, 'down');
   uIOhook.keyTap(UiohookKey.C);
   for (const k of press.reverse()) uIOhook.keyToggle(k, 'up');
-  setTimeout(() => { injecting = false; readItemFromClipboard(gen); }, 150);
+  setTimeout(() => { injecting = false; void readItemFromClipboard(gen); }, 150);
 }
 
 // ---------------- screen scanners ----------------
@@ -645,7 +730,7 @@ function registerShortcuts() {
   if (!config.copyKey || isNativeCopyKey(config.copyKey)) return;
   const copy = normKey(config.copyKey);
   const held = copy.split('+').slice(0, -1).map((m) => (/^ctrl$/i.test(m) ? 'Ctrl' : /^alt$/i.test(m) ? 'Alt' : m));
-  if (!globalShortcut.register(copy, () => copyFromGame(held))) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.copyKey }));
+  if (!globalShortcut.register(copy, () => void copyFromGame(held))) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.copyKey }));
 }
 
 function watchPanel(w: BrowserWindow) {
@@ -818,11 +903,11 @@ function aiDecision(p: PlanView, white: boolean): AiContext['decision'] {
     requirements: p.status,
     stop: r?.stop ?? p.done,
     worth: r && {
-      market: r.market, unit: r.market ? 'ex (trade price of comparable items)' : `${r.unit} (goal points, ${r.rate.toFixed(3)} ex each)`,
+      market: r.market, unit: r.market ? 'ex (now: the item\'s own price check; the rest: trade prices of comparable items, scaled to it)' : `${r.unit} (goal points, ${r.rate.toFixed(3)} ex each)`,
       now: r.now, whenDone: r.final, spendUntilDone: r.spend, aboveBudget: r.spend > r.budget * 1.0001 || undefined,
       // From white only: on a crafted item the route keeps its lower tiers, which a fresh base would not aim at.
       ...(white ? { freshBaseNet: r.fresh.net, freshBaseNotWorthCrafting: r.fresh.stop } : {}),
-      buyFinished: r.values?.[n], buyFinishedIsGuess: r.estimated?.[n],
+      buyFinished: r.buy, buyFinishedIsGuess: r.estimated?.[n],
     },
     alternatives: p.ranked.slice(r?.stop ? 0 : 1, 7).map((x) => ({
       move: x.label, cost: x.cost, worthWhenDone: x.final, spendUntilDone: x.spend, netVsStopping: x.net !== undefined ? x.net - stopNet : undefined,
