@@ -239,3 +239,33 @@ describe('build profile and goal leaning', () => {
     expect(lean.length).toBeGreaterThan(1);
   });
 });
+
+describe('a fractured low resistance', { timeout: 60_000 }, () => {
+  const rings = 'Rings';
+  const lad = (re: RegExp) => ladders(game, rings).find((x) => re.test(x.label) && !/\|[db]$/.test(x.key))!;
+  const fire = lad(/^\+#% to Fire Resistance$/), cold = lad(/^\+#% to Cold Resistance$/), light = lad(/^\+#% to Lightning Resistance$/);
+  const lowest = (key: string) => game.ladder(rings, key).at(-1)!.id;
+  const ring: ItemState = {
+    base: game.data.bases.find((b) => b.name === 'Gold Ring')!.id, pool: rings, ilvl: 82, rarity: 'rare',
+    mods: [{ id: lowest(fire.key), side: 'suffix', fractured: true }],
+  };
+
+  it('closes its own element only: "any resistance" stays open through the others', () => {
+    const anyRes = { pool: rings, requirements: [{ label: 'res', mods: [fire, cold, light].flatMap((l) => game.ladder(rings, l.key).slice(0, 3).map((m) => m.id)) }] };
+    expect(evaluate(game, ring, anyRes).status).toEqual(['missing']);
+    // A removable low roll of an element is still one to replace.
+    expect(evaluate(game, { ...ring, mods: [{ id: lowest(cold.key), side: 'suffix' }] }, anyRes).status).toEqual(['wrong']);
+    // Every element held for good: out of reach.
+    const held = { ...ring, mods: [fire, cold, light].map((l) => ({ id: lowest(l.key), side: 'suffix' as const, fractured: true })) };
+    expect(evaluate(game, held, anyRes).status).toEqual(['blocked']);
+    // A fire-only requirement is blocked by it, as before.
+    const fireOnly = { pool: rings, requirements: [{ label: 'fire', mods: game.ladder(rings, fire.key).slice(0, 3).map((m) => m.id) }] };
+    expect(evaluate(game, ring, fireOnly).status).toEqual(['blocked']);
+  });
+
+  it('the best route still adds resistances', () => {
+    const r = bestRoute(game, ring, goal('life-res'))!;
+    expect(r.target.requirements.some((q) => /Resistance/.test(q.label))).toBe(true);
+    expect(evaluate(game, ring, r.target).status).not.toContain('blocked');
+  });
+});

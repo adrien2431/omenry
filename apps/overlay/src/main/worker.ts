@@ -51,9 +51,9 @@ const withBase = (t: Target): Target => ({ ...t, basePrice: t.basePrice ?? 1 });
 
 /** The trade searches that price a best route: the item's class and base, and each requirement's lowest accepted rolls.
  *  The key names the curve main caches, so the full analysis knows the curve it got is this route's. */
-function marketProbe(goal: string, itemClass: string, base: string, probes: string[][]): MarketProbe {
+function marketProbe(goal: string, itemClass: string, base: string, probes: string[][], met: number): MarketProbe {
   const key = createHash('sha1').update(JSON.stringify([itemClass, base, probes])).digest('hex').slice(0, 16);
-  return { key, goal, itemClass, base, probes };
+  return { key, goal, itemClass, base, probes, met };
 }
 
 /** The best routes worth weighing for an item: one per goal of its class (the player's attack kind applied), the goal
@@ -146,7 +146,7 @@ function analyze(text: string, cfg: Config, withPlan: boolean, whatIf = false): 
   // full analysis follows the one worth the most.
   const basePrice = cfg.basePrices?.[baseKey(parsed, base.name)];
   const cands = !spec && !state.corrupted ? candidateRoutes(cfg, state).map((c) => {
-    const probe = marketProbe(c.goal.id, parsed.itemClass, base.name, c.route.probes);
+    const probe = marketProbe(c.goal.id, parsed.itemClass, base.name, c.route.probes, metCount(evaluate(game!, state, c.route.target).status));
     const curve = cfg.markets?.find((m) => m.key === probe.key && m.values.length === c.route.probes.length + 1);
     return { ...c, probe, curve };
   }) : [];
@@ -247,16 +247,20 @@ function analyze(text: string, cfg: Config, withPlan: boolean, whatIf = false): 
  *  that makes a craft from white spend the budget. Also the plan key part. */
 function valueOf(cfg: Config, state: ItemState, route: BestRoute, curve: MarketCurve | undefined, basePrice?: number) {
   const n = route.probes.length, budget = budgetEx(cfg);
-  if (!curve) return { spec: { points: route.points, budget }, key: ['budget', budget] as unknown[] };
-  // The curve counts requirements, not which: "2 of 5" is mostly cheap pairs, while this item's two may be the dear
-  // ones. A price check of the item itself is what stopping sells it for, and the floor of the items the craft makes
-  // from it while they keep all its modifiers (the planner's startPoints).
-  const anchor = state.rarity !== 'normal' && cfg.itemPrice && cfg.itemPrice > 0 ? cfg.itemPrice : 0;
-  const points = (st: ReqStatus[]) => curve.values[Math.min(n, metCount(st))] ?? 0;
+  if (!curve) return { spec: { points: route.points, budget }, key: ['budget', budget] as unknown[], scale: 1, own: 0 };
+  // The item's own price check is what it sells for now: "Stop, sell" says that price, the one the price panel shows.
+  // The curve prices "k of the route's modifiers" in general. When it says more than this item fetches (its rolls,
+  // its base, a few dear listings), every count is scaled down by the same factor: a move is worth what it adds to
+  // this item. When it says less (the item's modifiers are the dear ones), the item's price is the floor of what the
+  // craft makes from it while it keeps all its modifiers (the planner's startPoints).
+  const own = state.rarity !== 'normal' && cfg.itemPrice && cfg.itemPrice > 0 ? cfg.itemPrice : 0;
+  const at = curve.values[Math.min(n, metCount(evaluate(game!, state, route.target).status))];
+  const scale = own && at > own ? own / at : 1;
+  const points = (st: ReqStatus[]) => (curve.values[Math.min(n, metCount(st))] ?? 0) * scale;
   // A white base sells for its own price (a price check of it), whatever a junk item of no requirement fetches.
   return {
-    spec: { points, rate: 1, whitePoints: basePrice, startPoints: anchor || undefined },
-    key: ['market', curve.key, curve.values, basePrice ?? null, anchor] as unknown[],
+    spec: { points, rate: 1, whitePoints: basePrice, startPoints: own || undefined },
+    key: ['market', curve.key, curve.values, basePrice ?? null, own] as unknown[], scale, own,
   };
 }
 
@@ -300,6 +304,9 @@ function routeView(text: string, cfg: Config, state: ItemState, route: BestRoute
   const sim = mp.costs && costStats(mp.costs, budget);
   const basePrice = tg.basePrice ?? 0;
   const met = metCount(pl.status);
+  // What the plan counts each count of requirements worth: the item now at its own price, more modifiers at least
+  // that while they keep all of its own.
+  const values = curve?.values.map((x, k) => (k === met ? v.now : k > met ? Math.max(x * v0.scale, v0.own) : x * v0.scale));
   return {
     name: tg.name ?? 'Best route', auto: true,
     autoSpec: { pool: tg.pool, mods: tg.requirements.map((r) => ({ match: r.label, ids: r.mods })) },
@@ -317,7 +324,8 @@ function routeView(text: string, cfg: Config, state: ItemState, route: BestRoute
     route: {
       goal: goal.label, choices, unit: curve ? 'ex' : goal.unit, market: !!curve, rate: v.rate, now: v.now, final: v.final, spend: v.spend, full: v.full, stop: v.stop,
       fresh: { final: v.fresh.final, spend: v.fresh.spend, net: v.rate * v.fresh.final - v.fresh.spend - basePrice, stop: v.fresh.stop },
-      totals: curve?.totals, urls: curve?.urls, estimated: curve?.estimated, values: curve?.values, met, budget,
+      totals: curve?.totals, urls: curve?.urls, estimated: curve?.estimated, thin: curve?.thin, values, met, budget,
+      own: v0.own || undefined, scale: v0.scale < 1 ? v0.scale : undefined, buy: curve?.values[tg.requirements.length],
     },
     errors: [], ms: Date.now() - t1,
   };

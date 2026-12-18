@@ -2,6 +2,7 @@
 // many of the route's modifiers they hold. The planner weighs every move against this, in exalts: a craft that costs
 // more than it adds to the item's worth stops ("sell it now"), and a base whose finished items sell for less than the
 // craft costs is not started. The same figure is the price of buying such an item instead.
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { PriceTable } from '@omenry/engine';
 import { estimatePrice, matchStat, statIndexOf, tradeCategory, RateLimitError, type StatIndex, type TradeClient } from './trade.ts';
@@ -14,8 +15,24 @@ const TTL_MS = 3 * 3600_000;
 const FLOOR_EX = 2;
 /** No listing holds that many modifiers: worth this much more than one modifier less (a guess, flagged as such). */
 const UNLISTED_STEP = 1.5;
+/** Fewer real listings than this is a thin market: a few dear asks, not a price (6 jackets asking 5 divines while 97
+ *  with one modifier less ask 11 exalts). */
+const THIN = 8;
+/** A thin count is worth at most this many times the count below it (flagged as a guess). */
+const THIN_STEP = 3;
 
-type Cache = Record<string, MarketCurve>;
+/** What the searches of a route found, count by count (the curve is derived from it each time). */
+interface Found {
+  at: number;
+  /** Median price of the listings really holding k requirements; null: none listed. Only where `searched`. */
+  raw: (number | null)[];
+  searched: boolean[];
+  /** Listings found, and of them about how many really hold k requirements (the fetched ones checked). */
+  totals: number[]; real: number[]; urls: string[];
+  /** The junk floor was reached at this count: every count below sells for no more (not searched). */
+  floorAt?: number;
+}
+type Cache = Record<string, Found>;
 /** Curves by cache file, read once. */
 const caches = new Map<string, Cache>();
 
@@ -76,6 +93,9 @@ export interface MarketOptions {
   beforeSearch?: () => void | Promise<void>;
   /** Longest wait for the trade site's own rate limits before giving up (default: the client's). */
   maxWaitMs?: number;
+  /** Lowest count to price (the item's own count less one); lower counts are left to a guess until an item needs them.
+   *  Default 1: all of them. */
+  from?: number;
 }
 
 /** Each requirement's trade stats, with the lowest accepted value. */
@@ -107,29 +127,38 @@ export function requirementsMet(index: StatIndex, lines: string[], reqs: ReqStat
 }
 
 /** The price of the listings that really hold k requirements (the others dropped), else the search's own estimate when
- *  it fetched no listing to check. */
+ *  it fetched no listing to check; and about how many of the listings found really hold them. */
 function priceOfMet(index: StatIndex, listings: Listing[], k: number, reqs: ReqStats, itemClass: string, fallback: number | undefined, total: number, now: number) {
-  if (!listings.length) return { value: fallback, kept: 0, dropped: 0 };
+  if (!listings.length) return { value: fallback, kept: 0, dropped: 0, real: total };
   const kept = listings.filter((l) => requirementsMet(index, l.explicit ?? l.mods ?? [], reqs, itemClass) >= k).map((l) => ({ ...l, ignored: undefined }));
-  return { value: estimatePrice(kept, total, { now })?.median, kept: kept.length, dropped: listings.length - kept.length };
+  return { value: estimatePrice(kept, total, { now })?.median, kept: kept.length, dropped: listings.length - kept.length, real: Math.round((total * kept.length) / listings.length) };
 }
+
+/** Armour is compared on any base of its class, like its price check: the base's defences are in the item's own price
+ *  (which scales the curve), and one curve then serves every base of the class with the same route. Weapons and
+ *  jewellery keep their base (its damage or implicit sets the price). */
+const byClass = (category: string) => category.startsWith('armour.');
 
 /**
  * Worth (exalts) of an item of the probe's class holding k of its requirements, k = 0..n: the price of the cheapest
  * real listings (median of the five cheapest, price fixers left out) holding at least k of the route's modifiers at
- * their lowest accepted roll. Searched from k = n down, stopping at the junk floor; counts nobody lists are guessed
- * one step above the next count down and flagged. Undefined when the class or no modifier maps to a trade stat.
+ * their lowest accepted roll. Searched from k = n down to `from` (the item's own count less one: what a move that
+ * takes a modifier off leaves), stopping at the junk floor; a later item that needs lower counts searches only those.
+ * Counts nobody lists are guessed one step above the count below, a thin count (a few listings) is capped at a few
+ * times the count below, counts never searched sell at the junk floor; all flagged. Undefined when the class or no
+ * modifier maps to a trade stat, or nothing is listed. Throws what stopped a search it needed (rate limit, superseded):
+ * the counts already searched stay cached.
  */
 export async function marketCurve(client: TradeClient, probe: MarketProbe, o: MarketOptions): Promise<MarketCurve | undefined> {
   const now = o.now ?? Date.now;
   const c = load(o.cacheFile);
-  const league = await client.league(o.league);
-  const key = `${league}|${probe.key}`;
-  const hit = c[key];
-  if (hit && now() - hit.at < TTL_MS) return hit;
-
   const category = tradeCategory(probe.itemClass)?.id;
   if (!category) return undefined;
+  const league = await client.league(o.league);
+  const whole = byClass(category);
+  const key = `${league}|${whole ? createHash('sha1').update(JSON.stringify(['class', probe.itemClass, probe.probes])).digest('hex').slice(0, 16) : probe.key}`;
+  const n = probe.probes.length;
+
   const index = statIndexOf(await client.loadData());
   const stats = new Map<string, number>();
   const reqs: ReqStats = probe.probes.map((lines) => {
@@ -146,50 +175,70 @@ export async function marketCurve(client: TradeClient, probe: MarketProbe, o: Ma
   const mapped = reqs.filter((r) => r.size).length;
   if (!mapped) return undefined;
   const list = [...stats.entries()].map(([id, min]) => ({ id, min }));
-  const n = probe.probes.length;
-  const values: (number | undefined)[] = new Array(n + 1).fill(undefined);
-  const totals: number[] = new Array(n + 1).fill(0);
-  const urls: string[] = new Array(n + 1).fill('');
-  let done = 0;
   // Counts above what the stats can hold (a requirement no trade stat matches, two requirements on one trade stat) are
   // never met on trade.
   const top = Math.min(n, mapped, list.length);
-  for (let k = top; k >= 1; k--) {
-    o.onProgress?.(done, top);
-    const r = await client.searchPrice(countQuery(category, list, k, probe.base), { prices: o.prices, league, status: 'securable', beforeSearch: o.beforeSearch, maxWaitMs: o.maxWaitMs });
-    done++;
-    totals[k] = r.total;
-    urls[k] = r.url;
-    const p = priceOfMet(index, r.listings ?? [], k, reqs, probe.itemClass, r.estimate?.median, r.total, now());
-    values[k] = p.value;
-    o.log?.('market', probe.itemClass, `k=${k}`, r.total, 'listed', p.dropped ? `(${p.dropped} of ${p.kept + p.dropped} fetched hold fewer requirements)` : '',
-      values[k] !== undefined ? `${values[k]!.toFixed(1)} ex` : '-');
-    if (values[k] !== undefined && values[k]! <= FLOOR_EX) {
-      for (let j = k - 1; j >= 1; j--) { values[j] = values[k]; totals[j] = r.total; urls[j] = r.url; }
-      break;
+  const from = Math.max(1, Math.min(o.from ?? 1, top));
+
+  const old = c[key];
+  const f: Found = old && Array.isArray(old.raw) && old.raw.length === n + 1 && now() - old.at < TTL_MS ? old : {
+    at: now(), raw: new Array(n + 1).fill(null), searched: new Array(n + 1).fill(false),
+    totals: new Array(n + 1).fill(0), real: new Array(n + 1).fill(0), urls: new Array(n + 1).fill(''),
+  };
+  const known = (k: number) => f.searched[k] || (f.floorAt !== undefined && k < f.floorAt);
+  const todo = Array.from({ length: top - from + 1 }, (_, i) => top - i).filter((k) => !known(k));
+  let done = 0, changed = false;
+  try {
+    for (const k of todo) {
+      // The junk floor found lower down by this run: the rest is no dearer.
+      if (known(k)) continue;
+      o.onProgress?.(done, todo.length);
+      const r = await client.searchPrice(countQuery(category, list, k, whole ? undefined : probe.base), { prices: o.prices, league, status: 'securable', beforeSearch: o.beforeSearch, maxWaitMs: o.maxWaitMs });
+      done++;
+      const p = priceOfMet(index, r.listings ?? [], k, reqs, probe.itemClass, r.estimate?.median, r.total, now());
+      f.searched[k] = true; f.raw[k] = p.value ?? null; f.totals[k] = r.total; f.real[k] = p.real; f.urls[k] = r.url;
+      changed = true;
+      o.log?.('market', probe.itemClass, `k=${k}`, r.total, 'listed', p.dropped ? `(${p.dropped} of ${p.kept + p.dropped} fetched hold fewer requirements)` : '',
+        p.value !== undefined ? `${p.value.toFixed(1)} ex` : '-');
+      if (p.value !== undefined && p.value <= FLOOR_EX) f.floorAt = k;
+    }
+  } finally {
+    if (changed) {
+      c[key] = f;
+      for (const [k, v] of Object.entries(c)) if (now() - v.at > TTL_MS || !Array.isArray(v.raw)) delete c[k];
+      try { writeFileSync(o.cacheFile, JSON.stringify(c)); } catch { /* a cache only */ }
     }
   }
-  // Nothing at all listed: no curve (the plan falls back to the budget).
-  const known = values.findIndex((v, k) => k > 0 && v !== undefined);
-  if (known < 0) return undefined;
-  const estimated = values.map(() => false);
-  // Fewer modifiers never sell for more: carry the cheaper price down, then fill the counts above with a guess.
-  for (let k = n - 1; k >= 1; k--) if (values[k] !== undefined && values[k + 1] !== undefined && values[k]! > values[k + 1]!) values[k] = values[k + 1];
+  return curveOf(f, probe.key, league, n);
+}
+
+/** The curve a route's searches give: see marketCurve. */
+function curveOf(f: Found, key: string, league: string, n: number): MarketCurve | undefined {
+  const values: (number | undefined)[] = new Array(n + 1).fill(undefined);
+  const estimated: boolean[] = new Array(n + 1).fill(false), thin: boolean[] = new Array(n + 1).fill(false);
+  const totals = [...f.totals], urls = [...f.urls];
   for (let k = 1; k <= n; k++) {
-    if (values[k] !== undefined) continue;
-    const below = values[k - 1];
-    values[k] = below === undefined ? undefined : below * UNLISTED_STEP;
-    estimated[k] = true;
+    if (f.searched[k] && f.raw[k] !== null) values[k] = f.raw[k]!;
+    else if (f.floorAt !== undefined && k < f.floorAt) { values[k] = f.raw[f.floorAt]!; totals[k] = f.totals[f.floorAt]; urls[k] = f.urls[f.floorAt]; }
   }
-  for (let k = n - 1; k >= 1; k--) if (values[k] === undefined) { values[k] = values[k + 1]; estimated[k] = true; }
+  // Nothing at all listed: no curve (the plan falls back to the budget).
+  const low = values.findIndex((v, k) => k > 0 && v !== undefined);
+  if (low < 0) return undefined;
+  // Fewer modifiers never sell for more: carry the cheaper price down.
+  for (let k = n - 1; k >= 1; k--) if (values[k] !== undefined && values[k + 1] !== undefined && values[k]! > values[k + 1]!) values[k] = values[k + 1];
+  // Counts never searched (below what this item needs): the junk floor, a guess.
+  for (let k = 1; k < low; k++) { values[k] = Math.min(FLOOR_EX, values[low]!); estimated[k] = true; }
+  for (let k = low + 1; k <= n; k++) {
+    const below = values[k - 1]!;
+    // Nobody lists that many: one step above the count below.
+    if (values[k] === undefined) { values[k] = below * UNLISTED_STEP; estimated[k] = true; continue; }
+    // A few dear asks are not a price: at most a few times the count below.
+    if (f.searched[k] && f.real[k] < THIN && values[k]! > below * THIN_STEP) { values[k] = below * THIN_STEP; estimated[k] = thin[k] = true; }
+  }
   // A guess between two prices never tops the count above it.
   for (let k = n - 1; k >= 1; k--) if (values[k]! > values[k + 1]!) values[k] = values[k + 1];
   values[0] = Math.min(values[1] ?? FLOOR_EX, FLOOR_EX);
-  const curve: MarketCurve = { key: probe.key, league, at: now(), values: values as number[], totals, urls, estimated };
-  c[key] = curve;
-  for (const [k, v] of Object.entries(c)) if (now() - v.at > TTL_MS) delete c[k];
-  try { writeFileSync(o.cacheFile, JSON.stringify(c)); } catch { /* a cache only */ }
-  return curve;
+  return { key, league, at: f.at, values: values as number[], totals, urls, estimated, thin, real: [...f.real] };
 }
 
 export { RateLimitError };

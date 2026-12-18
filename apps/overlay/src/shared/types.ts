@@ -61,15 +61,23 @@ export const DEFAULT_CONFIG: Config = {
 
 /** What the trade site is asked to price a best route: the requirements as item lines (lowest accepted roll). */
 /** The trade searches pricing one best route (the route of one goal of the item's class). */
-export interface MarketProbe { key: string; goal: string; itemClass: string; base: string; probes: string[][] }
+export interface MarketProbe {
+  key: string; goal: string; itemClass: string; base: string; probes: string[][];
+  /** Requirements the item already meets: counts below one less than this are not worth a search for it. */
+  met?: number;
+}
 /** Worth in exalts of an item holding k of the route's requirements (k = 0..n), from the cheapest comparable listings. */
 export interface MarketCurve {
   key: string; league: string; at: number;
   values: number[];
   /** Listings found for each count, and the search link. */
   totals: number[]; urls: string[];
-  /** Counts nobody lists: guessed from the count below. */
+  /** Counts nobody lists, thin ones, and counts never searched: guessed. */
   estimated: boolean[];
+  /** Counts with only a few real listings: capped at a few times the count below. */
+  thin?: boolean[];
+  /** About how many listings really hold each count. */
+  real?: number[];
 }
 
 // ---------- marks: what a screen scanner writes over the game ----------
@@ -182,8 +190,12 @@ export interface PlanView {
     unit: string; market: boolean; rate: number; now: number; final: number; spend: number; full: number; stop: boolean;
     /** From a white base: worth when done, spend, net of the base price; `stop`: no craft from it pays for itself. */
     fresh: { final: number; spend: number; net: number; stop: boolean };
-    /** Market: listings and search links per count of requirements, the count now. */
-    totals?: number[]; urls?: string[]; estimated?: boolean[]; values?: number[]; met: number;
+    /** Market: listings and search links per count of requirements, the count now. `values` are what the plan uses:
+     *  the trade prices times `scale` (below 1 when the item's own price check says less than its count's price). */
+    totals?: number[]; urls?: string[]; estimated?: boolean[]; thin?: boolean[]; values?: number[]; met: number;
+    /** The item's own price check (exalts): what it sells for now. `buy`: what a finished one costs on trade (the top
+     *  count's price, not scaled to this item). */
+    own?: number; scale?: number; buy?: number;
     budget: number;
   };
 }

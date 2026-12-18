@@ -20,7 +20,7 @@ const probe: MarketProbe = {
 };
 
 /** Fake client: the median price for a count of modifiers (undefined: nothing listed), or the listings fetched for it. */
-function fake(byCount: Record<number, number | undefined>, searches: Record<string, unknown>[] = [], listingsBy: Record<number, Listing[]> = {}) {
+function fake(byCount: Record<number, number | undefined>, searches: Record<string, unknown>[] = [], listingsBy: Record<number, Listing[]> = {}, totals: Record<number, number> = {}) {
   return {
     league: async () => 'Test League',
     loadData: async () => data,
@@ -31,7 +31,7 @@ function fake(byCount: Record<number, number | undefined>, searches: Record<stri
       const median = byCount[k];
       return {
         source: 'trade', league: 'Test League', queryId: `q${k}`, url: `https://www.pathofexile.com/trade2/search/poe2/Test/q${k}`,
-        total: median === undefined ? 0 : 10, listings: listingsBy[k] ?? [], estimate: median === undefined ? undefined : { low: median, median, high: median, confidence: 'high' },
+        total: median === undefined ? 0 : totals[k] ?? 10, listings: listingsBy[k] ?? [], estimate: median === undefined ? undefined : { low: median, median, high: median, confidence: 'high' },
         verdict: { kind: 'sell', text: '' } as never, divineInEx: 250, checkedAt: '',
       };
     },
@@ -106,9 +106,67 @@ describe('market check', () => {
       listing(30, ['+130 to maximum Life', '+40% to Fire Resistance'], 'd'), listing(32, ['+125 to maximum Life', '+37% to Cold Resistance'], 'e'),
       listing(35, ['+140 to maximum Life', '+33% to Lightning Resistance'], 'f'),
     ];
-    const c = (await marketCurve(fake({ 2: 1, 1: 1 }, [], { 2: two, 1: [listing(1, ['+40% to Fire Resistance'], 'g')] }), merged, opts()))!;
+    const c = (await marketCurve(fake({ 2: 1, 1: 1 }, [], { 2: two, 1: [listing(1, ['+40% to Fire Resistance'], 'g')] }, { 2: 100 }), merged, opts()))!;
     expect(c.values[2]).toBe(32);
     expect(c.values[1]).toBe(1);
+  });
+});
+
+describe('market check: fewer searches, no thin-market prices', () => {
+  it('a thin count (a few dear asks) is capped at 3x the count below and flagged', async () => {
+    // The Blood Veil case: 6 jackets ask 5 divines with 5 of the mods, 97 ask 11 exalts with 4.
+    const c = (await marketCurve(fake({ 4: 1230, 3: 10.9, 2: 1 }, [], {}, { 4: 6, 3: 97 }), probe, opts()))!;
+    expect(c.values[4]).toBeCloseTo(32.7, 1);
+    expect(c.thin?.[4]).toBe(true);
+    expect(c.estimated[4]).toBe(true);
+    expect(c.values[3]).toBe(10.9);
+    expect(c.estimated[3]).toBe(false);
+  });
+
+  it('searches only down to the item\'s count less one, and later only the counts a new item needs', async () => {
+    const o = opts(), searches: Record<string, unknown>[] = [];
+    const table = { 4: 300, 3: 100, 2: 50, 1: 1 };
+    const k = (b: Record<string, unknown>) => (b as any).query.stats[0].value.min as number;
+    const c = (await marketCurve(fake(table, searches), probe, { ...o, from: 3 }))!;
+    expect(searches.map(k)).toEqual([4, 3]);
+    expect(c.values[3]).toBe(100);
+    // Never searched: the junk floor, a guess.
+    expect(c.values[2]).toBeLessThanOrEqual(2);
+    expect(c.estimated[2]).toBe(true);
+    // An item with fewer of the mods needs the lower counts: those only.
+    const c2 = (await marketCurve(fake(table, searches), probe, { ...o, from: 1 }))!;
+    expect(searches.map(k)).toEqual([4, 3, 2, 1]);
+    expect(c2.values[2]).toBe(50);
+    expect(c2.estimated.some(Boolean)).toBe(false);
+    // All known now: no search at all.
+    await marketCurve(fake(table, searches), probe, { ...o, from: 1, beforeSearch: () => { throw new Error('no search expected'); } });
+    expect(searches.length).toBe(4);
+  });
+
+  it('armour is compared on any base of its class: one curve serves every base with the same route', async () => {
+    const o = opts(), searches: Record<string, unknown>[] = [];
+    const chest: MarketProbe = { key: 'jacket', goal: 'life-res', itemClass: 'Body Armours', base: 'Clandestine Jacket', probes: [['+120 to maximum Life'], ['+36% to Fire Resistance']] };
+    await marketCurve(fake({ 2: 40, 1: 1 }, searches), chest, o);
+    expect((searches[0] as any).query.type).toBeUndefined();
+    expect((searches[0] as any).query.filters.type_filters.filters.category.option).toBe('armour.chest');
+    const other = await marketCurve(fake({ 2: 999 }, searches), { ...chest, key: 'coat', base: 'Another Coat' }, o);
+    expect(searches.length).toBe(2);
+    expect(other!.values[2]).toBe(40);
+    expect(other!.key).toBe('coat');
+    // Jewellery keeps its base.
+    await marketCurve(fake({ 4: 50, 3: 1 }, searches), probe, opts());
+    expect((searches[2] as any).query.type).toBe('Gold Ring');
+  });
+
+  it('a search stopped midway keeps what it found: the next copy goes on from there', async () => {
+    const o = opts(), searches: Record<string, unknown>[] = [];
+    let left = 1;
+    const stop = () => { if (left-- <= 0) throw new RateLimitError(60); };
+    await expect(marketCurve(fake({ 4: 300, 3: 100, 2: 1 }, searches), probe, { ...o, beforeSearch: stop })).rejects.toBeInstanceOf(RateLimitError);
+    expect(searches.length).toBe(1);
+    const c = (await marketCurve(fake({ 4: 300, 3: 100, 2: 1 }, searches), probe, o))!;
+    expect(searches.length).toBe(3);
+    expect(c.values[4]).toBe(300);
   });
 });
 

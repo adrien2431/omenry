@@ -46,7 +46,9 @@ interface LadderInfo { key: string; side: string; label: string; tiers: number; 
 /** One tier of a modifier on this item class: required item level and the low end of its roll. */
 interface TierInfo { tier: number; level: number; min: string }
 /** A modifier of the target being edited. maxTier: accept T1 to this tier. */
-interface DraftMod { key?: string; match: string; side: string; maxTier: number; tierList: TierInfo[] }
+/** `ids`: the exact modifiers of a requirement made by the best route (a merged "any resistance" one has no single
+ *  ladder): kept as they are until the row's tier is changed. `tiers`: their tier text, e.g. "T1-T3". */
+interface DraftMod { key?: string; match: string; side: string; maxTier: number; tierList: TierInfo[]; ids?: string[]; tiers?: string }
 
 const api = (window as unknown as { api: Api }).api;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -225,9 +227,11 @@ function renderHead() {
       it.quality ? h('span', { class: 'prop' }, `${t('Quality')} `, h('b', {}, `+${pctS(String(it.quality))}`)) : null,
       it.corrupted ? h('span', { class: 'prop corrupted' }, t('corrupted')) : null);
   } else $('item-sub').textContent = t('Hover an item in game and press {k}', { k: copyKey() });
+  // My crafting currency: the orb, and how many are ticked (none ticked: every move counts as available).
   const n = S.cfg.allowed?.length;
-  fill($('btn-cur'), icon('Exalted Orb', 16), h('span', {}, n == null ? t('Currency') : t('{n} currencies', { n })));
-  $('btn-cur').title = t('My crafting currency');
+  fill($('btn-cur'), icon('Exalted Orb', 16), n == null ? null : h('span', { class: 'cur-n' }, n.toLocaleString(loc())));
+  $('btn-cur').title = n == null ? t('My crafting currency: none ticked, every move counts as available') : t('My crafting currency: {n} ticked', { n });
+  $('btn-cur').setAttribute('aria-label', t('My crafting currency'));
   if (!$('btn-close').firstElementChild) fill($('btn-close'), glyph('x', 14));
   $('btn-close').title = S.mode === 'overlay' ? t('Hide ({k} shows it again)', { k: S.cfg.overlayKey || 'Shift+Space' }) : t('Close');
 }
@@ -408,7 +412,7 @@ function reqList(status: PlanView['status'], need?: number) {
     status.map((s) => {
       const ok = s.status === 'ok' || s.status === 'locked', blocked = s.status === 'blocked';
       const m = /^(.*?)\s*\((T\d+(?:-T\d+)?)\)$/.exec(s.label);
-      return h('div', { class: `req ${ok ? 'ok' : blocked ? 'blocked' : ''}`, title: STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : '' },
+      return h('div', { class: `req ${ok ? 'ok' : blocked ? 'blocked' : ''}`, title: [s.label, STATUS_TEXT[s.status] ? t(STATUS_TEXT[s.status]) : ''].filter(Boolean).join('\n') },
         glyph(ok ? 'check' : blocked ? 'x' : 'dot', 14), h('span', { class: 'req-l' }, hashy(m ? m[1] : s.label)), m ? h('span', { class: 'req-t' }, m[2]) : null);
     }),
     need !== undefined && need < n ? h('div', { class: 'req-need' }, t('Any {k} of these {n}.', { k: need, n })) : null);
@@ -477,14 +481,18 @@ const worth = (r: Route, v: number) => (r.market ? ex(v) : `${num(v)} ${tr(r.uni
  */
 function valueLadder(r: Route, n: number) {
   if (!r.market || !r.values?.length) return null;
-  // The item's own price is the floor of what keeps its modifiers: the planner values it so.
-  const v = r.values.map((x, k) => (k >= r.met ? Math.max(x, r.now) : x));
+  // What the plan counts each count worth (worker): the item now at its own price check, the rest scaled to it.
+  const v = r.values;
   const pos = v.filter((x) => x > 0), top = Math.max(...pos, 1), lo = Math.min(...pos, top);
   const height = (x: number) => 10 + 90 * (top > lo * 1.0001 ? Math.log(Math.max(x, lo) / lo) / Math.log(top / lo) : 1);
-  return h('div', { class: 'ladder', style: `grid-template-columns:repeat(${v.length},minmax(0,1fr))` },
+  const scaled = r.scale !== undefined ? t('Trade prices × {f}: this item lists for less than items with as many of these modifiers.', { f: r.scale < 0.1 ? r.scale.toFixed(2) : r.scale.toFixed(1) }) : '';
+  return h('div', { class: 'ladder', style: `grid-template-columns:repeat(${v.length},minmax(0,1fr))`, title: scaled || null },
     v.map((x, k) => {
       const url = r.urls?.[k] || undefined, guess = !!r.estimated?.[k], listed = r.totals?.[k];
-      const tip = [`${k}/${n} · ${ex(x)}`, guess ? t('Guess: none listed') : listed != null ? t('{n} listed', { n: listed.toLocaleString(loc()) }) : '', url ? t('Open on trade site') : ''].filter(Boolean).join('\n');
+      const why = k === r.met && r.own !== undefined ? t('This item: its price check')
+        : r.thin?.[k] ? t('Only {n} listed: capped at 3× one modifier less', { n: listed ?? 0 })
+          : guess ? t('Guess: none listed') : listed != null ? t('{n} listed', { n: listed.toLocaleString(loc()) }) : '';
+      const tip = [`${k}/${n} · ${ex(x)}`, why, scaled && k !== r.met ? scaled : '', url ? t('Open on trade site') : ''].filter(Boolean).join('\n');
       return h(url ? 'button' : 'div', { class: `rung ${k === r.met ? 'here' : k > r.met ? 'ahead' : 'behind'} ${guess ? 'guess' : ''}`, title: tip, onclick: url ? () => api.openExternal(url) : undefined },
         h('span', { class: 'rung-v' }, `${guess ? '~' : ''}${ex(x)}`),
         h('span', { class: 'rung-well' }, h('span', { class: 'rung-bar', style: `height:${height(x).toFixed(0)}%` })),
@@ -637,8 +645,15 @@ function modsCard(a: Analysis) {
 
 const TABS: [Tab, string, string][] = [['options', 'Moves', 'route'], ['target', 'Target', 'target'], ['ai', 'AI coach', 'chat'], ['settings', 'Settings', 'sliders']];
 function renderTabs() {
+  // A currency stack or an item priced only: nothing to craft, so the first tab is what the panel shows of it, and
+  // there is no target to build.
+  const cur = !!S.a?.currency, plain = cur || !!S.a?.trade;
+  if (plain && S.tab === 'target') S.tab = 'options';
+  const tabs: [Tab, string, string][] = plain
+    ? TABS.filter(([id]) => id !== 'target').map(([id, label, icon]) => (id === 'options' ? [id, cur ? 'Exchange' : 'Price', cur ? 'cart' : 'info'] : [id, label, icon]))
+    : TABS;
   $('craft').className = `col col-craft view-${S.tab}`;
-  fill($('tabs'), TABS.map(([id, label, icon]) => h('button', {
+  fill($('tabs'), tabs.map(([id, label, icon]) => h('button', {
     class: `${S.tab === id ? 'on' : ''} ${id === 'settings' ? 'gear' : ''}`, title: id === 'settings' ? t(label) : null, 'aria-label': t(label),
     onclick: () => openTab(id),
   }, glyph(icon, 15), id === 'settings' ? null : h('span', {}, t(label)))));
@@ -757,8 +772,17 @@ function syncDraft() {
   const of = draftKey(t);
   if (of === S.draftOf) return;
   S.draft = t.mods.map((m) => {
-    const l = ladderOf(m), tierList = l?.tierList ?? [];
+    // A best-route requirement: "+# to maximum Life (T1-T3)" and its exact modifiers.
+    const tt = m.ids?.length ? /^(.*?)\s*\((T\d+(?:-T\d+)?)\)$/.exec(m.match) : null;
+    const l = ladderOf(tt ? { ...m, match: tt[1] } : m), tierList = l?.tierList ?? [];
     const all = tierList.length || 1;
+    if (m.ids?.length) {
+      const one = l && l.label === (tt?.[1] ?? m.match);
+      return {
+        key: one ? l.key : m.key, match: tt?.[1] ?? m.match, side: l?.side ?? m.side ?? '', tierList: one ? tierList : [], ids: m.ids,
+        maxTier: one && tt ? Math.min(Number(/(\d+)$/.exec(tt[2])![1]), all) : all, tiers: tt?.[2],
+      };
+    }
     return { key: l?.key ?? m.key, match: l?.label ?? m.match, side: l?.side ?? m.side ?? '', maxTier: Math.min(m.maxTier ?? all, all), tierList };
   });
   S.draftNeed = t.need && t.need < t.mods.length ? t.need : undefined;
@@ -771,7 +795,9 @@ function draftSpec(): TargetSpec {
   const n = S.draft.length, need = S.draftNeed && S.draftNeed < n ? S.draftNeed : undefined;
   return {
     name: targetName(S.draft.map((d) => d.match), need), pool: S.a?.item?.pool, need, basePrice: draftPrice.base, buyPrice: draftPrice.buy,
-    mods: S.draft.map((d) => ({ match: d.match, key: d.key, side: (d.side || undefined) as 'prefix' | undefined, maxTier: d.tierList.length > 1 && d.maxTier < d.tierList.length ? d.maxTier : undefined })),
+    mods: S.draft.map((d) => (d.ids
+      ? { match: d.tiers ? `${d.match} (${d.tiers})` : d.match, key: d.key, side: (d.side || undefined) as 'prefix' | undefined, ids: d.ids }
+      : { match: d.match, key: d.key, side: (d.side || undefined) as 'prefix' | undefined, maxTier: d.tierList.length > 1 && d.maxTier < d.tierList.length ? d.maxTier : undefined })),
   };
 }
 const draftDirty = () => (S.cfg.target ? draftKey(draftSpec()) !== S.draftBase : S.draft.length > 0);
@@ -807,9 +833,10 @@ function draftRow(d: DraftMod, i: number, ilvl: number, status?: string) {
     sideBadge(d.side, ok),
     h('span', { class: 'treq-l' }, hashy(d.match), low ? h('div', { class: 'sub bad' }, t('Needs item level {n}. This item is {i}.', { n: tier(d.maxTier).level, i: ilvl })) : null),
     L > 1
-      ? h('select', { title: t('Worst tier you accept, and its lowest roll'), onchange: (e: Event) => { d.maxTier = Number((e.target as HTMLSelectElement).value); renderTab(); } },
+      // A new tier makes it a plain ladder requirement: its exact modifiers go.
+      ? h('select', { title: t('Worst tier you accept, and its lowest roll'), onchange: (e: Event) => { d.maxTier = Number((e.target as HTMLSelectElement).value); d.ids = undefined; d.tiers = undefined; renderTab(); } },
         Array.from({ length: L }, (_, k) => h('option', { value: k + 1, selected: k + 1 === d.maxTier }, opt(k + 1))))
-      : h('span', { class: 'faint tier-one' }, L ? 'T1' : t('any tier')),
+      : h('span', { class: 'faint tier-one' }, d.tiers ?? (L ? 'T1' : t('any tier'))),
     iconBtn('x', t('Remove'), () => { S.draft.splice(i, 1); renderTab(); }, 'ghost'));
 }
 
@@ -1426,7 +1453,7 @@ async function setConfig(p: Partial<Config>) {
   syncDraft();
   if ('target' in p && p.target && S.tab !== 'target') openTab('target'); else render();
 }
-const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const errText = (e: unknown) => String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': /, '').replace(/^\w*Error: /, '');
 let toastTimer = 0;
 function toast(msg: string) {
   const el = $('toast'); el.textContent = tr(msg); el.hidden = false;

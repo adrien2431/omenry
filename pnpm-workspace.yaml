@@ -19,6 +19,7 @@ minimumReleaseAgeExclude:
 overrides:
   tar: ^8.0.2
   minimatch@>=7.0.0 <11.0.10: ^11.0.10
+  semver@>=7.0.0 <7.8.6: ^7.8.6
 
 # Squirrel installer tooling pulled in by electron-builder; the app ships an NSIS installer instead.
 ignoredBuiltDependencies:
