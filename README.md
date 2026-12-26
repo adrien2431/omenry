@@ -23,7 +23,7 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
   the modifiers to match, and you get a price range, a suggested listing price in the currency similar items are
   listed in (exalts, chaos, chance, divines...), or a plain "vendor it". Gems (Lineage supports too), waystones,
   tablets, relics and logbooks are priced as well: no crafting advice for them, only the price check.
-- **Runic Remnant.** Open the Runeshape Combinations panel and nothing else to do: each reward gets its poe.ninja value
+- **Runic Remnant.** Open the Runeshape Combinations panel and nothing else to do: each reward gets its value
   and the runes its recipe inscribes (named by tier: Opulent, then Power, Death, Bond, then Time, Oath, Rebirth)
   beside it in the game's own panel. The pick follows a Grand Expedition guide: a reward of 3 div or more is kept, an
   Opulent row is rushed, else the best runes win, each counted once since runes do not stack. When the best runes sit
@@ -35,7 +35,12 @@ what the item is worth, whether to keep or sell it, and which currency to use ne
   ("T3 of 8, 33 (31–35)", or "Desecrated, Amanamu"). The one that adds most to your goal is framed. Copy the item
   before the Well to judge on that item; otherwise every base that can be offered those options is checked, and there
   is a pick only when they all agree.
-- **Currency value.** Copy a stack of currency, essences, bones, omens or runes: the panel shows its poe.ninja value,
+- **Stash values.** Open a stash tab and press Ctrl+Alt+V: each stack gets what it is worth in its bottom right corner,
+  in divines, chaos or exalts, whichever is the largest it makes one of. Prices are what players paid on the in-game
+  Currency Exchange in the last full hour (GGG's public history). `~` marks a price with few trades or that jumps about
+  (then the day's average), or a count the game itself shortens (18.2K). A stack that cannot be read for sure gets no
+  label. Needs a game window 1440 pixels high for now.
+- **Currency value.** Copy a stack of currency, essences, bones, omens or runes: the panel shows its value,
   the value of the stack, and the cheapest live offers on the official currency exchange.
 - **Target planner.** Pick the modifiers you want, sorted by how likely they are to roll at this item level (from
   the game's spawn weights); the planner finds the cheapest sequence of currency to get there and simulates the
@@ -72,6 +77,7 @@ in Settings or in the tray menu. Your settings are kept.
 | Key or action | What it does |
 | --- | --- |
 | Hover an item, **Ctrl+Alt+C** | Analyses the item and shows the panel (another key can be set in Settings) |
+| Open a stash tab, **Ctrl+Alt+V** | Writes on each stack what it is worth, until your next click, key or scroll (change it in Settings) |
 | **Shift+Space** | Shows the panel and lets you click it; pressed again, hides it (change it in Settings) |
 | Rest the mouse on the panel | Lets you click it without a key |
 | Move the mouse off the panel | Back to the game: hover your items as usual, the panel stays visible |
@@ -112,6 +118,7 @@ Omenry follows Grinding Gear Games'
 - It reads the screen only for the panels the game cannot copy, the Runic Remnant and the Well of Souls: while the
   game has focus, small captures of its window a few times a second spot them, and the OCR built into Windows reads
   them. Nothing leaves your PC, and Settings turn each one off.
+- It reads the stash **once per press** of the stash key, never on its own.
 - Price checks use the public trade site, read only, within its rate limits. No login, no POESESSID.
 
 [SECURITY.md](SECURITY.md) lists every network call the app makes. There is no telemetry.
@@ -158,7 +165,8 @@ pnpm data:refresh   # fetch --force, build, icons, typecheck, test
 ```
 
 The steps also run one by one: `pnpm data:fetch --force` (RePoE export, poe2db pools, poe.ninja; polite: sequential,
-delayed, cached), `pnpm data:build`, `pnpm data:icons`. The build writes `packages/data/dist/build-report.txt`:
+delayed, cached), `pnpm data:build`, `pnpm data:icons`. New currencies also need `python packages/data/src/stash_icons.py` (Pillow and
+numpy) for the stash values. The build writes `packages/data/dist/build-report.txt`:
 item classes with no pool rule, poe2db pages missing, pools with unknown weights. The 1.0 runbook is in
 [docs/1.0-update.md](docs/1.0-update.md).
 
@@ -194,7 +202,9 @@ Dependabot proposes dependency and action updates weekly, after a 7-day cooldown
 ## Credits
 
 - Game data: [RePoE](https://repoe-fork.github.io/poe2/) export and [poe2db](https://poe2db.tw) spawn weights.
-- Prices and currency icons: [poe.ninja](https://poe.ninja). Price checks: the official
+- Currency prices: GGG's public hourly history of the in-game Currency Exchange, out seconds after each hour;
+  [poe.ninja](https://poe.ninja) for what it cannot name (uncut gems, a few runes) and for the icons.
+- Price checks: the official
   [trade site](https://www.pathofexile.com/trade2).
 - Overlay model inspired by [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2); crafting references from
   [Craft of Exile](https://www.craftofexile.com).

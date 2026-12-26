@@ -1069,7 +1069,7 @@ function fmtEx(ex: number, divineInEx: number) {
 
 // ---------------------------------------------------------------- currency stacks
 
-/** Currency items are not searched: poe.ninja value x stack size. */
+/** Currency items are not searched: exchange value x stack size. */
 export function currencyCheck(parsed: ParsedItem, prices: PriceTable, league?: string): PriceCheckResult {
   const name = parsed.baseType || parsed.name;
   const stack = Number(/^Stack Size:\s*([\d,. ]+)\s*\//m.exec(parsed.raw)?.[1]?.replace(/[^\d]/g, '') || 1);
@@ -1102,7 +1102,7 @@ export function exchangeUrl(league: string, queryId: string): string {
 }
 
 /** What to offer for the item. The site sorts offers by their raw ratio whatever the currency, and returns 100 at most:
- *  under a divine a unit (poe.ninja) only exalts, so "1 divine" offers (never the cheapest) do not crowd out the exalt
+ *  under a divine a unit only exalts, so "1 divine" offers (never the cheapest) do not crowd out the exalt
  *  ones; from a divine, divines and exalts, as the cheap exalt offers ("50 ex") sort after the divine ones. */
 export function exchangeHave(tag: string, unitEx: number | undefined, divineInEx: number): string[] {
   if (tag === 'exalted') return ['divine'];

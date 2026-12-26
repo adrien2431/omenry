@@ -24,6 +24,7 @@ copyFileSync(join(here, 'src/renderer/style.css'), join(dist, 'renderer/style.cs
 const data = join(here, '../../packages/data/dist/game-data.json');
 if (!existsSync(data)) throw new Error('Game data missing: run "pnpm data:build" at the repo root first.');
 copyFileSync(data, join(dist, 'game-data.json'));
+copyFileSync(join(here, '../../packages/data/dist/stash-icons.json'), join(dist, 'stash-icons.json'));
 const icons = join(here, '../../packages/data/dist/icons');
 if (existsSync(icons)) cpSync(icons, join(dist, 'renderer/icons'), { recursive: true });
 else console.warn('No currency icons: run "pnpm --filter @omenry/data icons" for them.');

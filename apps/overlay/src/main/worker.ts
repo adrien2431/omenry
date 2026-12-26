@@ -3,7 +3,7 @@ import { parentPort } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import {
   Game, parseItemText, isItemText, parseCurrencyStack, resolveItem, currencyCatalog, STARTER_CURRENCY, priceOf, GOALS, defaultGoal, Advisor, weaponDps, ladderOdds, rateWellOptions,
-  resolveTarget, plan, evaluate, bestRoute, profileGoal, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, goalLeaning, qualityTip, costStats, relaxTarget,
+  resolveTarget, plan, evaluate, bestRoute, profileGoal, emptyPrices, modScore, ladders, labelOf, openSlots, gradeItem, goalLeaning, qualityTip, costStats, relaxTarget, stashReader,
   type Goal, type PriceTable, type ItemState, type AdviceOption, type RankedAction, type Plan, type Target, type TargetSpec, type WellPanel, type WellReading, type ReqStatus, type BestRoute,
 } from '@omenry/engine';
 import { createHash } from 'node:crypto';
@@ -11,6 +11,7 @@ import { baseKey } from '../shared/basekey.ts';
 import type { AltView, Analysis, Config, TradeItemView, OptionView, WorkerRequest, PlanView, LadderView, SpendView, CatalogView, MarketCurve, MarketProbe } from '../shared/types.ts';
 
 let game: Game | undefined;
+let readStash: ReturnType<typeof stashReader> | undefined;
 let prices: PriceTable = emptyPrices();
 /** Bumped when prices change: cached plans priced with the old table are stale. */
 let pricesVersion = 0;
@@ -429,6 +430,7 @@ parentPort!.on('message', (m: WorkerRequest) => {
       case 'resolveTarget': result = resolveTarget(game!, m.spec); break;
       case 'catalog': result = catalog(); break;
       case 'well': result = well(m.panel, m.text, m.config, m.goalId); break;
+      case 'stash': result = (readStash ??= stashReader(JSON.parse(readFileSync(m.iconsPath, 'utf8'))))(m.image); break;
     }
     parentPort!.postMessage({ id: m.id, result });
   } catch (e) {

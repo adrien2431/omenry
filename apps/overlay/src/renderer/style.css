@@ -334,6 +334,8 @@ details[open] > summary::before { transform: rotate(45deg); }
 .mk-rune.t-s { color: #c58cff; background: rgba(197, 140, 255, .12); }
 .mk-rune.t-a { color: #a9b4ff; }
 .mk-rune.t-b, .mk-rune.t-c { color: var(--ash); }
+.mk-price { position: absolute; transform: translate(-100%, -100%); display: flex; align-items: center; gap: 2px;
+  background: rgba(11, 9, 6, .82); padding: 0 2px 0 4px; color: var(--value); font-size: 14px; font-weight: 700; line-height: 19px; white-space: nowrap; }
 .mk-sign { position: absolute; background: rgba(11, 9, 6, .94); border: 2px solid var(--frame-2); box-shadow: inset 0 0 0 1px #000, 0 6px 18px rgba(0, 0, 0, .75);
   padding: 8px 16px; color: var(--text); max-width: 340px; }
 .mk-sign.bad { border-color: var(--bad); }
