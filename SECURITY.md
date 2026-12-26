@@ -19,9 +19,12 @@ not in a public issue. You will get an answer within a week.
   into Windows. When a panel appears, it is captured at full size and read with that OCR; the last capture is saved as
   `remnant.png` or `well.png` in `%APPDATA%\Omenry` (overwritten each time). Nothing leaves your PC. Settings turn
   each one off.
+- The stash key (Ctrl+Alt+V unless changed in Settings) captures the left part of the game window **once per press** to
+  read the stacks of the open stash tab. The capture stays in memory: it is neither saved nor sent.
 - A passive mouse listener (it never moves or clicks) gives the panel the mouse while you rest on it and gives it back
   to the game when you move off it.
-- Network: [poe.ninja](https://poe.ninja) (prices), the official
+- Network: [poe.ninja](https://poe.ninja) (prices), GGG's public Currency Exchange history on `web.poecdn.com` (prices:
+  the last day at launch, then once an hour), the official
   [trade site](https://www.pathofexile.com/trade2) (price checks, read only, within its rate limits) and GitHub
   Releases of this repository (updates). No account, no login, no POESESSID, no telemetry.
 - The AI coach runs the `claude` command line already installed on your PC; nothing is sent unless you use it.

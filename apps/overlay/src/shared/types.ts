@@ -1,5 +1,5 @@
 // Messages shared by the main process, the engine worker and the panel.
-import type { TargetSpec, WellPanel } from '@omenry/engine';
+import type { Pixels, TargetSpec, WellPanel } from '@omenry/engine';
 import type { LangSetting } from './i18n.ts';
 
 export interface Config {
@@ -19,6 +19,8 @@ export interface Config {
   overlayKey: string;
   /** Key that copies the hovered item. Ctrl+Alt+C is the game's own; any other key makes the app press Ctrl+Alt+C once per use. */
   copyKey: string;
+  /** Key that reads the open stash tab once and writes on each stack what it is worth. */
+  stashKey: string;
   /** Panel language: auto (system language), English or French. */
   lang: LangSetting;
   windowTitle: string;
@@ -54,7 +56,7 @@ export interface Config {
 
 export const DEFAULT_CONFIG: Config = {
   budget: 500, allowed: null, spendBudget: 30, maxItemValue: 20, league: '',
-  overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
+  overlayKey: 'Shift+Space', copyKey: 'Ctrl+Alt+C', stashKey: 'Ctrl+Alt+V', lang: 'auto', windowTitle: 'Path of Exile 2', aiEnabled: true, aiModel: 'sonnet', claudePath: '',
   priceOverrides: {}, allowDesecration: true, allowFracture: true, allowReforge: true, autoPrice: true, remnantWatch: true, remnantMinEx: 10, remnantPick: 'runes', remnantRunes: true, wellWatch: true,
   attackKind: 'any', marketCheck: true,
 };
@@ -94,7 +96,9 @@ export type Mark =
   /** A line of text pieces, its left edge at x, centred on y. */
   | { kind: 'tag'; x: number; y: number; tone: Tone; parts: MarkText[] }
   /** A big word with a line under it, its top left corner at x, y. */
-  | { kind: 'sign'; x: number; y: number; tone: Tone; title: string; text?: string };
+  | { kind: 'sign'; x: number; y: number; tone: Tone; title: string; text?: string }
+  /** An amount of a currency (its item name), its bottom right corner at x, y. */
+  | { kind: 'price'; x: number; y: number; text: string; icon: string };
 /** The marks of one scanner; a new layer replaces its previous one, no marks clears it. */
 export interface MarkLayer {
   id: string;
@@ -254,7 +258,7 @@ export interface TradeItemView {
   mods: { kind: string; label: string }[];
 }
 
-/** A stack of currency, essences, bones, omens...: poe.ninja value per unit (undefined: no market line). `league`:
+/** A stack of currency, essences, bones, omens...: exchange value per unit (undefined: no market line). `league`:
  *  the price table's; `tradeLeague`: the one set in Settings (empty: the current one). `copy` counts the player's copies,
  *  so copying the same stack again checks the exchange again (a re-analysis after a setting change does not). */
 export interface CurrencyView { name: string; itemClass: string; stack: number; each?: number; league: string; tradeLeague: string; copy: number }
@@ -272,7 +276,9 @@ export type WorkerRequest =
   | { id: number; type: 'resolveTarget'; spec: TargetSpec }
   | { id: number; type: 'catalog' }
   /** `goalId`: the goal the panel follows for the copied item (the plan engine picks it; the Well rates on it too). */
-  | { id: number; type: 'well'; panel: WellPanel; text: string; config: Config; goalId?: string };
+  | { id: number; type: 'well'; panel: WellPanel; text: string; config: Config; goalId?: string }
+  /** A capture of the stash; `iconsPath`: stash-icons.json. */
+  | { id: number; type: 'stash'; image: Pixels; iconsPath: string };
 
 export interface CatalogView { groups: { id: string; label: string; items: { name: string; ex: number; estimate: boolean }[] }[]; starter: string[] }
 

@@ -967,8 +967,8 @@ function currencyCards(c: CurrencyView) {
     h('div', { class: `kcard ${cls} ${onclick ? 'click' : ''}`, title, onclick }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), h('div', { class: 's' }, s));
   const x = S.exch, r = x.result;
   const kids: HTMLElement[] = [
-    card('price', t('Market value'), c.each != null ? unitMoney(c.each, 22) : '—', c.each != null ? t('each · poe.ninja') : t('no poe.ninja price'),
-      c.each != null ? t('Average exchange rate on poe.ninja ({l}).', { l: c.league }) : ''),
+    card('price', t('Market value'), c.each != null ? unitMoney(c.each, 22) : '—', c.each != null ? t('each · Currency Exchange') : t('no Currency Exchange price'),
+      c.each != null ? t('What players paid on the in-game Currency Exchange ({l}).', { l: c.league }) : ''),
   ];
   if (c.stack > 1 && c.each != null) kids.push(card('price', t('Stack of {n}', { n: c.stack.toLocaleString(loc()) }), unitMoney(c.each * c.stack, 22), t('at market value')));
   kids.push(x.busy ? card('price busy', t('Exchange'), h('span', { class: 'spin lg' }), t('Checking…'))
@@ -1324,6 +1324,7 @@ function settingsTab() {
       row(t('League'), text('league', t('current league (auto)'))),
       keyField('copyKey', t('Copy item key'), 'Ctrl+Alt+C'),
       keyField('overlayKey', t('Show/hide key'), 'Shift+Space'),
+      keyField('stashKey', t('Stash values key'), 'Ctrl+Alt+V'),
       row(t('Game window'), text('windowTitle', 'Path of Exile 2'))),
     sect(t('Crafting'),
       row(t('My attacks'), select('attackKind', [['any', t('Any (no trap levels)')], ['projectile', t('Projectile')], ['melee', t('Melee')], ['trap', t('Traps')]], c.attackKind ?? 'any'),
@@ -1346,12 +1347,12 @@ function settingsTab() {
     sect(t('Well of Souls'),
       check('wellWatch', t('Rate the offered modifiers'), t('Each option gets its tier and roll; the one that adds most to the item is framed. Copy the item before you reveal it to judge on that item.')),
       h('h4', {}, t('Prices')),
-      h('div', { class: 'srow' }, h('span', { class: 'faint', title: p && p.count ? `poe.ninja · ${p.league} · ${t('{n} items', { n: p.count })}` : '' },
-        p && p.count ? `1 div = ${Math.round(p.divineInEx)} ex · ${new Date(p.updated).toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit' })}` : t('Estimated prices (poe.ninja not loaded yet).')),
+      h('div', { class: 'srow' }, h('span', { class: 'faint', title: p && p.count ? `Currency Exchange · ${p.league} · ${t('{n} items', { n: p.count })}` : '' },
+        p && p.count ? `1 div = ${Math.round(p.divineInEx)} ex · ${new Date(p.updated).toLocaleTimeString(loc(), { hour: '2-digit', minute: '2-digit' })}` : t('Estimated prices (live ones not loaded yet).')),
         h('button', { class: 'btn sm', onclick: () => void api.refreshPrices().then(() => toast(t('Prices refreshed'))) }, t('Refresh'))),
       h('h4', {}, t('Updates')),
       updateBlock()),
-    h('div', { class: 'sfoot faint', title: t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only to spot and read the panels the game cannot copy: the Runic Remnant and the Well of Souls. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.') },
+    h('div', { class: 'sfoot faint', title: t('The tool only reads the item you copy, once per key press. It never clicks in the game and never reads its memory. It reads the screen only to spot and read the panels the game cannot copy: the Runic Remnant and the Well of Souls, and once per press of the stash key. With a custom copy key, it presses Ctrl+Alt+C once for you: one action of yours, one result.') },
       t('Fair play: reads, never clicks.')));
 }
 
@@ -1364,9 +1365,10 @@ function accelerator(e: KeyboardEvent): string | undefined {
   return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', k].filter(Boolean).join('+');
 }
 function isNativeCopy(k: string) { return /^ctrl\+(alt\+)?c$/i.test(k.replace(/\s+/g, '')); }
-function keyField(key: 'copyKey' | 'overlayKey', label: string, def: string) {
+const KEYS = ['copyKey', 'overlayKey', 'stashKey'] as const;
+function keyField(key: typeof KEYS[number], label: string, def: string) {
   const shown = () => S.cfg[key] || def;
-  const tip = key === 'copyKey' && !isNativeCopy(shown()) ? t('Each press of {k} makes Omenry press Ctrl+Alt+C once in the game. Backspace on the field: back to Ctrl+Alt+C.', { k: shown() }) : t('Click, then press the new key. Backspace: default.');
+  const tip = key === 'copyKey' && !isNativeCopy(shown()) ? t('Each press of {k} makes Omenry press Ctrl+Alt+C once in the game. Backspace on the field: back to Ctrl+Alt+C.', { k: shown() }) : [key === 'stashKey' ? t('With a stash tab open, writes on each stack what it is worth on the Currency Exchange.') : '', t('Click, then press the new key. Backspace: default.')].filter(Boolean).join(' ');
   return h('div', { class: 'srow', title: tip }, h('label', {}, label),
     h('input', {
       type: 'text', readonly: true, class: 'key-input', value: shown(),
@@ -1379,7 +1381,7 @@ function keyField(key: 'copyKey' | 'overlayKey', label: string, def: string) {
         const acc = accelerator(e);
         if (!acc) return;
         if (key === 'copyKey' && !isNativeCopy(acc) && /Shift/.test(acc)) { toast(t('Use a copy key without Shift: F-keys, Ctrl+key or Alt+key.')); return; }
-        if (key === 'copyKey' && acc === S.cfg.overlayKey || key === 'overlayKey' && acc === S.cfg.copyKey) { toast(t('{k} is already the other key.', { k: acc })); return; }
+        if (KEYS.some((k) => k !== key && S.cfg[k] === acc)) { toast(t('{k} is already another key.', { k: acc })); return; }
         void setConfig({ [key]: acc }); el.blur();
       },
     }));
@@ -1486,6 +1488,8 @@ function mark(m: Mark): HTMLElement {
     case 'sign':
       return h('div', { class: `mk-sign ${m.tone}`, style: `left:${px(m.x)};top:${px(m.y)}` },
         h('div', { class: 'mk-sign-title' }, m.title), m.text ? h('div', { class: 'mk-sign-text' }, m.text) : null);
+    case 'price':
+      return h('div', { class: 'mk-price', style: `left:${px(m.x)};top:${px(m.y)}` }, m.text, icon(m.icon, 18));
   }
 }
 

@@ -4,19 +4,21 @@
 // the key press and we read the clipboard once for it (GGG: one read per manual key press). We never send keys or
 // clicks to the game, never read its memory or files. The one exception to "never its screen": while the game has focus,
 // a small capture a few times a second looks for the panels the game cannot copy (the Runeshape Combinations of a
-// Runic Remnant, the Well of Souls) and reads them (screen-watch.ts, scanners/). Settings turn it off.
+// Runic Remnant, the Well of Souls) and reads them (screen-watch.ts, scanners/). Settings turn it off. The stash key
+// captures the stash once per press (stash.ts).
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, net, screen, shell, Tray } from 'electron';
 import { Worker } from 'node:worker_threads';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OverlayController, OVERLAY_WINDOW_OPTS } from 'electron-overlay-window';
-import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, type PriceTable, type TargetSpec } from '@omenry/engine';
+import { fetchNinjaPrices, emptyPrices, isItemText, parseCurrencyStack, parseItemText, STASH_HEIGHT, withExchange, type Pixels, type PriceTable, type StashIcon, type StashStack, type TargetSpec } from '@omenry/engine';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
 import { RateLimitError, TradeApiError, TradeClient } from './trade.ts';
 import { marketCurve } from './market.ts';
 import { startUpdater, type Updater } from './updater.ts';
 import { ScreenReader } from './screen.ts';
+import { ExchangePrices, stashMarks } from './stash.ts';
 import { ScreenWatcher, type Scanner } from './screen-watch.ts';
 import { remnantScanner } from './scanners/remnant.ts';
 import { wellScanner } from './scanners/well.ts';
@@ -170,6 +172,23 @@ function dropStalePlans(seq: number) {
 }
 
 // ---------------- prices ----------------
+// GGG's hourly history of the Currency Exchange (stash.ts) comes out seconds after each hour: it prices everything it
+// has. poe.ninja, slower, prices the rest, and everything while the history cannot be loaded.
+let ninja: PriceTable = emptyPrices();
+let pricesFrom = '';
+let itemIds: Map<string, string> | undefined;
+async function usePrices(league: string | undefined) {
+  itemIds ??= new Map((JSON.parse(readFileSync(join(DIST, 'stash-icons.json'), 'utf8')) as StashIcon[]).flatMap((i) => i.items.map((it) => [it.name, it.id])));
+  const rates = league ? exchange.rates(league) : undefined;
+  const from = `${ninja.league} ${ninja.updated} ${league} ${rates?.hour}`;
+  if (from === pricesFrom || (!rates && !ninja.updated)) return;
+  pricesFrom = from;
+  const base = !league || ninja.league === league ? ninja : { ...emptyPrices(), league };
+  prices = rates ? withExchange(base, rates, itemIds) : ninja;
+  await rpcAll({ type: 'prices', table: prices });
+  send('prices', priceInfo());
+  reanalyze();
+}
 async function refreshPrices(force = false) {
   try {
     // Same league as the trade site (poe.ninja's "indexed" flag can still point at the previous league).
@@ -177,22 +196,16 @@ async function refreshPrices(force = false) {
     const league = await trade().league(config.league || undefined).catch(() => config.league || undefined);
     if (!force && existsSync(PRICES_FILE)) {
       const cached = JSON.parse(readFileSync(PRICES_FILE, 'utf8')) as PriceTable;
-      if (cached.updated !== prices.updated || cached.league !== prices.league) {
-        prices = cached;
-        await rpcAll({ type: 'prices', table: prices });
-        // The panel may have asked for the state, or an item been copied, before the cache was read.
-        send('prices', priceInfo());
-        reanalyze();
-      }
+      ninja = cached;
+      // The panel may have asked for the state, or an item been copied, before the cache was read.
+      await usePrices(league);
       if (Date.now() - Date.parse(cached.updated) < 30 * 60_000 && (!league || cached.league === league)) return;
     }
     const t = await fetchNinjaPrices(league);
     if (Object.keys(t.ex).length > 5) {
-      prices = t;
+      ninja = t;
       writeFileSync(PRICES_FILE, JSON.stringify(t));
-      await rpcAll({ type: 'prices', table: prices });
-      send('prices', priceInfo());
-      reanalyze();
+      await usePrices(league);
     }
   } catch (e) {
     send('toast', t('Prices: {e} (using cached or estimated prices)', { e: (e as Error).message }));
@@ -367,7 +380,8 @@ async function marketFor(probes: MarketProbe[], onProgress: (done: number, of: n
 }
 
 // ---------------- analysis ----------------
-function send(channel: string, payload: unknown) { win?.webContents.send(channel, payload); }
+/** The hooks still call for a moment while the app quits, its window already gone. */
+function send(channel: string, payload: unknown) { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); }
 /** The plan of the copied item while it is being made (market searches included): the coach waits for it. */
 let planning: Promise<void> | undefined;
 /** A price check of the copied item and the plan made again on its price: the coach waits for them too, or it would
@@ -637,15 +651,85 @@ function gameRect() {
 /** The overlay stays out of its own captures (Windows display affinity): its marks are never read as the game. The
  *  screen shows the change on the next frames, so the capture waits for them. */
 const UNSEEN_MS = 50;
+let unseenBy = 0; // captures under way: the stash key can come during one of the watcher's
 async function unseen<T>(fn: () => Promise<T>): Promise<T> {
   if (!win) return fn();
+  unseenBy++;
   win.setContentProtection(true);
-  try { await new Promise((r) => setTimeout(r, UNSEEN_MS)); return await fn(); } finally { win?.setContentProtection(false); }
+  try { await new Promise((r) => setTimeout(r, UNSEEN_MS)); return await fn(); } finally { if (!--unseenBy) win?.setContentProtection(false); }
 }
 /** Watches while the game has focus; forgets every panel once the game window is gone. */
 function watchScreen() {
   if (!attached) screenWatch.forgetAll();
   screenWatch.update(!STANDALONE && attached && gameActive);
+}
+
+// ---------------- stash values ----------------
+// The stash key reads the open tab once and writes on each stack what it is worth (stash.ts). The labels go at the first
+// click, wheel or key that could change what is under them; nothing looks at the screen again until the next press.
+/** Where the stash can be in a window STASH_HEIGHT high: it is docked to the left. */
+const STASH_AREA = { x: 0, y: 100, w: 890, h: 940 };
+const exchange = new ExchangePrices({
+  // GGG lets even a "not published yet" be cached for a year.
+  fetch: (url, init) => net.fetch(url, { ...(init as RequestInit), cache: 'no-store' }) as never, file: join(USER, 'exchange.json'), log,
+});
+const exchangeLeague = () => trade().league(config.league || undefined);
+let stashGen = 0, stashAt = 0;
+function clearStash() {
+  // The key press that asked for the labels reaches the hook too.
+  if (Date.now() - stashAt < 150) return;
+  stashGen++;
+  send('marks', { id: 'stash', marks: [] });
+}
+const readStacks = (image: Pixels) => rpc<StashStack[]>({ type: 'stash', image, iconsPath: join(DIST, 'stash-icons.json') });
+async function showStash() {
+  const g = gameRect();
+  if (!gameActive || !g) return;
+  const gen = ++stashGen;
+  stashAt = Date.now();
+  send('marks', { id: 'stash', marks: [] });
+  if (g.rect.h !== STASH_HEIGHT) { send('toast', t('Stash values need a game window {h} pixels high (yours: {n}).', { h: STASH_HEIGHT, n: g.rect.h })); return; }
+  try {
+    const { x, y, w, h } = STASH_AREA;
+    const image = await unseen(() => reader().grab({ x: g.rect.x + x, y: g.rect.y + y, w, h }, w));
+    const league = await exchangeLeague();
+    const ready = exchange.rates(league);
+    if (!ready) send('toast', t('Loading the exchange prices…'));
+    const [stacks, rates] = await Promise.all([readStacks(image), ready ?? exchange.refresh(league)]);
+    if (gen !== stashGen) return;
+    log('stash', `${stacks.length} stacks`, `${Date.now() - stashAt} ms`);
+    if (!rates) { send('toast', t('No exchange prices right now. Try again in a minute.')); return; }
+    const marks = stashMarks(stacks, rates, { left: x, top: y, k: g.k });
+    if (!exchange.fresh(rates)) send('toast', t('Exchange prices are from {h}: newer ones could not be loaded.', { h: new Date(rates.hour * 1000).toLocaleString() }));
+    if (!marks.length) send('toast', t('No stack read here. Open a stash tab and keep the mouse off its items.'));
+    send('marks', { id: 'stash', marks });
+  } catch (e) {
+    log('stash', String(e));
+    send('toast', t('The stash could not be read: {e}', { e: (e as Error).message }));
+  }
+}
+/** Prices follow the exchange hour by hour: only the hours not at hand are asked for. */
+async function refreshExchange() {
+  try {
+    const league = await exchangeLeague();
+    await exchange.refresh(league);
+    await usePrices(league);
+  } catch (e) { log('exchange', String(e)); }
+}
+function watchStash() {
+  if (STANDALONE) return;
+  const quiet = new Set<number>([UiohookKey.Ctrl, UiohookKey.CtrlRight, UiohookKey.Alt, UiohookKey.AltRight, UiohookKey.Shift, UiohookKey.ShiftRight]);
+  // A held key repeats every ~30 ms: only its first press counts.
+  let last = 0, lastAt = 0;
+  uIOhook.on('keydown', (e) => {
+    if (quiet.has(e.keycode)) return;
+    const repeat = e.keycode === last && Date.now() - lastAt < 600;
+    last = e.keycode; lastAt = Date.now();
+    if (!repeat) clearStash();
+  });
+  uIOhook.on('keyup', () => { last = 0; });
+  uIOhook.on('mousedown', clearStash);
+  uIOhook.on('wheel', clearStash);
 }
 
 // ---------------- overlay window ----------------
@@ -727,6 +811,7 @@ function registerShortcuts() {
     else { send('panel', { visible: true }); setInteractive(true); }
   });
   if (!ok) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.overlayKey }));
+  if (!globalShortcut.register(normKey(config.stashKey), () => void showStash())) send('toast', t('The key {k} is taken by another app. Change it in Settings.', { k: config.stashKey }));
   if (!config.copyKey || isNativeCopyKey(config.copyKey)) return;
   const copy = normKey(config.copyKey);
   const held = copy.split('+').slice(0, -1).map((m) => (/^ctrl$/i.test(m) ? 'Ctrl' : /^alt$/i.test(m) ? 'Alt' : m));
@@ -765,8 +850,8 @@ function createWindow() {
     watchScreen();
   });
   OverlayController.events.on('focus', () => { gameActive = true; hold = false; if (interactive) { interactive = false; send('interactive', false); } registerShortcuts(); watchScreen(); });
-  OverlayController.events.on('blur', () => { gameActive = false; if (!interactive) globalShortcut.unregisterAll(); watchScreen(); });
-  OverlayController.events.on('detach', () => { gameActive = false; attached = false; send('attached', false); watchScreen(); });
+  OverlayController.events.on('blur', () => { gameActive = false; clearStash(); if (!interactive) globalShortcut.unregisterAll(); watchScreen(); });
+  OverlayController.events.on('detach', () => { gameActive = false; clearStash(); attached = false; send('attached', false); watchScreen(); });
   OverlayController.attachByTitle(win, config.windowTitle, { hasTitleBarOnMac: true });
 }
 
@@ -834,7 +919,7 @@ function ipc() {
   ipcMain.handle('catalog', () => rpc({ type: 'catalog' }));
   ipcMain.handle('set-config', async (_e, patch: Partial<Config>) => {
     const leagueChanged = patch.league !== undefined && patch.league !== config.league;
-    const keyChanged = (['overlayKey', 'copyKey'] as const).some((k) => patch[k] !== undefined && patch[k] !== config[k]);
+    const keyChanged = (['overlayKey', 'copyKey', 'stashKey'] as const).some((k) => patch[k] !== undefined && patch[k] !== config[k]);
     config = { ...config, ...patch };
     saveConfig();
     if (keyChanged && gameActive) registerShortcuts();
@@ -872,6 +957,9 @@ function ipc() {
       const value = await s.read(await reader().ocrFile(file, s.ocrScale));
       send('marks', { id: s.id, marks: value === undefined ? [] : s.marks(value), image });
     }
+    const shot = nativeImage.createFromPath(file), { width, height } = shot.getSize();
+    const rates = height === STASH_HEIGHT ? await exchange.refresh(await exchangeLeague()) : undefined;
+    if (rates) send('marks', { id: 'stash', marks: stashMarks(await readStacks({ data: shot.toBitmap(), width, height, channels: 4 }), rates, { left: 0, top: 0, k: 1 }), image });
   });
 }
 
@@ -1100,6 +1188,9 @@ app.whenReady().then(async () => {
   startUpdates();
   watchCopyKey();
   trackMouse();
+  watchStash();
+  void refreshExchange();
+  setInterval(() => void refreshExchange(), 60_000);
   void refreshPrices();
   setInterval(() => void refreshPrices(), 30 * 60_000);
 });
