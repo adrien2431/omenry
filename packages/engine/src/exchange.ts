@@ -41,7 +41,7 @@ export const lastExchangeHour = (now: number) => Math.floor(now / 3_600_000) * 3
 /** Keeps the markets of one league against an anchor. Undefined when the hour is not published yet. */
 export function parseExchangeHour(raw: any, hour: number, league: string): ExchangeHour | undefined {
   if (!Array.isArray(raw?.markets)) return undefined;
-  const items: ExchangeHour['items'] = {};
+  const items: ExchangeHour['items'] = Object.create(null); // no prototype: the keys come from the network
   for (const m of raw.markets) {
     if (m?.league !== league || !Array.isArray(m.market_pair)) continue;
     const [a, b] = m.market_pair as [string, string];
